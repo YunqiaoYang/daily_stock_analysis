@@ -151,38 +151,64 @@ class ApiHandler:
     
     def handle_analysis(self, query: Dict[str, list]) -> Response:
         """
-        触发股票分析 GET /analysis?code=xxx
+        触发股票分析 GET /analysis?code=xxx 或 /analysis?code=xxx,yyy,zzz
+        
+        支持多个股票代码输入（逗号分隔）
         
         Args:
             query: URL 查询参数
             
         返回:
+            单个股票:
             {
                 "success": true,
                 "message": "分析任务已提交",
                 "code": "600519",
                 "task_id": "600519_20260119_103000"
             }
+            
+            多个股票:
+            {
+                "success": true,
+                "message": "已提交 3 个股票分析任务",
+                "tasks": [...]
+            }
         """
         # 获取股票代码参数
-        code_list = query.get("code", [])
-        if not code_list or not code_list[0].strip():
+        code_param = query.get("code", [])
+        if not code_param or not code_param[0].strip():
             return JsonResponse(
                 {"success": False, "error": "缺少必填参数: code (股票代码)"},
                 status=HTTPStatus.BAD_REQUEST
             )
         
-        code = code_list[0].strip()
-
-        # 验证股票代码格式：A股(6位数字) / 港股(HK+5位数字) / 美股(1-5个大写字母+.+2个后缀字母)
-        code = code.upper()
-        is_a_stock = re.match(r'^\d{6}$', code)
-        is_hk_stock = re.match(r'^HK\d{5}$', code)
-        is_us_stock = re.match(r'^[A-Z]{1,5}(\.[A-Z]{1,2})?$', code.upper())
-
-        if not (is_a_stock or is_hk_stock or is_us_stock):
+        # 支持多个股票代码（逗号、空格或换行分隔）
+        raw_codes = code_param[0].strip()
+        codes = [c.strip().upper() for c in re.split(r'[,\s]+', raw_codes) if c.strip()]
+        
+        if not codes:
             return JsonResponse(
-                {"success": False, "error": f"无效的股票代码格式: {code} (A股6位数字 / 港股HK+5位数字 / 美股1-5个字母)"},
+                {"success": False, "error": "缺少必填参数: code (股票代码)"},
+                status=HTTPStatus.BAD_REQUEST
+            )
+        
+        # 验证所有股票代码格式
+        valid_codes = []
+        invalid_codes = []
+        for code in codes:
+            # 验证股票代码格式：A股(6位数字) / 港股(HK+5位数字) / 美股(1-5个大写字母+.+2个后缀字母)
+            is_a_stock = re.match(r'^\d{6}$', code)
+            is_hk_stock = re.match(r'^HK\d{5}$', code)
+            is_us_stock = re.match(r'^[A-Z]{1,5}(\.[A-Z]{1,2})?$', code)
+            
+            if is_a_stock or is_hk_stock or is_us_stock:
+                valid_codes.append(code)
+            else:
+                invalid_codes.append(code)
+        
+        if not valid_codes:
+            return JsonResponse(
+                {"success": False, "error": f"无效的股票代码格式: {', '.join(invalid_codes)} (A股6位数字 / 港股HK+5位数字 / 美股1-5个字母)"},
                 status=HTTPStatus.BAD_REQUEST
             )
         
@@ -195,7 +221,54 @@ class ApiHandler:
         if "save_context_snapshot" in query:
             save_snapshot = self._parse_bool(query.get("save_context_snapshot", [""])[0])
 
-        # 提交异步分析任务
+        # 提交异步分析任务（支持多个股票）
+        submitted_tasks = []
+        errors = []
+        
+        for code in valid_codes:
+            try:
+                result = self.analysis_service.submit_analysis(
+                    code,
+                    report_type=report_type,
+                    save_context_snapshot=save_snapshot
+                )
+                submitted_tasks.append(result)
+            except Exception as e:
+                logger.error(f"[ApiHandler] 提交股票 {code} 分析任务失败: {e}")
+                errors.append({"code": code, "error": str(e)})
+        
+        # 构建响应
+        if len(valid_codes) == 1:
+            # 单个股票 - 保持原有响应格式
+            if submitted_tasks:
+                return JsonResponse(submitted_tasks[0])
+            else:
+                return JsonResponse(
+                    {"success": False, "error": f"提交任务失败: {errors[0]['error'] if errors else '未知错误'}"},
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR
+                )
+        
+        # 多个股票 - 返回汇总结果
+        response_data = {
+            "success": len(submitted_tasks) > 0,
+            "message": f"已提交 {len(submitted_tasks)} 个股票分析任务",
+            "tasks": submitted_tasks,
+            "total": len(valid_codes),
+            "submitted": len(submitted_tasks),
+        }
+        
+        if invalid_codes:
+            response_data["invalid_codes"] = invalid_codes
+            response_data["message"] += f"，{len(invalid_codes)} 个代码格式无效"
+        
+        if errors:
+            response_data["errors"] = errors
+            response_data["message"] += f"，{len(errors)} 个提交失败"
+        
+        return JsonResponse(response_data)
+
+    def _handle_single_analysis(self, code: str, report_type, save_snapshot) -> Response:
+        """处理单个股票分析（内部方法，保持向后兼容）"""
         try:
             result = self.analysis_service.submit_analysis(
                 code,

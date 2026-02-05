@@ -628,7 +628,7 @@ def render_config_page(
     safe_value = html.escape(stock_list)
     toast_html = render_toast(message) if message else ""
     
-    # 分析组件的 JavaScript - 支持多任务
+    # 分析组件的 JavaScript - 支持多任务和多股票输入
     analysis_js = """
 <script>
 (function() {
@@ -642,15 +642,12 @@ def render_config_page(
     let pollInterval = null;
     const MAX_POLL_COUNT = 120; // 6 分钟超时：120 * 3000ms = 360000ms
     const POLL_INTERVAL_MS = 3000;
-    const MAX_TASKS_DISPLAY = 10;
+    const MAX_TASKS_DISPLAY = 20;
     
-    // 允许输入数字和字母和点（支持港股 HKxxxxx 格式 美股AAPL/BRK.B）
+    // 允许输入数字、字母、点、逗号、空格（支持多股票输入）
     codeInput.addEventListener('input', function(e) {
-        // 转大写，只保留字母和数字和点
-        this.value = this.value.toUpperCase().replace(/[^A-Z0-9.]/g, '');
-        if (this.value.length > 8) {
-            this.value = this.value.slice(0, 8);
-        }
+        // 转大写，只保留字母、数字、点、逗号、空格
+        this.value = this.value.toUpperCase().replace(/[^A-Z0-9.,\\s]/g, '');
         updateButtonState();
     });
     
@@ -664,14 +661,36 @@ def render_config_page(
         }
     });
     
-    // 更新按钮状态 - 支持 A股(6位数字) 或 港股(HK+5位数字)
-    function updateButtonState() {
-        const code = codeInput.value.trim();
+    // 验证单个股票代码格式
+    function isValidCode(code) {
+        code = code.trim().toUpperCase();
+        if (!code) return false;
         const isAStock = /^\\d{6}$/.test(code);           // A股: 600519
         const isHKStock = /^HK\\d{5}$/.test(code);        // 港股: HK00700
-        const isUSStock =  /^[A-Z]{1,5}(\.[A-Z]{1,2})?$/.test(code); // 美股: AAPL
-
-        submitBtn.disabled = !(isAStock || isHKStock || isUSStock);
+        const isUSStock = /^[A-Z]{1,5}(\\.[A-Z]{1,2})?$/.test(code); // 美股: AAPL, BRK.B
+        return isAStock || isHKStock || isUSStock;
+    }
+    
+    // 解析多个股票代码（支持逗号、空格分隔）
+    function parseCodes(input) {
+        return input.split(/[,\\s]+/).map(c => c.trim().toUpperCase()).filter(c => c);
+    }
+    
+    // 更新按钮状态 - 支持多个股票代码
+    function updateButtonState() {
+        const input = codeInput.value.trim();
+        const codes = parseCodes(input);
+        const validCodes = codes.filter(isValidCode);
+        
+        // 至少有一个有效代码才启用按钮
+        submitBtn.disabled = validCodes.length === 0;
+        
+        // 更新按钮文本显示数量
+        if (validCodes.length > 1) {
+            submitBtn.textContent = '🚀 分析 (' + validCodes.length + ')';
+        } else {
+            submitBtn.textContent = '🚀 分析';
+        }
     }
     
     // 格式化时间
@@ -848,14 +867,13 @@ def render_config_page(
         }
     }
     
-    // 提交分析
+    // 提交分析 - 支持多股票批量提交
     window.submitAnalysis = function() {
-        const code = codeInput.value.trim();
-        const isAStock = /^\d{6}$/.test(code);
-        const isHKStock = /^HK\d{5}$/.test(code);
-        const isUSStock = /^[A-Z]{1,5}(\.[A-Z]{1,2})?$/.test(code);
+        const input = codeInput.value.trim();
+        const codes = parseCodes(input);
+        const validCodes = codes.filter(isValidCode);
 
-        if (!(isAStock || isHKStock || isUSStock)) {
+        if (validCodes.length === 0) {
             return;
         }
         
@@ -863,36 +881,51 @@ def render_config_page(
         submitBtn.textContent = '提交中...';
 
         const reportType = reportTypeSelect.value;
-        fetch('/analysis?code=' + encodeURIComponent(code) + '&report_type=' + encodeURIComponent(reportType))
+        // 将多个代码用逗号连接发送给后端
+        const codesParam = validCodes.join(',');
+        fetch('/analysis?code=' + encodeURIComponent(codesParam) + '&report_type=' + encodeURIComponent(reportType))
             .then(response => response.json())
             .then(data => {
                 if (data.success) {
-                    const taskId = data.task_id;
-                    tasks.set(taskId, {
-                        task: {
-                            code: code,
-                            status: 'running',
-                            start_time: new Date().toISOString(),
-                            report_type: reportType
-                        },
-                        pollCount: 0
-                    });
+                    // 处理多股票响应
+                    if (data.tasks && Array.isArray(data.tasks)) {
+                        // 多股票响应
+                        data.tasks.forEach(taskResult => {
+                            const taskId = taskResult.task_id;
+                            const code = taskResult.code;
+                            tasks.set(taskId, {
+                                task: {
+                                    code: code,
+                                    status: 'running',
+                                    start_time: new Date().toISOString(),
+                                    report_type: reportType
+                                },
+                                pollCount: 0
+                            });
+                        });
+                    } else if (data.task_id) {
+                        // 单股票响应（向后兼容）
+                        const taskId = data.task_id;
+                        const code = data.code || validCodes[0];
+                        tasks.set(taskId, {
+                            task: {
+                                code: code,
+                                status: 'running',
+                                start_time: new Date().toISOString(),
+                                report_type: reportType
+                            },
+                            pollCount: 0
+                        });
+                    }
                     
                     renderAllTasks();
                     startPolling();
                     codeInput.value = '';
                     
-                    // 立即轮询一次
-                    setTimeout(() => {
-                        fetch('/task?id=' + encodeURIComponent(taskId))
-                            .then(r => r.json())
-                            .then(d => {
-                                if (d.success && d.task) {
-                                    tasks.get(taskId).task = d.task;
-                                    renderAllTasks();
-                                }
-                            });
-                    }, 500);
+                    // 显示提交结果提示
+                    if (data.message) {
+                        showToast(data.message, 'success');
+                    }
                 } else {
                     alert('提交失败: ' + (data.error || '未知错误'));
                 }
@@ -906,6 +939,21 @@ def render_config_page(
                 updateButtonState();
             });
     };
+    
+    // 简单的 toast 提示
+    function showToast(message, type) {
+        const existing = document.getElementById('dynamic_toast');
+        if (existing) existing.remove();
+        
+        const toast = document.createElement('div');
+        toast.id = 'dynamic_toast';
+        toast.className = 'toast show ' + (type || 'success');
+        toast.innerHTML = '<span class="icon">' + (type === 'error' ? '❌' : '✅') + '</span> ' + message;
+        document.body.appendChild(toast);
+        
+        setTimeout(() => toast.classList.remove('show'), 3000);
+        setTimeout(() => toast.remove(), 3500);
+    }
     
     // 初始化
     updateButtonState();
@@ -925,8 +973,8 @@ def render_config_page(
           <input 
               type="text" 
               id="analysis_code" 
-              placeholder="A股 600519 / 港股 HK00700 / 美股 AAPL"
-              maxlength="8"
+              placeholder="支持多个: 600519, AAPL, HK00700"
+              maxlength="100"
               autocomplete="off"
           />
           <select id="report_type" class="report-select" title="选择报告类型">
@@ -937,6 +985,7 @@ def render_config_page(
             🚀 分析
           </button>
         </div>
+        <p class="text-muted mt-2">💡 可输入多个代码，用逗号或空格分隔</p>
       </div>
       
       <!-- 任务列表 -->
