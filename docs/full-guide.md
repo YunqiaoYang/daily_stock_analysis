@@ -16,7 +16,8 @@ daily_stock_analysis/
 │   └── ...
 ├── data_provider/       # 多数据源适配器
 ├── bot/                 # 机器人交互模块
-├── web/                 # WebUI 模块
+├── api/                 # FastAPI 后端服务
+├── apps/dsa-web/        # React 前端
 ├── docker/              # Docker 配置
 ├── docs/                # 项目文档
 └── .github/workflows/   # GitHub Actions
@@ -99,6 +100,7 @@ daily_stock_analysis/
 | `STOCK_LIST` | 自选股代码，如 `600519,300750,002594` | ✅ |
 | `TAVILY_API_KEYS` | [Tavily](https://tavily.com/) 搜索 API（新闻搜索） | 推荐 |
 | `BOCHA_API_KEYS` | [博查搜索](https://open.bocha.cn/) Web Search API（中文搜索优化，支持AI摘要，多个key用逗号分隔） | 可选 |
+| `BRAVE_API_KEYS` | [Brave Search](https://brave.com/search/api/) API（隐私优先，美股优化，多个key用逗号分隔） | 可选 |
 | `SERPAPI_API_KEYS` | [SerpAPI](https://serpapi.com/baidu-search-api?utm_source=github_daily_stock_analysis) 备用搜索 | 可选 |
 | `TUSHARE_TOKEN` | [Tushare Pro](https://tushare.pro/weborder/#/login?reg=834638 ) Token | 可选 |
 
@@ -190,6 +192,7 @@ daily_stock_analysis/
 |--------|------|:----:|
 | `TAVILY_API_KEYS` | Tavily 搜索 API Key（推荐） | 推荐 |
 | `BOCHA_API_KEYS` | 博查搜索 API Key（中文优化） | 可选 |
+| `BRAVE_API_KEYS` | Brave Search API Key（美股优化） | 可选 |
 | `SERPAPI_API_KEYS` | SerpAPI 备用搜索 | 可选 |
 
 ### 数据源配置
@@ -213,6 +216,9 @@ daily_stock_analysis/
 
 ## Docker 部署
 
+Dockerfile 使用多阶段构建，前端会在构建镜像时自动打包并内置到 `static/`。
+如需覆盖静态资源，可挂载本地 `static/` 到容器内 `/app/static`。
+
 ### 快速启动
 
 ```bash
@@ -227,6 +233,7 @@ vim .env  # 填入 API Key 和配置
 # 3. 启动容器
 docker-compose -f ./docker/docker-compose.yml up -d webui      # WebUI 模式（推荐）
 docker-compose -f ./docker/docker-compose.yml up -d analyzer   # 定时任务模式
+docker-compose -f ./docker/docker-compose.yml up -d server     # FastAPI Web模式（和WebUI模式占用相同端口注意避免冲突）
 docker-compose -f ./docker/docker-compose.yml up -d            # 同时启动两种模式
 
 # 4. 访问 WebUI
@@ -242,7 +249,10 @@ docker-compose -f ./docker/docker-compose.yml logs -f webui
 |------|------|------|
 | `docker-compose -f ./docker/docker-compose.yml up -d webui` | WebUI 模式，手动触发分析 | 8000 |
 | `docker-compose -f ./docker/docker-compose.yml up -d analyzer` | 定时任务模式，每日自动执行 | - |
+| `docker-compose -f ./docker/docker-compose.yml up -d server` | FastAPI 模式，提供 API 与静态资源 | 8000 |
 | `docker-compose -f ./docker/docker-compose.yml up -d` | 同时启动两种模式 | 8000 |
+
+> 注意：WebUI 与 FastAPI 默认端口都是 8000，若需同时启动请设置 `WEBUI_PORT` 与 `API_PORT`。
 
 ### Docker Compose 配置
 
@@ -252,17 +262,19 @@ docker-compose -f ./docker/docker-compose.yml logs -f webui
 version: '3.8'
 
 x-common: &common
-  build: .
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
   restart: unless-stopped
   env_file:
-    - .env
+    - ../.env
   environment:
     - TZ=Asia/Shanghai
   volumes:
-    - ./data:/app/data
-    - ./logs:/app/logs
-    - ./reports:/app/reports
-    - ./.env:/app/.env
+    - ../data:/app/data
+    - ../logs:/app/logs
+    - ../reports:/app/reports
+    - ../.env:/app/.env
 
 services:
   # 定时任务模式
@@ -270,11 +282,11 @@ services:
     <<: *common
     container_name: stock-analyzer
 
-  # WebUI 模式
-  webui:
+  # FastAPI 模式
+  server:
     <<: *common
-    container_name: stock-webui
-    command: ["python", "main.py", "--webui-only"]
+    container_name: stock-server
+    command: ["python", "main.py", "--serve-only", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "8000:8000"
 ```
@@ -286,21 +298,21 @@ services:
 docker-compose -f ./docker/docker-compose.yml ps
 
 # 查看日志
-docker-compose -f ./docker/docker-compose.yml logs -f webui
+docker-compose -f ./docker/docker-compose.yml logs -f server
 
 # 停止服务
 docker-compose -f ./docker/docker-compose.yml down
 
 # 重建镜像（代码更新后）
 docker-compose -f ./docker/docker-compose.yml build --no-cache
-docker-compose -f ./docker/docker-compose.yml up -d webui
+docker-compose -f ./docker/docker-compose.yml up -d server
 ```
 
 ### 手动构建镜像
 
 ```bash
-docker build -t stock-analysis .
-docker run -d --env-file .env -p 8000:8000 -v ./data:/app/data stock-analysis python main.py --webui-only
+docker build -f docker/Dockerfile -t stock-analysis .
+docker run -d --env-file .env -p 8000:8000 -v ./data:/app/data stock-analysis python main.py --serve-only --host 0.0.0.0 --port 8000
 ```
 
 ---
@@ -523,62 +535,55 @@ python main.py --debug
 
 ---
 
-## 本地 WebUI 管理界面
+## FastAPI API 服务
 
-WebUI 提供配置管理和快速分析功能，支持页面触发单只股票分析。
+FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 
 ### 启动方式
 
 | 命令 | 说明 |
 |------|------|
-| `python main.py --webui` | 启动 WebUI + 执行一次完整分析 |
-| `python main.py --webui-only` | 仅启动 WebUI，手动触发分析 |
-
-**永久启用**：在 `.env` 中设置：
-```env
-WEBUI_ENABLED=true
-```
+| `python main.py --serve` | 启动 API 服务 + 执行一次完整分析 |
+| `python main.py --serve-only` | 仅启动 API 服务，手动触发分析 |
 
 ### 功能特性
 
-- 📝 **配置管理** - 查看/修改 `.env` 里的自选股列表
-- 🚀 **快速分析** - 页面输入股票代码，一键触发分析
+- 📝 **配置管理** - 查看/修改自选股列表
+- 🚀 **快速分析** - 通过 API 接口触发分析
 - 📊 **实时进度** - 分析任务状态实时更新，支持多任务并行
-- 🔗 **API 接口** - 支持程序化调用
+- 🔗 **API 文档** - 访问 `/docs` 查看 Swagger UI
 
 ### API 接口
 
 | 接口 | 方法 | 说明 |
 |------|------|------|
-| `/` | GET | 配置管理页面 |
-| `/health` | GET | 健康检查 |
-| `/analysis?code=xxx` | GET | 触发单只股票异步分析 |
-| `/analysis/history` | GET | 查询分析历史记录 |
-| `/tasks` | GET | 查询所有任务状态 |
-| `/task?id=xxx` | GET | 查询单个任务状态 |
+| `/api/v1/analysis/analyze` | POST | 触发股票分析 |
+| `/api/v1/analysis/tasks` | GET | 查询任务列表 |
+| `/api/v1/analysis/status/{task_id}` | GET | 查询任务状态 |
+| `/api/v1/history` | GET | 查询分析历史 |
+| `/api/health` | GET | 健康检查 |
+| `/docs` | GET | API Swagger 文档 |
 
 **调用示例**：
 ```bash
 # 健康检查
-curl http://127.0.0.1:8000/health
+curl http://127.0.0.1:8000/api/health
 
 # 触发分析（A股）
-curl "http://127.0.0.1:8000/analysis?code=600519"
-
-# 触发分析（港股）
-curl "http://127.0.0.1:8000/analysis?code=hk00700"
+curl -X POST http://127.0.0.1:8000/api/v1/analysis/analyze \
+  -H 'Content-Type: application/json' \
+  -d '{"stock_code": "600519"}'
 
 # 查询任务状态
-curl "http://127.0.0.1:8000/task?id=<task_id>"
+curl http://127.0.0.1:8000/api/v1/analysis/status/<task_id>
 ```
 
 ### 自定义配置
 
 修改默认端口或允许局域网访问：
 
-```env
-WEBUI_HOST=0.0.0.0    # 默认 127.0.0.1
-WEBUI_PORT=8888       # 默认 8000
+```bash
+python main.py --serve-only --host 0.0.0.0 --port 8888
 ```
 
 ### 支持的股票代码格式
