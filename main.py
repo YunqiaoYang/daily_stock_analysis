@@ -138,6 +138,13 @@ def parse_arguments() -> argparse.Namespace:
   python main.py --single-notify    # 启用单股推送模式（每分析完一只立即推送）
   python main.py --schedule         # 启用定时任务模式
   python main.py --market-review    # 仅运行大盘复盘
+  python main.py --futu             # 使用富途牛牛持仓数据进行分析
+  python main.py --futu --futu-market HK  # 分析港股持仓
+
+富途牛牛使用说明:
+  1. 启动富途牛牛客户端，确保 OpenD 服务运行中（默认端口 11111）
+  2. 设置环境变量 FUTU_TRADE_PWD 为你的交易密码
+  3. 使用 --futu 参数启动分析
         '''
     )
     
@@ -214,6 +221,20 @@ def parse_arguments() -> argparse.Namespace:
         help='不保存分析上下文快照'
     )
     
+    parser.add_argument(
+        '--futu',
+        action='store_true',
+        help='使用富途牛牛账户持仓数据进行分析（需要本地运行 OpenD）'
+    )
+    
+    parser.add_argument(
+        '--futu-market',
+        type=str,
+        choices=['CN', 'HK', 'US', 'SG'],
+        default=['CN', 'HK', 'US'],
+        help='富途市场类型：CN(A股)、HK(港股)、US(美股)、SG(新加坡)'
+    )
+    
     return parser.parse_args()
 
 
@@ -232,6 +253,52 @@ def run_full_analysis(
         if getattr(args, 'single_notify', False):
             config.single_stock_notify = True
         
+        # === 富途持仓数据获取 ===
+        futu_positions_context = None  # 用于传递给 AI 的持仓上下文
+        if getattr(args, 'futu', False) or config.futu_enabled:
+            logger.info("正在从富途牛牛获取持仓数据...")
+            try:
+                from data_provider.futu_fetcher import get_futu_fetcher, FUTU_AVAILABLE
+                
+                if not FUTU_AVAILABLE:
+                    logger.error("futu-api 未安装，请运行: pip install futu-api")
+                else:
+                    # 命令行参数覆盖配置
+                    futu_market = getattr(args, 'futu_market', None) or config.futu_market
+                    
+                    futu_fetcher = get_futu_fetcher(
+                        host=config.futu_host,
+                        port=config.futu_port,
+                        trade_password=config.futu_trade_pwd,
+                        market=futu_market
+                    )
+                    
+                    if futu_fetcher and futu_fetcher.connect():
+                        # 获取持仓股票代码列表
+                        position_codes = futu_fetcher.get_position_codes()
+                        
+                        if position_codes:
+                            logger.info(f"富途持仓股票: {position_codes}")
+                            # 如果没有手动指定股票，使用持仓股票
+                            if not stock_codes:
+                                stock_codes = position_codes
+                            else:
+                                # 合并手动指定和持仓股票（去重）
+                                stock_codes = list(dict.fromkeys(stock_codes + position_codes))
+                            
+                            # 获取持仓详情用于 AI 分析上下文
+                            futu_positions_context = futu_fetcher.format_positions_for_analysis()
+                            logger.info(f"已获取富途持仓上下文，将用于增强 AI 分析")
+                        else:
+                            logger.warning("富途账户当前无持仓")
+                        
+                        futu_fetcher.close()
+                    else:
+                        logger.error("无法连接到富途 OpenD，请确保已启动富途牛牛客户端")
+                        
+            except Exception as e:
+                logger.error(f"获取富途数据失败: {e}")
+        
         # 创建调度器
         save_context_snapshot = None
         if getattr(args, 'no_context_snapshot', False):
@@ -249,7 +316,8 @@ def run_full_analysis(
         results = pipeline.run(
             stock_codes=stock_codes,
             dry_run=args.dry_run,
-            send_notification=not args.no_notify
+            send_notification=not args.no_notify,
+            futu_positions_context=futu_positions_context
         )
 
         # Issue #128: 分析间隔 - 在个股分析和大盘分析之间添加延迟

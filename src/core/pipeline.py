@@ -428,6 +428,10 @@ class StockAnalysisPipeline:
                 'risk_factors': trend_result.risk_factors,
             }
         
+        # 添加富途持仓上下文（如果有）
+        if hasattr(self, 'futu_positions_context') and self.futu_positions_context:
+            enhanced['futu_positions'] = self.futu_positions_context
+        
         return enhanced
     
     def _describe_volume_ratio(self, volume_ratio: float) -> str:
@@ -611,7 +615,8 @@ class StockAnalysisPipeline:
         self, 
         stock_codes: Optional[List[str]] = None,
         dry_run: bool = False,
-        send_notification: bool = True
+        send_notification: bool = True,
+        futu_positions_context: Optional[str] = None
     ) -> List[AnalysisResult]:
         """
         运行完整的分析流程
@@ -626,11 +631,17 @@ class StockAnalysisPipeline:
             stock_codes: 股票代码列表（可选，默认使用配置中的自选股）
             dry_run: 是否仅获取数据不分析
             send_notification: 是否发送推送通知
+            futu_positions_context: 富途持仓上下文（用于增强 AI 分析）
             
         Returns:
             分析结果列表
         """
         start_time = time.time()
+        
+        # 保存富途持仓上下文供分析时使用
+        self.futu_positions_context = futu_positions_context
+        if futu_positions_context:
+            logger.info("已加载富途持仓上下文，将用于增强 AI 分析")
         
         # 使用配置中的股票列表
         if stock_codes is None:

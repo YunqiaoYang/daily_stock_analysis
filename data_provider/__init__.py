@@ -36,6 +36,14 @@ from .tushare_fetcher import TushareFetcher
 from .pytdx_fetcher import PytdxFetcher
 from .baostock_fetcher import BaostockFetcher
 from .yfinance_fetcher import YfinanceFetcher
+from .futu_fetcher import (
+    FutuDataFetcher,
+    FutuPosition,
+    FutuOrder,
+    FutuMarket,
+    get_futu_fetcher,
+    FUTU_AVAILABLE,
+)
 
 __all__ = [
     'BaseFetcher',
@@ -46,4 +54,11 @@ __all__ = [
     'PytdxFetcher',
     'BaostockFetcher',
     'YfinanceFetcher',
+    # 富途数据获取
+    'FutuDataFetcher',
+    'FutuPosition',
+    'FutuOrder',
+    'FutuMarket',
+    'get_futu_fetcher',
+    'FUTU_AVAILABLE',
 ]

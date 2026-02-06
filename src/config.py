@@ -208,6 +208,15 @@ class Config:
     dingtalk_app_secret: Optional[str] = None   # 应用 AppSecret
     dingtalk_stream_enabled: bool = False       # 是否启用 Stream 模式（无需公网IP）
     
+    # === 富途牛牛配置 ===
+    futu_enabled: bool = False                  # 是否启用富途数据
+    futu_host: str = "127.0.0.1"               # OpenD 主机地址
+    futu_port: int = 11111                      # OpenD 端口
+    futu_trade_pwd: Optional[str] = None        # 交易密码（解锁交易用）
+    futu_market: str = "CN"                     # 默认市场 (CN/HK/US/SG)
+    futu_trade_env: str = "REAL"                # 交易环境 (REAL/SIMULATE)
+    futu_security_firm: Optional[str] = None    # 券商（如 FUTUSECURITIES）
+    
     # 企业微信机器人（回调模式）
     wecom_corpid: Optional[str] = None              # 企业 ID
     wecom_token: Optional[str] = None               # 回调 Token
@@ -401,6 +410,14 @@ class Config:
             dingtalk_app_key=os.getenv('DINGTALK_APP_KEY'),
             dingtalk_app_secret=os.getenv('DINGTALK_APP_SECRET'),
             dingtalk_stream_enabled=os.getenv('DINGTALK_STREAM_ENABLED', 'false').lower() == 'true',
+            # 富途牛牛配置
+            futu_enabled=os.getenv('FUTU_ENABLED', 'false').lower() == 'true',
+            futu_host=os.getenv('FUTU_HOST', '127.0.0.1'),
+            futu_port=int(os.getenv('FUTU_PORT', '11111')),
+            futu_trade_pwd=os.getenv('FUTU_TRADE_PWD'),
+            futu_market=os.getenv('FUTU_MARKET', 'CN'),
+            futu_trade_env=os.getenv('FUTU_TRADE_ENV', 'REAL'),
+            futu_security_firm=os.getenv('FUTU_SECURITY_FIRM'),
             # 企业微信机器人
             wecom_corpid=os.getenv('WECOM_CORPID'),
             wecom_token=os.getenv('WECOM_TOKEN'),
