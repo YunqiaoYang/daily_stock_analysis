@@ -53,9 +53,9 @@ def run_market_review(
         review_report = market_analyzer.run_daily_review()
         
         if review_report:
-            # 保存报告到文件
-            date_str = datetime.now().strftime('%Y%m%d')
-            report_filename = f"market_review_{date_str}.md"
+            # 保存报告到文件（时间精确到分钟，支持单日多个报告）
+            datetime_str = datetime.now().strftime('%Y%m%d_%H%M')
+            report_filename = f"market_review_{datetime_str}.md"
             filepath = notifier.save_report_to_file(
                 f"# 🎯 大盘复盘\n\n{review_report}", 
                 report_filename

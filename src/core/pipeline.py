@@ -9,6 +9,8 @@ A股自选股智能分析系统 - 核心分析流水线
 2. 协调数据获取、存储、搜索、分析、通知等模块
 3. 实现并发控制和异常处理
 4. 提供股票分析的核心功能
+5. 支持新闻缓存复用（短时间重复分析优化）
+6. 集成单股票日志系统
 """
 
 import logging
@@ -26,6 +28,7 @@ from src.notification import NotificationService, NotificationChannel
 from src.search_service import SearchService
 from src.enums import ReportType
 from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult
+from src.stock_logger import get_stock_logger
 from bot.models import BotMessage
 
 
@@ -82,8 +85,17 @@ class StockAnalysisPipeline:
             serpapi_keys=self.config.serpapi_keys,
         )
         
+        # 初始化股票日志器
+        self.stock_logger = get_stock_logger()
+        
+        # 新闻缓存配置（小时），默认 4 小时内的新闻视为有效缓存
+        self.news_cache_hours = getattr(self.config, 'news_cache_hours', 4)
+        # 是否启用新闻缓存复用（默认启用）
+        self.enable_news_cache = getattr(self.config, 'enable_news_cache', True)
+        
         logger.info(f"调度器初始化完成，最大并发数: {self.max_workers}")
         logger.info("已启用趋势分析器 (MA5>MA10>MA20 多头判断)")
+        logger.info(f"新闻缓存: {'启用' if self.enable_news_cache else '禁用'} ({self.news_cache_hours}小时有效期)")
         # 打印实时行情/筹码配置状态
         if self.config.enable_realtime_quote:
             logger.info(f"实时行情已启用 (优先级: {self.config.realtime_source_priority})")
@@ -218,9 +230,20 @@ class StockAnalysisPipeline:
             except Exception as e:
                 logger.warning(f"[{code}] 趋势分析失败: {e}")
             
-            # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
+            # Step 4: 多维度情报搜索（支持缓存复用）
             news_context = None
-            if self.search_service.is_available:
+            news_from_cache = False
+            
+            # 4.1: 首先检查是否有有效缓存（短时间内重复分析优化）
+            if self.enable_news_cache:
+                cached_news = self.db.format_cached_news_context(code, hours=self.news_cache_hours)
+                if cached_news:
+                    news_context = cached_news
+                    news_from_cache = True
+                    logger.info(f"[{code}] 使用缓存新闻（{self.news_cache_hours}小时内），跳过联网搜索")
+            
+            # 4.2: 无缓存则进行联网搜索
+            if not news_from_cache and self.search_service.is_available:
                 logger.info(f"[{code}] 开始多维度情报搜索...")
                 
                 # 使用多维度搜索（最多5次搜索）
@@ -239,7 +262,7 @@ class StockAnalysisPipeline:
                     logger.info(f"[{code}] 情报搜索完成: 共 {total_results} 条结果")
                     logger.debug(f"[{code}] 情报搜索结果:\n{news_context}")
 
-                    # 保存新闻情报到数据库（用于后续复盘与查询）
+                    # 保存新闻情报到数据库（用于后续复盘与缓存复用）
                     try:
                         query_context = self._build_query_context()
                         for dim_name, response in intel_results.items():
@@ -254,7 +277,7 @@ class StockAnalysisPipeline:
                                 )
                     except Exception as e:
                         logger.warning(f"[{code}] 保存新闻情报失败: {e}")
-            else:
+            elif not news_from_cache:
                 logger.info(f"[{code}] 搜索服务不可用，跳过情报搜索")
             
             # Step 5: 获取分析上下文（技术面数据）
@@ -281,6 +304,11 @@ class StockAnalysisPipeline:
                 stock_name  # 传入股票名称
             )
             
+            # 添加新闻缓存标记到上下文（供 AI 参考）
+            if news_from_cache:
+                enhanced_context['news_from_cache'] = True
+                enhanced_context['news_cache_hours'] = self.news_cache_hours
+            
             # Step 7: 调用 AI 分析（传入增强的上下文和新闻）
             result = self.analyzer.analyze(enhanced_context, news_context=news_context)
 
@@ -303,6 +331,17 @@ class StockAnalysisPipeline:
                     )
                 except Exception as e:
                     logger.warning(f"[{code}] 保存分析历史失败: {e}")
+                
+                # Step 9: 记录到单股票独立日志（用于复盘）
+                try:
+                    self.stock_logger.log_analysis(
+                        code=code,
+                        name=stock_name,
+                        result=result,
+                        context=enhanced_context
+                    )
+                except Exception as e:
+                    logger.warning(f"[{code}] 记录股票日志失败: {e}")
 
             return result
             
@@ -696,7 +735,7 @@ class StockAnalysisPipeline:
         try:
             logger.info("生成决策仪表盘日报...")
             
-            # 生成决策仪表盘格式的详细日报
+            # 生成决策仪表盘格式的详细日报（用于本地保存）
             report = self.notifier.generate_dashboard_report(results)
             
             # 保存到本地
@@ -707,10 +746,24 @@ class StockAnalysisPipeline:
             if skip_push:
                 return
             
+            # 根据 notify_report_type 配置选择推送的报告类型
+            notify_report_type = getattr(self.config, 'notify_report_type', 'simple').lower()
+            if notify_report_type == 'full':
+                # 完整报告
+                notify_report = report
+                logger.info("推送使用完整报告格式")
+            else:
+                # 精简报告：每只股票使用单股报告格式
+                simple_reports = []
+                for result in results:
+                    simple_reports.append(self.notifier.generate_single_stock_report(result))
+                notify_report = "\n\n---\n\n".join(simple_reports)
+                logger.info("推送使用精简报告格式")
+            
             # 推送通知
             if self.notifier.is_available():
                 channels = self.notifier.get_available_channels()
-                context_success = self.notifier.send_to_context(report)
+                context_success = self.notifier.send_to_context(notify_report)
 
                 # 企业微信：只发精简版（平台限制）
                 wechat_success = False
@@ -720,29 +773,29 @@ class StockAnalysisPipeline:
                     logger.debug(f"企业微信推送内容:\n{dashboard_content}")
                     wechat_success = self.notifier.send_to_wechat(dashboard_content)
 
-                # 其他渠道：发完整报告（避免自定义 Webhook 被 wechat 截断逻辑污染）
+                # 其他渠道：根据 notify_report_type 配置发送
                 non_wechat_success = False
                 for channel in channels:
                     if channel == NotificationChannel.WECHAT:
                         continue
                     if channel == NotificationChannel.FEISHU:
-                        non_wechat_success = self.notifier.send_to_feishu(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_feishu(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.TELEGRAM:
-                        non_wechat_success = self.notifier.send_to_telegram(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_telegram(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.EMAIL:
-                        non_wechat_success = self.notifier.send_to_email(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_email(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.CUSTOM:
-                        non_wechat_success = self.notifier.send_to_custom(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_custom(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.PUSHPLUS:
-                        non_wechat_success = self.notifier.send_to_pushplus(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_pushplus(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.SERVERCHAN3:
-                        non_wechat_success = self.notifier.send_to_serverchan3(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_serverchan3(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.DISCORD:
-                        non_wechat_success = self.notifier.send_to_discord(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_discord(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.PUSHOVER:
-                        non_wechat_success = self.notifier.send_to_pushover(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_pushover(notify_report) or non_wechat_success
                     elif channel == NotificationChannel.ASTRBOT:
-                        non_wechat_success = self.notifier.send_to_astrbot(report) or non_wechat_success
+                        non_wechat_success = self.notifier.send_to_astrbot(notify_report) or non_wechat_success
                     else:
                         logger.warning(f"未知通知渠道: {channel}")
 

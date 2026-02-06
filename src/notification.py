@@ -2927,18 +2927,26 @@ class NotificationService:
             logger.error(f"AstrBot 发送异常: {e}")
             return False
     
-    def send(self, content: str) -> bool:
+    def send(self, content: str, save_local: bool = True) -> bool:
         """
         统一发送接口 - 向所有已配置的渠道发送
         
-        遍历所有已配置的渠道，逐一发送消息
+        遍历所有已配置的渠道，逐一发送消息，并可选保存到本地
         
         Args:
             content: 消息内容（Markdown 格式）
+            save_local: 是否同时保存到本地文件（默认 True）
             
         Returns:
             是否至少有一个渠道发送成功
         """
+        # 本地保存推送内容（始终执行，确保有本地备份）
+        if save_local:
+            try:
+                self._save_notification_local(content)
+            except Exception as e:
+                logger.warning(f"本地保存推送内容失败: {e}")
+        
         context_success = self.send_to_context(content)
 
         if not self._available_channels:
@@ -3046,7 +3054,7 @@ class NotificationService:
         
         Args:
             content: 日报内容
-            filename: 文件名（可选，默认按日期生成）
+            filename: 文件名（可选，默认按日期时间生成，精确到分钟）
             
         Returns:
             保存的文件路径
@@ -3054,8 +3062,9 @@ class NotificationService:
         from pathlib import Path
         
         if filename is None:
-            date_str = datetime.now().strftime('%Y%m%d')
-            filename = f"report_{date_str}.md"
+            # 时间精确到分钟，支持单日生成多个报告
+            datetime_str = datetime.now().strftime('%Y%m%d_%H%M')
+            filename = f"report_{datetime_str}.md"
         
         # 确保 reports 目录存在（使用项目根目录下的 reports）
         reports_dir = Path(__file__).parent.parent / 'reports'
@@ -3067,6 +3076,40 @@ class NotificationService:
             f.write(content)
         
         logger.info(f"日报已保存到: {filepath}")
+        return str(filepath)
+    
+    def _save_notification_local(self, content: str) -> str:
+        """
+        将推送内容保存到本地（追加模式）
+        
+        每次推送都会追加到当日的推送记录文件中
+        
+        Args:
+            content: 推送内容
+            
+        Returns:
+            保存的文件路径
+        """
+        from pathlib import Path
+        
+        date_str = datetime.now().strftime('%Y%m%d')
+        time_str = datetime.now().strftime('%H:%M:%S')
+        filename = f"notifications_{date_str}.md"
+        
+        # 确保 reports/notifications 目录存在
+        reports_dir = Path(__file__).parent.parent / 'reports' / 'notifications'
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        
+        filepath = reports_dir / filename
+        
+        # 追加模式写入
+        with open(filepath, 'a', encoding='utf-8') as f:
+            # 添加时间戳分隔
+            f.write(f"\n\n---\n\n## 📤 {time_str} 推送记录\n\n")
+            f.write(content)
+            f.write("\n")
+        
+        logger.debug(f"推送内容已保存到: {filepath}")
         return str(filepath)
 
 

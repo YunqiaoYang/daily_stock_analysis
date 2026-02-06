@@ -107,8 +107,11 @@ class Config:
     # 单股推送模式：每分析完一只股票立即推送，而不是汇总后推送
     single_stock_notify: bool = False
 
-    # 报告类型：simple(精简) 或 full(完整)
+    # 报告类型：simple(精简) 或 full(完整)，用于本地保存
     report_type: str = "simple"
+    
+    # 推送报告类型：simple(精简) 或 full(完整)，用于手机推送，默认精简
+    notify_report_type: str = "simple"
 
     # PushPlus 推送配置
     pushplus_token: Optional[str] = None  # PushPlus Token
@@ -130,8 +133,13 @@ class Config:
     # 是否保存分析上下文快照（用于历史回溯）
     save_context_snapshot: bool = True
     
+    # === 新闻缓存配置 ===
+    enable_news_cache: bool = True  # 是否启用新闻缓存复用（短时间重复分析优化）
+    news_cache_hours: int = 4  # 新闻缓存有效期（小时），在此时间内重复分析将复用缓存
+    
     # === 日志配置 ===
     log_dir: str = "./logs"  # 日志文件目录
+    report_dir: str = "./reports"  # 报告/日志文件目录
     log_level: str = "INFO"  # 日志级别
     
     # === 系统配置 ===
@@ -357,13 +365,17 @@ class Config:
             astrbot_token=os.getenv('ASTRBOT_TOKEN'),
             single_stock_notify=os.getenv('SINGLE_STOCK_NOTIFY', 'false').lower() == 'true',
             report_type=os.getenv('REPORT_TYPE', 'simple').lower(),
+            notify_report_type=os.getenv('NOTIFY_REPORT_TYPE', 'simple').lower(),
             analysis_delay=float(os.getenv('ANALYSIS_DELAY', '0')),
             feishu_max_bytes=int(os.getenv('FEISHU_MAX_BYTES', '20000')),
             wechat_max_bytes=wechat_max_bytes,
             wechat_msg_type=wechat_msg_type_lower,
             database_path=os.getenv('DATABASE_PATH', './data/stock_analysis.db'),
             save_context_snapshot=os.getenv('SAVE_CONTEXT_SNAPSHOT', 'true').lower() == 'true',
+            enable_news_cache=os.getenv('ENABLE_NEWS_CACHE', 'true').lower() == 'true',
+            news_cache_hours=int(os.getenv('NEWS_CACHE_HOURS', '4')),
             log_dir=os.getenv('LOG_DIR', './logs'),
+            report_dir=os.getenv('REPORT_DIR', './reports'),
             log_level=os.getenv('LOG_LEVEL', 'INFO'),
             max_workers=int(os.getenv('MAX_WORKERS', '3')),
             debug=os.getenv('DEBUG', 'false').lower() == 'true',

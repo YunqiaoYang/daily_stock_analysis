@@ -526,6 +526,93 @@ class DatabaseManager:
 
             return list(results)
 
+    def get_today_news_cache(self, code: str, hours: int = 4) -> Optional[Dict[str, List[NewsIntel]]]:
+        """
+        获取当日缓存的新闻情报（用于短时间内重复分析时复用）
+        
+        Args:
+            code: 股票代码
+            hours: 缓存有效期（小时），默认 4 小时内的新闻视为有效缓存
+            
+        Returns:
+            按维度分组的新闻列表字典，如果缓存不存在或已过期则返回 None
+        """
+        cutoff_time = datetime.now() - timedelta(hours=hours)
+        
+        with self.get_session() as session:
+            results = session.execute(
+                select(NewsIntel)
+                .where(
+                    and_(
+                        NewsIntel.code == code,
+                        NewsIntel.fetched_at >= cutoff_time
+                    )
+                )
+                .order_by(desc(NewsIntel.fetched_at))
+            ).scalars().all()
+            
+            if not results:
+                return None
+            
+            # 按维度分组
+            grouped: Dict[str, List[NewsIntel]] = {}
+            for news in results:
+                dim = news.dimension or 'unknown'
+                if dim not in grouped:
+                    grouped[dim] = []
+                grouped[dim].append(news)
+            
+            logger.info(f"[{code}] 找到 {len(results)} 条缓存新闻（{hours}小时内），维度: {list(grouped.keys())}")
+            return grouped
+    
+    def format_cached_news_context(self, code: str, hours: int = 4) -> Optional[str]:
+        """
+        将缓存的新闻格式化为 AI 分析所需的上下文文本
+        
+        Args:
+            code: 股票代码
+            hours: 缓存有效期（小时）
+            
+        Returns:
+            格式化后的新闻上下文文本，如果无缓存则返回 None
+        """
+        cached = self.get_today_news_cache(code, hours)
+        if not cached:
+            return None
+        
+        lines = [
+            f"## 📰 新闻情报（缓存，{hours}小时内）",
+            "",
+        ]
+        
+        dimension_names = {
+            'latest_news': '📢 最新消息',
+            'risk_check': '🚨 风险排查',
+            'earnings': '📊 业绩预期',
+            'market_analysis': '📈 市场分析',
+            'industry': '🏭 行业动态',
+        }
+        
+        for dim, news_list in cached.items():
+            dim_name = dimension_names.get(dim, f'📋 {dim}')
+            lines.append(f"### {dim_name}")
+            lines.append("")
+            
+            for news in news_list[:5]:  # 每个维度最多5条
+                title = news.title or '无标题'
+                snippet = (news.snippet or '')[:150]
+                source = news.source or '未知来源'
+                lines.append(f"- **{title}** ({source})")
+                if snippet:
+                    lines.append(f"  {snippet}...")
+            
+            lines.append("")
+        
+        lines.append("*（以上为缓存新闻，最新价格将实时获取）*")
+        lines.append("")
+        
+        return '\n'.join(lines)
+
     def save_analysis_history(
         self,
         result: Any,
