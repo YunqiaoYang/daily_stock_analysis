@@ -28,11 +28,12 @@ const HomePage: React.FC = () => {
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [, setCurrentPage] = useState(1);
   const pageSize = 20;
 
   // 报告详情状态
   const [selectedReport, setSelectedReport] = useState<AnalysisReport | null>(null);
+  const [selectedRecordId, setSelectedRecordId] = useState<number | null>(null);
   const [isLoadingReport, setIsLoadingReport] = useState(false);
 
   // 任务队列状态
@@ -93,14 +94,19 @@ const HomePage: React.FC = () => {
   const fetchHistory = useCallback(async (autoSelectFirst = false, reset = true) => {
     if (reset) {
       setIsLoadingHistory(true);
-      setCurrentPage(1);
     } else {
       setIsLoadingMore(true);
     }
 
-    const page = reset ? 1 : currentPage + 1;
-
     try {
+      // 使用函数式更新获取最新的 currentPage，避免闭包陷阱
+      const page = reset ? 1 : await new Promise<number>((resolve) => {
+        setCurrentPage(prev => {
+          resolve(prev + 1);
+          return prev; // 先不更新，等请求成功后再更新
+        });
+      });
+
       const response = await historyApi.getList({
         startDate: getRecentStartDate(30),
         endDate: toDateInputValue(new Date()),
@@ -110,27 +116,31 @@ const HomePage: React.FC = () => {
 
       if (reset) {
         setHistoryItems(response.items);
+        setCurrentPage(1);
+        // 判断是否还有更多数据
+        setHasMore(response.items.length < response.total);
       } else {
-        setHistoryItems(prev => [...prev, ...response.items]);
+        setHistoryItems(prev => {
+          const updated = [...prev, ...response.items];
+          setHasMore(updated.length < response.total);
+          return updated;
+        });
+        setCurrentPage(page);
       }
 
-      // 判断是否还有更多数据
-      const totalLoaded = reset ? response.items.length : historyItems.length + response.items.length;
-      setHasMore(totalLoaded < response.total);
-      setCurrentPage(page);
-
       // 如果需要自动选择第一条，且有数据，且当前没有选中报告
-      if (autoSelectFirst && response.items.length > 0 && !selectedReport) {
-        const firstItem = response.items[0];
-        setIsLoadingReport(true);
-        try {
-          const report = await historyApi.getDetail(firstItem.queryId);
-          setSelectedReport(report);
-        } catch (err) {
-          console.error('Failed to fetch first report:', err);
-        } finally {
-          setIsLoadingReport(false);
-        }
+      if (autoSelectFirst && response.items.length > 0) {
+        setSelectedReport(prev => {
+          if (prev) return prev; // 已有选中报告，不覆盖
+          const firstItem = response.items[0];
+          setSelectedRecordId(firstItem.id);
+          setIsLoadingReport(true);
+          historyApi.getDetailById(firstItem.id)
+            .then(report => setSelectedReport(report))
+            .catch(err => console.error('Failed to fetch first report:', err))
+            .finally(() => setIsLoadingReport(false));
+          return prev;
+        });
       }
     } catch (err) {
       console.error('Failed to fetch history:', err);
@@ -138,7 +148,7 @@ const HomePage: React.FC = () => {
       setIsLoadingHistory(false);
       setIsLoadingMore(false);
     }
-  }, [selectedReport, currentPage, historyItems.length, pageSize]);
+  }, [pageSize]);
 
   // 加载更多历史记录
   const handleLoadMore = useCallback(() => {
@@ -153,13 +163,14 @@ const HomePage: React.FC = () => {
   }, []);
 
   // 点击历史项加载报告
-  const handleHistoryClick = async (queryId: string) => {
+  const handleHistoryClick = async (recordId: number) => {
     // 取消当前分析请求的结果显示（通过递增 requestId）
     analysisRequestIdRef.current += 1;
 
+    setSelectedRecordId(recordId);
     setIsLoadingReport(true);
     try {
-      const report = await historyApi.getDetail(queryId);
+      const report = await historyApi.getDetailById(recordId);
       setSelectedReport(report);
     } catch (err) {
       console.error('Failed to fetch report:', err);
@@ -281,7 +292,7 @@ const HomePage: React.FC = () => {
             isLoading={isLoadingHistory}
             isLoadingMore={isLoadingMore}
             hasMore={hasMore}
-            selectedQueryId={selectedReport?.meta.queryId}
+            selectedRecordId={selectedRecordId}
             onItemClick={handleHistoryClick}
             onLoadMore={handleLoadMore}
             className="max-h-[62vh] overflow-hidden"

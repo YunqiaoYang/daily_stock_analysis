@@ -39,7 +39,8 @@ export const ReportNews: React.FC<ReportNewsProps> = ({ queryId, limit = 20 }) =
     if (queryId) {
       fetchNews();
     }
-  }, [queryId, fetchNews]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryId]);
 
   if (!queryId) {
     return null;

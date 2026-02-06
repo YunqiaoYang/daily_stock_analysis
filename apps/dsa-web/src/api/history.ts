@@ -43,8 +43,18 @@ export const historyApi = {
   },
 
   /**
+   * 通过记录 ID 获取历史报告详情
+   * @param recordId 数据库记录主键 ID
+   */
+  getDetailById: async (recordId: number): Promise<AnalysisReport> => {
+    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/history/detail/${recordId}`);
+    return toCamelCase<AnalysisReport>(response.data);
+  },
+
+  /**
    * 获取历史报告详情
    * @param queryId 分析记录唯一标识
+   * @deprecated 使用 getDetailById 代替
    */
   getDetail: async (queryId: string): Promise<AnalysisReport> => {
     const response = await apiClient.get<Record<string, unknown>>(`/api/v1/history/${queryId}`);

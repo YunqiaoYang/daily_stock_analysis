@@ -191,7 +191,7 @@ def parse_arguments() -> argparse.Namespace:
         '--futu-market',
         type=str,
         choices=['CN', 'HK', 'US', 'SG'],
-        default=['CN', 'HK', 'US'],
+        default="US",
         help='富途市场类型：CN(A股)、HK(港股)、US(美股)、SG(新加坡)'
     )
     
