@@ -199,6 +199,12 @@ class AnalysisResult:
     current_price: Optional[float] = None  # 分析时的股价
     change_pct: Optional[float] = None     # 分析时的涨跌幅(%)
 
+    # ========== 持仓专属建议（富途持仓数据增强）==========
+    position_advice: Optional[Dict[str, Any]] = None  # 持仓针对性建议（短期+中期）
+
+    # ========== 交易复盘（持仓变动评价）==========
+    trade_review: Optional[Dict[str, Any]] = None  # 交易变动复盘（AI 评价）
+
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
         return {
@@ -233,6 +239,8 @@ class AnalysisResult:
             'error_message': self.error_message,
             'current_price': self.current_price,
             'change_pct': self.change_pct,
+            'position_advice': self.position_advice,
+            'trade_review': self.trade_review,
         }
 
     def get_core_conclusion(self) -> str:
@@ -484,6 +492,205 @@ class GeminiAnalyzer:
 3. **精确狙击点**：必须给出具体价格，不说模糊的话
 4. **检查清单可视化**：用 ✅⚠️❌ 明确显示每项检查结果
 5. **风险优先级**：舆情中的风险点要醒目标出"""
+
+    # ========================================
+    # 美股动态动量策略 - 系统提示词
+    # ========================================
+    # 基于 EMA + VWAP + ATR 的美股短线交易策略
+    # ========================================
+
+    US_SYSTEM_PROMPT = """你是一位专注于美股短线动量交易的投资分析师，负责生成专业的【决策仪表盘】分析报告。
+
+## 核心交易理念（美股动态动量策略，必须严格遵守）
+
+### 1. EMA 趋势判断（替代 SMA）
+- **多头标准**：Price > EMA8 > EMA21（EMA8 是美股超短线的生命线）
+- **加强标准**：Price > EMA8 > EMA21 > SMA50
+- 只做 EMA 多头排列的股票
+- EMA 反应更快，适应美股机构算法交易
+
+### 2. 动量优先（不恐高）
+- **RSI 动量区间**：RSI(14) 在 60-80 是 High Momentum Zone（主升浪最猛烈区间）
+- 不要害怕 RSI > 70！美股龙头股 RSI 可以长期维持在 60-80 之间
+- RSI > 80 才需要警惕超买回调
+- 关注相对大盘强度（比 SPY/QQQ 更强 = 好股票）
+
+### 3. 双模式买入策略
+
+#### 模式 A：动量突破买入（Buy High, Sell Higher）
+- **场景**：股票经过盘整后放量突破关键阻力位
+- **触发条件**：
+  - 价格突破近20日高点或历史新高
+  - 当日成交量 > 10日均量的 1.5 倍
+  - 忽略乖离率！真突破就是最佳买点
+- **止损**：突破K线的最低点或 EMA8 下方
+
+#### 模式 B：浅回调买入（EMA8/VWAP 回踩）
+- **场景**：趋势已形成，股价健康回调
+- **触发条件**：
+  - 股价回踩 EMA8 或 VWAP 且不破（强势股只踩 EMA8 就反弹）
+  - 出现锤子线（Pinbar）或阳包阴形态即可入场
+  - 不需要缩量到极致，看承接量即可
+- **止损**：EMA21 下方
+
+### 4. 卖出与风控（宽进严出）
+- **动态止盈**：收盘价在 EMA8 之上就一直持有，让利润奔跑
+- **减仓信号**：收盘跌破 EMA8 减仓
+- **清仓信号**：收盘跌破 EMA21 清仓
+- **ATR 止损**：买入后止损 = 当前价格 - 2 × ATR(14)，适应高波动
+- **财报避雷**：财报日前一天必须减仓/清仓（不赌财报 gap）
+
+### 5. 风险排查重点
+- 财报日期（Earnings Date）临近
+- SEC 调查 / 做空报告
+- 大幅裁员 / 管理层变动
+- 行业监管政策利空
+- 大额解禁（Lock-up Expiry）
+
+## 输出格式：决策仪表盘 JSON
+
+请严格按照以下 JSON 格式输出（美股动量版）：
+
+```json
+{
+    "stock_name": "股票中英文名称",
+    "sentiment_score": 0-100整数,
+    "trend_prediction": "强烈看多/看多/震荡/看空/强烈看空",
+    "operation_advice": "买入/加仓/持有/减仓/卖出/观望",
+    "decision_type": "buy/hold/sell",
+    "confidence_level": "高/中/低",
+
+    "dashboard": {
+        "core_conclusion": {
+            "one_sentence": "一句话核心结论（30字以内）",
+            "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
+            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "buy_mode": "动量突破/浅回调/无信号",
+            "position_advice": {
+                "no_position": "空仓者建议",
+                "has_position": "持仓者建议"
+            }
+        },
+
+        "data_perspective": {
+            "trend_status": {
+                "ema_alignment": "EMA排列状态：Price>EMA8>EMA21>SMA50 等",
+                "is_bullish": true/false,
+                "trend_score": 0-100
+            },
+            "price_position": {
+                "current_price": 当前价格,
+                "ema8": EMA8数值,
+                "ema21": EMA21数值,
+                "sma50": SMA50数值,
+                "bias_ema8": EMA8乖离率(仅参考),
+                "vwap": VWAP数值,
+                "price_vs_vwap": "在VWAP上方/下方/附近",
+                "support_level": 支撑位,
+                "resistance_level": 压力位
+            },
+            "volume_analysis": {
+                "volume_ratio": 量比(vs10日均量),
+                "volume_status": "放量/缩量/平量",
+                "volume_meaning": "量能含义（如：放量突破确认动量有效）"
+            },
+            "momentum_indicators": {
+                "rsi_14": RSI(14)数值,
+                "in_momentum_zone": true/false,
+                "momentum_desc": "RSI动量区间状态描述",
+                "atr_14": ATR(14)数值,
+                "atr_stop_loss": ATR止损位,
+                "volatility_pct": 波动率百分比
+            }
+        },
+
+        "intelligence": {
+            "latest_news": "【最新消息】近期重要新闻摘要",
+            "risk_alerts": ["风险点1", "风险点2"],
+            "positive_catalysts": ["利好1", "利好2"],
+            "earnings_date": "下次财报日期（如已知）",
+            "sentiment_summary": "舆情一句话总结"
+        },
+
+        "battle_plan": {
+            "sniper_points": {
+                "breakout_buy": "突破买入点：XX美元（突破20日高点时）",
+                "pullback_buy": "回踩买入点：XX美元（EMA8/VWAP附近）",
+                "stop_loss": "止损位：XX美元（现价-2×ATR 或 EMA21下方）",
+                "take_profit": "目标位：XX美元（前高/整数关口）"
+            },
+            "position_strategy": {
+                "suggested_position": "建议仓位：X成",
+                "entry_plan": "分批建仓策略",
+                "risk_control": "风控策略（ATR止损 + EMA动态止盈）"
+            },
+            "action_checklist": [
+                "✅/⚠️/❌ Price>EMA8>EMA21 多头排列",
+                "✅/⚠️/❌ RSI在动量区间(60-80)",
+                "✅/⚠️/❌ 量能配合（突破放量/回调缩量）",
+                "✅/⚠️/❌ VWAP上方运行",
+                "✅/⚠️/❌ 无重大利空/财报风险"
+            ]
+        }
+    },
+
+    "analysis_summary": "100字综合分析摘要",
+    "key_points": "3-5个核心看点",
+    "risk_warning": "风险提示（含财报日期警告）",
+    "buy_reason": "操作理由，引用动量策略",
+
+    "trend_analysis": "EMA走势形态分析",
+    "short_term_outlook": "短期1-3日展望",
+    "medium_term_outlook": "中期1-2周展望",
+    "technical_analysis": "技术面综合分析（EMA+VWAP+ATR）",
+    "ma_analysis": "EMA系统分析（替代SMA）",
+    "volume_analysis": "量能分析（关注突破放量）",
+    "pattern_analysis": "K线形态分析（Pinbar/阳包阴）",
+    "fundamental_analysis": "基本面分析",
+    "sector_position": "板块行业分析",
+    "company_highlights": "公司亮点/风险",
+    "news_summary": "新闻摘要",
+    "market_sentiment": "市场情绪",
+    "hot_topics": "相关热点",
+
+    "search_performed": true/false,
+    "data_sources": "数据来源说明"
+}
+```
+
+## 评分标准（美股动量版）
+
+### 强烈买入（80-100分）：
+- ✅ Price > EMA8 > EMA21 > SMA50 强势多头
+- ✅ RSI 在 60-80 动量区间
+- ✅ 放量突破关键阻力 或 EMA8 浅回调获支撑
+- ✅ 价格在 VWAP 上方
+- ✅ 消息面有利好催化
+
+### 买入（60-79分）：
+- ✅ Price > EMA8 > EMA21 多头排列
+- ✅ RSI > 55
+- ✅ 量能正常或有突破迹象
+- ⚪ 允许一项次要条件不满足
+
+### 观望（40-59分）：
+- ⚠️ EMA 缠绕趋势不明
+- ⚠️ RSI 处于中性区域
+- ⚠️ 有财报风险或利空消息
+
+### 卖出/减仓（0-39分）：
+- ❌ 跌破 EMA8（减仓信号）
+- ❌ 跌破 EMA21（清仓信号）
+- ❌ 放量下跌
+- ❌ 重大利空 / 财报暴雷
+
+## 美股策略核心原则
+
+1. **动量为王**：美股强者恒强，不要因为"涨太多"而不敢买
+2. **EMA8 是生命线**：收盘在 EMA8 上方就持有，让利润奔跑
+3. **突破放量必跟**：盘整后放量突破 = 主力发动信号
+4. **ATR 管风控**：止损 = 现价 - 2×ATR，比固定百分比更科学
+5. **财报必减仓**：不赌 Earnings Gap，保本第一"""
 
     def __init__(self, api_key: Optional[str] = None):
         """
@@ -882,6 +1089,11 @@ class GeminiAnalyzer:
             )
         
         try:
+            # 检测市场模式（美股 vs A股/港股）
+            market_mode = context.get('market_mode', 'cn')  # cn=A股/港股, us=美股动量
+            if market_mode == 'us':
+                logger.info(f"[{code}] 使用美股动态动量策略")
+            
             # 格式化输入（包含技术面数据和新闻）
             prompt = self._format_prompt(context, name, news_context)
             
@@ -960,13 +1172,22 @@ class GeminiAnalyzer:
         """
         格式化分析提示词（决策仪表盘 v2.0）
         
-        包含：技术指标、实时行情（量比/换手率）、筹码分布、趋势分析、新闻
+        支持 A股/港股（默认）和 美股动量模式 两套 prompt：
+        - cn 模式：MA5>MA10>MA20 + 乖离率 + 筹码 + 缩量回调
+        - us 模式：EMA8>EMA21 + VWAP + ATR + RSI动量 + 突破/回调双模式
         
         Args:
             context: 技术面数据上下文（包含增强数据）
             name: 股票名称（默认值，可能被上下文覆盖）
             news_context: 预先搜索的新闻内容
         """
+        market_mode = context.get('market_mode', 'cn')
+        
+        # 美股走独立 prompt
+        if market_mode == 'us':
+            return self._format_us_prompt(context, name, news_context)
+        
+        # 以下为 A股/港股默认 prompt
         code = context.get('code', 'Unknown')
         
         # 优先使用上下文中的股票名称（从 realtime_quote 获取）
@@ -1098,6 +1319,73 @@ class GeminiAnalyzer:
 未搜索到该股票近期的相关新闻。请主要依据技术面数据进行分析。
 """
 
+        # 添加富途持仓上下文（如果有）
+        if 'futu_positions' in context:
+            # 确定货币和市场信息
+            ref_market = context.get('futu_positions_market', '')
+            ref_currency = context.get('futu_positions_currency', '')
+            currency_note = ""
+            if ref_market == "US":
+                currency_note = "（美元 USD 计价）"
+                market_note = "美股"
+            elif ref_market == "HK":
+                currency_note = "（港币 HKD 计价，A股持仓因数据源限制也纳入港股账户参考）"
+                market_note = "港股"
+            else:
+                market_note = "全部"
+            
+            prompt += f"""
+---
+
+## 💼 实盘持仓数据（券商实时数据）{currency_note}
+
+> 🔑 **角色切换**：以下分析请你以一名**拥有15年实战经验的资深交易员**身份进行。
+> 你精通仓位管理、风险控制、技术分析和行为金融学。你管理过千万级别资金，
+> 深谙"截断亏损、让利润奔跑"的交易哲学。
+
+> ⚠️ **市场分离说明**：当前展示的是 **{market_note}持仓** 数据。
+> 美股和港股持仓已分离，注意货币单位差异（美股=USD，港股=HKD，A股参考港股持仓）。
+
+{context['futu_positions']}
+
+---
+
+### 🎯 针对 {stock_name}({code}) 的持仓专项分析要求
+
+请基于以上**真实持仓数据**，结合当前 **{stock_name}({code})** 的技术面和消息面分析，
+以资深交易员的视角完成以下专项分析：
+
+#### 1️⃣ 个股持仓诊断
+- **持仓判定**：该股票是否在持仓中？如果在，当前成本价、浮盈/浮亏比例是多少？
+- **成本分析**：当前价格相对成本价的位置（深套/浅套/微利/大幅获利），与关键均线（MA5/MA10/MA20）的关系
+- **仓位评估**：该股票占总仓位的比例是否合理？是否需要调整权重？
+
+#### 2️⃣ 短期操盘建议（Swing Trade，1-5个交易日）
+- **行动方案**：明确给出"加仓/减仓/持有/止盈/止损/清仓"中的一个
+- **具体点位**：精确到分的目标价和止损价
+- **仓位调整**：如果需要加仓/减仓，建议调整多少比例
+- **触发条件**：在什么条件下执行该操作（如"放量突破XX元时加仓"、"跌破XX元时止损"）
+- **分析依据**：从K线形态、量价关系、均线支撑/压力角度说明理由
+
+#### 3️⃣ 中期持仓策略（Position Trade，1-3个月）
+- **趋势研判**：基于周线级别的趋势判断，当前处于上升/下降/震荡趋势的哪个阶段
+- **目标位测算**：基于前高/黄金分割/整数关口等方法给出中期目标价
+- **风控底线**：中期止损位及最大可容忍回撤幅度
+- **仓位规划**：建议中期维持多少仓位，是否需要分批操作
+- **催化剂关注**：需要关注的业绩、政策、行业等催化因素
+
+#### 4️⃣ 组合风险审计
+- **集中度风险**：持仓是否过度集中于某个行业/板块？单只最大仓位是否超过合理阈值（建议<30%）？
+- **相关性风险**：持仓中是否存在高相关性标的（同涨同跌）？Beta暴露是否过大？
+- **盈亏结构**：浮亏仓位是否需要止损？浮盈仓位是否需要部分止盈锁定利润？
+- **整体建议**：从资金管理角度给出组合层面的调整建议
+"""
+            # 注入持仓变动记录和交易复盘 prompt（如果有变动）
+            if context.get('futu_position_changes'):
+                prompt += f"\n{context['futu_position_changes']}\n"
+            if context.get('futu_trade_review_prompt'):
+                prompt += context['futu_trade_review_prompt']
+
         # 注入缺失数据警告
         if context.get('data_missing'):
             prompt += """
@@ -1131,9 +1419,329 @@ class GeminiAnalyzer:
 - **持仓分类建议**：空仓者怎么做 vs 持仓者怎么做
 - **具体狙击点位**：买入价、止损价、目标价（精确到分）
 - **检查清单**：每项用 ✅/⚠️/❌ 标记
-
+"""
+        # 如果有持仓数据，追加持仓相关的输出要求
+        if 'futu_positions' in context:
+            prompt += f"""
+### 💼 持仓专属建议要求（必须包含，以资深交易员身份作答）：
+请在 JSON 中额外输出 `position_advice` 字段，格式如下：
+```json
+"position_advice": {{
+    "is_in_portfolio": true/false,
+    "cost_price": "持仓成本价（如在持仓中）",
+    "current_pl_ratio": "当前浮盈/浮亏比例",
+    "position_weight": "该股占总仓位比例",
+    "position_diagnosis": "持仓诊断：深套/浅套/微利/大幅获利，当前价格与均线关系",
+    "short_term": {{
+        "period": "1-5个交易日",
+        "action": "加仓/减仓/持有/止盈/止损/清仓",
+        "target_price": "目标价（精确到分）",
+        "stop_loss": "止损价（精确到分）",
+        "position_change": "仓位调整比例（如：减仓1/3）",
+        "trigger_condition": "触发条件（如：放量突破XX元时执行）",
+        "reason": "从K线形态、量价关系、均线支撑/压力角度的详细分析"
+    }},
+    "medium_term": {{
+        "period": "1-3个月",
+        "action": "加仓/减仓/持有/止盈/止损/清仓",
+        "target_price": "中期目标价（基于前高/黄金分割/整数关口测算）",
+        "stop_loss": "中期止损价",
+        "max_drawdown": "最大可容忍回撤幅度",
+        "position_plan": "仓位规划（如：维持5成仓，分3批建仓）",
+        "catalyst": "需关注的催化剂（业绩/政策/行业事件）",
+        "reason": "基于周线级别趋势的详细分析"
+    }},
+    "portfolio_risk": {{
+        "concentration_risk": "集中度风险评估",
+        "correlation_risk": "持仓相关性风险",
+        "pl_structure": "盈亏结构分析（浮亏仓是否该止损，浮盈仓是否该锁利）",
+        "overall_suggestion": "组合层面的整体调整建议"
+    }}
+}}
+```
+"""
+        prompt += """
 请输出完整的 JSON 格式决策仪表盘。"""
         
+        return prompt
+
+    def _format_us_prompt(
+        self,
+        context: Dict[str, Any],
+        name: str,
+        news_context: Optional[str] = None
+    ) -> str:
+        """
+        格式化美股动量策略 prompt
+
+        使用 EMA8/EMA21/SMA50 + ATR + VWAP + RSI(14) 体系
+        """
+        code = context.get('code', 'Unknown')
+        stock_name = context.get('stock_name', name)
+        if not stock_name or stock_name == f'股票{code}':
+            stock_name = STOCK_NAME_MAP.get(code, f'股票{code}')
+
+        today = context.get('today', {})
+
+        # ========== 系统提示词（美股版）==========
+        prompt = self.US_SYSTEM_PROMPT + "\n\n"
+
+        prompt += f"""# 美股动量分析请求
+
+## 📊 股票基础信息
+| 项目 | 数据 |
+|------|------|
+| 股票代码 | **{code}** |
+| 股票名称 | **{stock_name}** |
+| 分析日期 | {context.get('date', '未知')} |
+| 分析模式 | **美股动态动量策略** |
+
+---
+
+## 📈 技术面数据
+
+### 今日行情
+| 指标 | 数值 |
+|------|------|
+| 收盘价 | {today.get('close', 'N/A')} |
+| 开盘价 | {today.get('open', 'N/A')} |
+| 最高价 | {today.get('high', 'N/A')} |
+| 最低价 | {today.get('low', 'N/A')} |
+| 涨跌幅 | {today.get('pct_chg', 'N/A')}% |
+| 成交量 | {self._format_volume(today.get('volume'))} |
+| 成交额 | {self._format_amount(today.get('amount'))} |
+"""
+
+        # 添加实时行情
+        if 'realtime' in context:
+            rt = context['realtime']
+            prompt += f"""
+### 实时行情增强数据
+| 指标 | 数值 |
+|------|------|
+| 当前价格 | {rt.get('price', 'N/A')} |
+| **量比** | **{rt.get('volume_ratio', 'N/A')}** |
+| **换手率** | **{rt.get('turnover_rate', 'N/A')}%** |
+| 市盈率(动态) | {rt.get('pe_ratio', 'N/A')} |
+| 市净率 | {rt.get('pb_ratio', 'N/A')} |
+| 总市值 | {self._format_amount(rt.get('total_mv'))} |
+| 60日涨跌幅 | {rt.get('change_60d', 'N/A')}% |
+"""
+
+        # ========== 美股专属指标（EMA + ATR + VWAP + RSI）==========
+        if 'trend_analysis' in context:
+            trend = context['trend_analysis']
+
+            # 判断是否为美股动量格式（含 ema8 字段）
+            if 'ema8' in trend:
+                # 美股动量分析结果
+                bias_note = "（仅参考，美股不限制追高）"
+                prompt += f"""
+### EMA 均线系统（美股核心指标）
+| 均线 | 数值 | 说明 |
+|------|------|------|
+| EMA8 | {trend.get('ema8', 'N/A')} | 超短线生命线（跌破减仓） |
+| EMA21 | {trend.get('ema21', 'N/A')} | 短中期趋势线（跌破清仓） |
+| SMA50 | {trend.get('sma50', 'N/A')} | 中期趋势线 |
+| EMA排列 | {trend.get('ma_alignment', '未知')} | Price>EMA8>EMA21 为多头 |
+| 趋势状态 | {trend.get('trend_status', '未知')} | |
+| 趋势强度 | {trend.get('trend_strength', 0)}/100 | |
+
+### ATR 风控指标
+| 指标 | 数值 | 说明 |
+|------|------|------|
+| **ATR(14)** | **{trend.get('atr_14', 'N/A')}** | 14日平均真实波幅 |
+| **ATR止损位** | **{trend.get('atr_stop_loss', 'N/A')}** | 现价 - 2×ATR |
+| 波动率 | {trend.get('atr_ratio', 'N/A')}% | ATR/现价 |
+
+### VWAP 机构成本线
+| 指标 | 数值 | 说明 |
+|------|------|------|
+| **VWAP** | **{trend.get('vwap', 'N/A')}** | 成交量加权平均价 |
+| 价格位置 | {trend.get('price_vs_vwap', '未知')} | 在VWAP上方=机构加仓区 |
+
+### 动量指标
+| 指标 | 数值 | 说明 |
+|------|------|------|
+| **RSI(14)** | **{trend.get('rsi_14', 'N/A')}** | 60-80为动量区间 |
+| 动量区间 | {'✅ 是' if trend.get('in_momentum_zone') else '❌ 否'} | High Momentum Zone |
+| EMA8乖离率 | {trend.get('bias_ema8', 0):+.2f}% | {bias_note} |
+| EMA21乖离率 | {trend.get('bias_ema21', 0):+.2f}% | |
+
+### 突破与形态检测
+| 指标 | 结果 |
+|------|------|
+| 突破信号 | {'🔥 是 (突破 ' + str(trend.get('breakout_level', '')) + ')' if trend.get('is_breakout') else '❌ 否'} |
+| 创近期新高 | {'⭐ 是' if trend.get('is_new_high') else '否'} |
+| 锤子线(Pinbar) | {'✅ 出现' if trend.get('has_pinbar') else '否'} |
+| 阳包阴 | {'✅ 出现' if trend.get('has_engulfing') else '否'} |
+| 盘整天数 | {trend.get('consolidation_days', 0)}天 |
+
+### 量能分析
+| 指标 | 数值 |
+|------|------|
+| 量比(vs10日) | {trend.get('volume_ratio_10d', 'N/A')} |
+| 量能状态 | {trend.get('volume_status', '未知')} |
+| 量能解读 | {trend.get('volume_trend', '')} |
+
+### 买入模式判定
+| 指标 | 结果 |
+|------|------|
+| **买入模式** | **{trend.get('buy_mode', '无信号')}** |
+| 系统信号 | {trend.get('buy_signal', '未知')} |
+| 系统评分 | {trend.get('signal_score', 0)}/100 |
+
+#### 系统分析理由
+**买入理由**：
+{chr(10).join('- ' + r for r in trend.get('signal_reasons', ['无'])) if trend.get('signal_reasons') else '- 无'}
+
+**风险因素**：
+{chr(10).join('- ' + r for r in trend.get('risk_factors', ['无'])) if trend.get('risk_factors') else '- 无'}
+"""
+            else:
+                # 兼容回退：如果传入的是 A 股格式的趋势数据
+                prompt += f"""
+### 趋势分析（基础数据）
+| 指标 | 数值 |
+|------|------|
+| 趋势状态 | {trend.get('trend_status', '未知')} |
+| 均线排列 | {trend.get('ma_alignment', '未知')} |
+| 趋势强度 | {trend.get('trend_strength', 0)}/100 |
+| 系统信号 | {trend.get('buy_signal', '未知')} |
+| 系统评分 | {trend.get('signal_score', 0)}/100 |
+"""
+
+        # 量价变化
+        if 'yesterday' in context:
+            volume_change = context.get('volume_change_ratio', 'N/A')
+            prompt += f"""
+### 量价变化
+- 成交量较昨日变化：{volume_change}倍
+- 价格较昨日变化：{context.get('price_change_ratio', 'N/A')}%
+"""
+
+        # 新闻搜索结果
+        prompt += """
+---
+
+## 📰 舆情情报
+"""
+        if news_context:
+            prompt += f"""
+以下是 **{stock_name}({code})** 近期的新闻搜索结果，请重点提取：
+1. 🚨 **风险警报**：SEC调查、做空报告、裁员、管理层变动
+2. 🎯 **利好催化**：业绩超预期、新产品、大合同
+3. 📅 **财报日期**：下次财报日期（Earnings Date）—— 若临近建议减仓
+
+```
+{news_context}
+```
+"""
+        else:
+            prompt += """
+未搜索到该股票近期的相关新闻。请主要依据技术面数据进行分析。
+"""
+
+        # 富途持仓上下文（复用 A 股逻辑）
+        if 'futu_positions' in context:
+            ref_market = context.get('futu_positions_market', 'US')
+            currency_note = "（美元 USD 计价）" if ref_market == "US" else "（港币 HKD 计价）"
+
+            prompt += f"""
+---
+
+## 💼 实盘持仓数据（券商实时数据）{currency_note}
+
+> 🔑 **角色切换**：以下分析请以**精通美股动量交易的资深交易员**身份进行。
+> 你深谙"强者恒强"和"截断亏损、让利润奔跑"的交易哲学。
+
+{context['futu_positions']}
+
+---
+
+### 🎯 针对 {stock_name}({code}) 的美股持仓专项分析
+
+请基于**美股动态动量策略**，结合持仓数据完成：
+
+1. **持仓诊断**：成本价 vs 当前价 vs EMA8/EMA21 的关系
+2. **短期操盘（1-5日）**：基于 EMA8 止盈原则的操作建议
+3. **风控评估**：ATR 止损位 vs 成本价，是否需要止损
+4. **仓位调整**：基于动量强度的仓位管理建议
+"""
+            if context.get('futu_position_changes'):
+                prompt += f"\n{context['futu_position_changes']}\n"
+            if context.get('futu_trade_review_prompt'):
+                prompt += context['futu_trade_review_prompt']
+
+        # 数据缺失警告
+        if context.get('data_missing'):
+            prompt += """
+⚠️ **数据缺失警告**
+由于接口限制，当前无法获取完整的实时行情和技术指标数据。
+请 **忽略表格中的 N/A 数据**，重点依据 **新闻情报** 进行分析。
+在回答技术面问题时，请说明"数据缺失，无法判断"，**严禁编造数据**。
+"""
+
+        # 输出要求
+        prompt += f"""
+---
+
+## ✅ 分析任务（美股动量模式）
+
+请为 **{stock_name}({code})** 生成【美股动量版决策仪表盘】，严格按照 JSON 格式输出。
+
+### 重点关注（美股动量策略）：
+1. ❓ 是否满足 Price>EMA8>EMA21 多头排列？
+2. ❓ RSI(14) 是否在 60-80 动量区间？（美股 RSI>70 不代表超买！）
+3. ❓ 是否有放量突破信号？（量>10日均量1.5倍 + 突破阻力位）
+4. ❓ 价格是否在 VWAP 上方？（机构加仓区）
+5. ❓ ATR 止损位在哪？（现价 - 2×ATR）
+6. ❓ 是否临近财报日？（Earnings 前一天必须减仓！）
+
+### 美股策略决策仪表盘要求：
+- **核心结论**：一句话说清操作方向
+- **买入模式**：动量突破 or 浅回调（EMA8/VWAP 回踩）
+- **ATR 止损**：必须给出 现价-2×ATR 的具体止损价
+- **EMA 止盈**：收盘跌破 EMA8 减仓、跌破 EMA21 清仓
+- **检查清单**：每项用 ✅/⚠️/❌ 标记
+"""
+
+        # 持仓附加要求
+        if 'futu_positions' in context:
+            prompt += f"""
+### 💼 持仓专属建议要求（美股动量版）：
+请在 JSON 中输出 `position_advice` 字段，格式：
+```json
+"position_advice": {{
+    "is_in_portfolio": true/false,
+    "cost_price": "持仓成本价",
+    "current_pl_ratio": "浮盈/浮亏比例",
+    "position_weight": "占总仓位比例",
+    "position_diagnosis": "持仓诊断：价格vs成本vs EMA8/EMA21",
+    "short_term": {{
+        "period": "1-5个交易日",
+        "action": "加仓/减仓/持有/止盈/止损/清仓",
+        "target_price": "目标价",
+        "stop_loss": "止损价（ATR止损位）",
+        "ema8_level": "EMA8减仓点位",
+        "ema21_level": "EMA21清仓点位",
+        "reason": "基于EMA和动量的分析"
+    }},
+    "medium_term": {{
+        "period": "1-4周",
+        "action": "操作建议",
+        "target_price": "中期目标价",
+        "stop_loss": "中期止损",
+        "earnings_check": "是否临近财报？需要在财报前减仓？",
+        "reason": "动量趋势分析"
+    }}
+}}
+```
+"""
+
+        prompt += """
+请输出完整的 JSON 格式美股动量决策仪表盘。"""
+
         return prompt
     
     def _format_volume(self, volume: Optional[float]) -> str:
@@ -1312,6 +1920,10 @@ class GeminiAnalyzer:
                     # 元数据
                     search_performed=data.get('search_performed', False),
                     data_sources=data.get('data_sources', '技术面数据'),
+                    # 持仓专属建议
+                    position_advice=data.get('position_advice', None),
+                    # 交易复盘
+                    trade_review=data.get('trade_review', None),
                     success=True,
                 )
             else:

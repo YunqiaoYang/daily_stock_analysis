@@ -305,9 +305,11 @@ class DataFetcherManager:
 
         优先级动态调整逻辑：
         - 如果配置了 TUSHARE_TOKEN：Tushare 优先级提升为 0（最高）
+        - 如果启用了 FUTU_ENABLED：加载 FutuQuoteFetcher（默认 Priority 1）
         - 否则按默认优先级：
           0. EfinanceFetcher (Priority 0) - 最高优先级
           1. AkshareFetcher (Priority 1)
+          1. FutuQuoteFetcher (Priority 1) - 富途 OpenD（需 FUTU_ENABLED）
           2. PytdxFetcher (Priority 2) - 通达信
           2. TushareFetcher (Priority 2)
           3. BaostockFetcher (Priority 3)
@@ -340,6 +342,26 @@ class DataFetcherManager:
             baostock,
             yfinance,
         ]
+
+        # === 富途 OpenD 行情源（条件注册） ===
+        # 仅在 futu_enabled 时加载，提供：
+        # - 港股：全权限实时行情 + 历史 K 线
+        # - 美股：历史 K 线基准（实时行情仍由 YfinanceFetcher 提供）
+        # - A股：历史 K 线（可选）
+        if config.futu_enabled:
+            try:
+                from .futu_quote_fetcher import FutuQuoteFetcher, FUTU_QUOTE_AVAILABLE
+                if FUTU_QUOTE_AVAILABLE:
+                    futu_quote = FutuQuoteFetcher(
+                        host=config.futu_host,
+                        port=config.futu_port,
+                    )
+                    self._fetchers.append(futu_quote)
+                    logger.info(f"[数据源] 富途 OpenD 行情源已注册 (Priority {futu_quote.priority})")
+                else:
+                    logger.warning("[数据源] futu-api 未安装，FutuQuoteFetcher 不可用")
+            except Exception as e:
+                logger.warning(f"[数据源] FutuQuoteFetcher 初始化失败: {e}")
 
         # 按优先级排序（Tushare 如果配置了 Token 且初始化成功，优先级为 0）
         self._fetchers.sort(key=lambda f: f.priority)
@@ -531,6 +553,22 @@ class DataFetcherManager:
                     break
             logger.warning(f"[实时行情] 美股 {stock_code} 无可用数据源")
             return None
+        
+        # 港股优先使用 FutuQuoteFetcher（全权限实时行情）
+        from .akshare_fetcher import _is_hk_code
+        if _is_hk_code(stock_code):
+            for fetcher in self._fetchers:
+                if fetcher.name == "FutuQuoteFetcher":
+                    try:
+                        quote = fetcher.get_realtime_quote(stock_code)
+                        if quote is not None:
+                            logger.info(f"[实时行情] 港股 {stock_code} 成功获取 (来源: futu)")
+                            return quote
+                    except Exception as e:
+                        logger.warning(f"[实时行情] 港股 {stock_code} FutuQuote 失败: {e}")
+                    break
+            # FutuQuote 失败时，降级到通用数据源（继续往下执行）
+            logger.debug(f"[实时行情] 港股 {stock_code} FutuQuote 不可用，降级到通用源")
         
         # 获取配置的数据源优先级
         source_priority = config.realtime_source_priority.split(',')

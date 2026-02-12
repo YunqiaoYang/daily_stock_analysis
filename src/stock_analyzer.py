@@ -775,6 +775,895 @@ class StockTrendAnalyzer:
         return "\n".join(lines)
 
 
+# =====================================================
+# 美股动态动量分析器 (US Dynamic Momentum Strategy)
+# =====================================================
+
+
+class MomentumBuyMode(Enum):
+    """美股买入模式枚举"""
+    BREAKOUT = "动量突破"          # 突破关键阻力放量买入
+    PULLBACK = "浅回调"            # EMA8/VWAP 回踩买入
+    NONE = "无信号"
+
+
+@dataclass
+class USMomentumResult:
+    """
+    美股动量分析结果
+
+    与 A 股 TrendAnalysisResult 对应，但使用不同指标体系：
+    - EMA8/EMA21/SMA50 替代 MA5/MA10/MA20
+    - ATR 风控替代固定乖离率
+    - RSI(14) 动量区间替代 RSI(6/12/24) 超买超卖
+    - VWAP 替代筹码分布
+    """
+    code: str
+
+    # ========== 趋势判断（EMA 体系）==========
+    trend_status: TrendStatus = TrendStatus.CONSOLIDATION
+    ma_alignment: str = ""
+    trend_strength: float = 0.0
+
+    # 均线数据（美股体系）
+    ema8: float = 0.0             # 8日 EMA（超短线生命线）
+    ema21: float = 0.0            # 21日 EMA（短中期趋势线）
+    sma50: float = 0.0            # 50日 SMA（中期趋势线）
+    current_price: float = 0.0
+
+    # 乖离率（EMA8 偏离）- 美股不限制追高，仅作参考
+    bias_ema8: float = 0.0
+    bias_ema21: float = 0.0
+
+    # ========== ATR 风控 ==========
+    atr_14: float = 0.0           # 14日 ATR
+    atr_stop_loss: float = 0.0    # ATR 止损位 = 现价 - 2*ATR
+    atr_ratio: float = 0.0       # ATR / 现价 * 100（波动率百分比）
+
+    # ========== VWAP ==========
+    vwap: float = 0.0             # 成交量加权平均价
+    price_vs_vwap: str = ""       # 价格相对 VWAP 位置
+
+    # ========== 量能分析 ==========
+    volume_status: VolumeStatus = VolumeStatus.NORMAL
+    volume_ratio_10d: float = 0.0  # 当日成交量 / 10日均量（美股用10日）
+    volume_trend: str = ""
+
+    # ========== 突破检测 ==========
+    is_breakout: bool = False      # 是否突破关键阻力
+    breakout_level: float = 0.0    # 突破的价格水平
+    is_new_high: bool = False      # 是否创历史新高（20日内）
+    consolidation_days: int = 0    # 盘整天数
+
+    # ========== 支撑压力 ==========
+    support_ema8: bool = False
+    support_ema21: bool = False
+    resistance_levels: List[float] = field(default_factory=list)
+    support_levels: List[float] = field(default_factory=list)
+
+    # ========== MACD（标准12/26/9）==========
+    macd_dif: float = 0.0
+    macd_dea: float = 0.0
+    macd_bar: float = 0.0
+    macd_status: MACDStatus = MACDStatus.BULLISH
+    macd_signal: str = ""
+
+    # ========== RSI (14) ==========
+    rsi_14: float = 0.0           # 主 RSI（美股标准14日）
+    rsi_status: RSIStatus = RSIStatus.NEUTRAL
+    rsi_signal: str = ""
+    in_momentum_zone: bool = False  # RSI 60-80 动量区间
+
+    # ========== 买入模式与信号 ==========
+    buy_mode: MomentumBuyMode = MomentumBuyMode.NONE
+    buy_signal: BuySignal = BuySignal.WAIT
+    signal_score: int = 0
+    signal_reasons: List[str] = field(default_factory=list)
+    risk_factors: List[str] = field(default_factory=list)
+
+    # ========== K线形态 ==========
+    has_pinbar: bool = False       # 下影线（锤子线）
+    has_engulfing: bool = False    # 阳包阴
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            'code': self.code,
+            'market_mode': 'us_momentum',
+            'trend_status': self.trend_status.value,
+            'ma_alignment': self.ma_alignment,
+            'trend_strength': self.trend_strength,
+            'ema8': self.ema8,
+            'ema21': self.ema21,
+            'sma50': self.sma50,
+            'current_price': self.current_price,
+            'bias_ema8': self.bias_ema8,
+            'bias_ema21': self.bias_ema21,
+            'atr_14': self.atr_14,
+            'atr_stop_loss': self.atr_stop_loss,
+            'atr_ratio': self.atr_ratio,
+            'vwap': self.vwap,
+            'price_vs_vwap': self.price_vs_vwap,
+            'volume_status': self.volume_status.value,
+            'volume_ratio_10d': self.volume_ratio_10d,
+            'volume_trend': self.volume_trend,
+            'is_breakout': self.is_breakout,
+            'breakout_level': self.breakout_level,
+            'is_new_high': self.is_new_high,
+            'consolidation_days': self.consolidation_days,
+            'support_ema8': self.support_ema8,
+            'support_ema21': self.support_ema21,
+            'buy_mode': self.buy_mode.value,
+            'buy_signal': self.buy_signal.value,
+            'signal_score': self.signal_score,
+            'signal_reasons': self.signal_reasons,
+            'risk_factors': self.risk_factors,
+            'macd_dif': self.macd_dif,
+            'macd_dea': self.macd_dea,
+            'macd_bar': self.macd_bar,
+            'macd_status': self.macd_status.value,
+            'macd_signal': self.macd_signal,
+            'rsi_14': self.rsi_14,
+            'rsi_status': self.rsi_status.value,
+            'rsi_signal': self.rsi_signal,
+            'in_momentum_zone': self.in_momentum_zone,
+            'has_pinbar': self.has_pinbar,
+            'has_engulfing': self.has_engulfing,
+        }
+
+
+class USStockMomentumAnalyzer:
+    """
+    美股动态动量分析器 (US Dynamic Momentum Strategy)
+
+    核心理念：
+    1. EMA 趋势 - Price > EMA8 > EMA21，反应更快
+    2. 动量优先 - RSI 60-80 为动量区间，不恐高
+    3. 双模式买入 - 突破放量买入 + 浅回调 EMA8/VWAP 买入
+    4. ATR 风控 - 止损 = 现价 - 2*ATR，适应高波动
+    5. 宽进严出 - 收盘在 EMA8 上方就持有
+    """
+
+    # ========== 参数配置 ==========
+    EMA_FAST = 8               # 快线 EMA（超短线生命线）
+    EMA_SLOW = 21              # 慢线 EMA
+    SMA_TREND = 50             # 中期趋势线
+
+    # ATR 参数
+    ATR_PERIOD = 14            # ATR 周期
+    ATR_STOP_MULTIPLIER = 2.0  # 止损倍数
+
+    # 量能参数（美股用 10日均量）
+    VOLUME_AVG_PERIOD = 10
+    VOLUME_BREAKOUT_RATIO = 1.5  # 突破放量阈值
+    VOLUME_SHRINK_RATIO = 0.7
+
+    # RSI 参数（美股标准14日）
+    RSI_PERIOD = 14
+    RSI_MOMENTUM_LOW = 60      # 动量区间下限
+    RSI_MOMENTUM_HIGH = 80     # 动量区间上限
+    RSI_OVERBOUGHT = 80        # 超买阈值（美股放宽到80）
+    RSI_OVERSOLD = 30
+
+    # EMA 支撑判断容忍度（2%）
+    EMA_SUPPORT_TOLERANCE = 0.02
+
+    # MACD 参数
+    MACD_FAST = 12
+    MACD_SLOW = 26
+    MACD_SIGNAL = 9
+
+    # 盘整检测参数
+    CONSOLIDATION_RANGE_PCT = 5.0   # 盘整区间阈值（%）
+    CONSOLIDATION_MIN_DAYS = 5      # 最少盘整天数
+
+    def __init__(self):
+        """初始化美股动量分析器"""
+        pass
+
+    def analyze(self, df: pd.DataFrame, code: str) -> USMomentumResult:
+        """
+        分析美股动量趋势
+
+        Args:
+            df: 包含 OHLCV 数据的 DataFrame（需含 date/open/high/low/close/volume）
+            code: 股票代码
+
+        Returns:
+            USMomentumResult 分析结果
+        """
+        result = USMomentumResult(code=code)
+
+        if df is None or df.empty or len(df) < 21:
+            logger.warning(f"{code} 数据不足（<21条），无法进行美股动量分析")
+            result.risk_factors.append("数据不足，无法完成分析")
+            return result
+
+        # 确保数据按日期排序
+        df = df.sort_values('date').reset_index(drop=True)
+
+        # 计算指标
+        df = self._calculate_emas(df)
+        df = self._calculate_atr(df)
+        df = self._calculate_vwap(df)
+        df = self._calculate_rsi(df)
+        df = self._calculate_macd(df)
+
+        # 获取最新数据
+        latest = df.iloc[-1]
+        result.current_price = float(latest['close'])
+        result.ema8 = float(latest['EMA8'])
+        result.ema21 = float(latest['EMA21'])
+        result.sma50 = float(latest['SMA50'])
+
+        # 1. EMA 趋势判断
+        self._analyze_ema_trend(df, result)
+
+        # 2. 乖离率（参考用，不限制买入）
+        self._calculate_bias(result)
+
+        # 3. ATR 风控
+        self._analyze_atr(df, result)
+
+        # 4. VWAP 分析
+        self._analyze_vwap(df, result)
+
+        # 5. 量能分析
+        self._analyze_volume(df, result)
+
+        # 6. 突破检测
+        self._detect_breakout(df, result)
+
+        # 7. K线形态检测
+        self._detect_patterns(df, result)
+
+        # 8. 支撑压力分析
+        self._analyze_support_resistance(df, result)
+
+        # 9. MACD 分析
+        self._analyze_macd(df, result)
+
+        # 10. RSI 分析（动量区间）
+        self._analyze_rsi(df, result)
+
+        # 11. 生成买入信号（双模式）
+        self._generate_signal(result)
+
+        return result
+
+    # ========== 指标计算 ==========
+
+    def _calculate_emas(self, df: pd.DataFrame) -> pd.DataFrame:
+        """计算 EMA8/EMA21/SMA50"""
+        df = df.copy()
+        df['EMA8'] = df['close'].ewm(span=self.EMA_FAST, adjust=False).mean()
+        df['EMA21'] = df['close'].ewm(span=self.EMA_SLOW, adjust=False).mean()
+        if len(df) >= self.SMA_TREND:
+            df['SMA50'] = df['close'].rolling(window=self.SMA_TREND).mean()
+        else:
+            df['SMA50'] = df['close'].rolling(window=min(len(df), 20)).mean()
+        return df
+
+    def _calculate_atr(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 ATR (Average True Range)
+
+        TR = max(H-L, |H-Cp|, |L-Cp|)
+        ATR = TR 的 N 日移动平均
+        """
+        df = df.copy()
+        high = df['high']
+        low = df['low']
+        prev_close = df['close'].shift(1)
+
+        tr1 = high - low
+        tr2 = (high - prev_close).abs()
+        tr3 = (low - prev_close).abs()
+
+        df['TR'] = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        df['ATR'] = df['TR'].rolling(window=self.ATR_PERIOD).mean()
+        df['ATR'] = df['ATR'].fillna(df['TR'])
+        return df
+
+    def _calculate_vwap(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 VWAP (Volume Weighted Average Price)
+
+        VWAP = Σ(典型价格 * 成交量) / Σ(成交量)
+        使用滚动 20 日 VWAP 作为参考
+        """
+        df = df.copy()
+        typical_price = (df['high'] + df['low'] + df['close']) / 3
+        cumulative_tp_vol = (typical_price * df['volume']).rolling(window=20).sum()
+        cumulative_vol = df['volume'].rolling(window=20).sum()
+        df['VWAP'] = cumulative_tp_vol / cumulative_vol
+        df['VWAP'] = df['VWAP'].fillna(typical_price)
+        return df
+
+    def _calculate_rsi(self, df: pd.DataFrame) -> pd.DataFrame:
+        """计算 RSI(14)"""
+        df = df.copy()
+        delta = df['close'].diff()
+        gain = delta.where(delta > 0, 0)
+        loss = -delta.where(delta < 0, 0)
+        avg_gain = gain.rolling(window=self.RSI_PERIOD).mean()
+        avg_loss = loss.rolling(window=self.RSI_PERIOD).mean()
+        rs = avg_gain / avg_loss
+        df['RSI_14'] = 100 - (100 / (1 + rs))
+        df['RSI_14'] = df['RSI_14'].fillna(50)
+        return df
+
+    def _calculate_macd(self, df: pd.DataFrame) -> pd.DataFrame:
+        """计算 MACD (12/26/9)"""
+        df = df.copy()
+        ema_fast = df['close'].ewm(span=self.MACD_FAST, adjust=False).mean()
+        ema_slow = df['close'].ewm(span=self.MACD_SLOW, adjust=False).mean()
+        df['MACD_DIF'] = ema_fast - ema_slow
+        df['MACD_DEA'] = df['MACD_DIF'].ewm(span=self.MACD_SIGNAL, adjust=False).mean()
+        df['MACD_BAR'] = (df['MACD_DIF'] - df['MACD_DEA']) * 2
+        return df
+
+    # ========== 分析模块 ==========
+
+    def _analyze_ema_trend(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """
+        EMA 趋势判断
+
+        美股多头标准：Price > EMA8 > EMA21
+        加强判断：Price > EMA8 > EMA21 > SMA50
+        """
+        price = result.current_price
+        ema8 = result.ema8
+        ema21 = result.ema21
+        sma50 = result.sma50
+
+        if price > ema8 > ema21 > sma50:
+            prev = df.iloc[-5] if len(df) >= 5 else df.iloc[-1]
+            prev_spread = (prev['EMA8'] - prev['EMA21']) / prev['EMA21'] * 100 if prev['EMA21'] > 0 else 0
+            curr_spread = (ema8 - ema21) / ema21 * 100 if ema21 > 0 else 0
+            if curr_spread > prev_spread and curr_spread > 3:
+                result.trend_status = TrendStatus.STRONG_BULL
+                result.ma_alignment = "强势多头 Price>EMA8>EMA21>SMA50，均线发散"
+                result.trend_strength = 95
+            else:
+                result.trend_status = TrendStatus.BULL
+                result.ma_alignment = "多头排列 Price>EMA8>EMA21>SMA50"
+                result.trend_strength = 80
+
+        elif price > ema8 > ema21:
+            result.trend_status = TrendStatus.BULL
+            result.ma_alignment = "多头排列 Price>EMA8>EMA21（SMA50待确认）"
+            result.trend_strength = 70
+
+        elif price > ema8 and ema8 <= ema21:
+            result.trend_status = TrendStatus.WEAK_BULL
+            result.ma_alignment = "弱势多头，Price>EMA8 但 EMA8≤EMA21"
+            result.trend_strength = 50
+
+        elif price < ema8 < ema21:
+            prev = df.iloc[-5] if len(df) >= 5 else df.iloc[-1]
+            prev_spread = (prev['EMA21'] - prev['EMA8']) / prev['EMA8'] * 100 if prev['EMA8'] > 0 else 0
+            curr_spread = (ema21 - ema8) / ema8 * 100 if ema8 > 0 else 0
+            if curr_spread > prev_spread and curr_spread > 3:
+                result.trend_status = TrendStatus.STRONG_BEAR
+                result.ma_alignment = "强势空头 Price<EMA8<EMA21，均线发散"
+                result.trend_strength = 10
+            else:
+                result.trend_status = TrendStatus.BEAR
+                result.ma_alignment = "空头排列 Price<EMA8<EMA21"
+                result.trend_strength = 25
+
+        elif price < ema8 and ema8 >= ema21:
+            result.trend_status = TrendStatus.WEAK_BEAR
+            result.ma_alignment = "弱势空头，Price<EMA8 但 EMA8≥EMA21"
+            result.trend_strength = 40
+
+        else:
+            result.trend_status = TrendStatus.CONSOLIDATION
+            result.ma_alignment = "EMA 缠绕，趋势不明"
+            result.trend_strength = 50
+
+    def _calculate_bias(self, result: USMomentumResult) -> None:
+        """计算 EMA 乖离率（仅参考，美股不限制追高）"""
+        price = result.current_price
+        if result.ema8 > 0:
+            result.bias_ema8 = (price - result.ema8) / result.ema8 * 100
+        if result.ema21 > 0:
+            result.bias_ema21 = (price - result.ema21) / result.ema21 * 100
+
+    def _analyze_atr(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """
+        ATR 风控分析
+
+        止损 = 现价 - 2 * ATR
+        波动率 = ATR / 现价 * 100%
+        """
+        if 'ATR' not in df.columns:
+            return
+        latest = df.iloc[-1]
+        result.atr_14 = float(latest['ATR'])
+        result.atr_stop_loss = result.current_price - self.ATR_STOP_MULTIPLIER * result.atr_14
+        if result.current_price > 0:
+            result.atr_ratio = result.atr_14 / result.current_price * 100
+
+    def _analyze_vwap(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """VWAP 分析：价格在 VWAP 之上为强势"""
+        if 'VWAP' not in df.columns:
+            return
+        result.vwap = float(df.iloc[-1]['VWAP'])
+        if result.current_price > result.vwap:
+            result.price_vs_vwap = "价格在 VWAP 上方（强势）"
+        elif abs(result.current_price - result.vwap) / result.vwap < 0.005:
+            result.price_vs_vwap = "价格在 VWAP 附近（关键位）"
+        else:
+            result.price_vs_vwap = "价格在 VWAP 下方（弱势）"
+
+    def _analyze_volume(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """
+        量能分析（美股10日均量）
+
+        美股更关注突破时的放量和回调时的承接量
+        """
+        if len(df) < self.VOLUME_AVG_PERIOD + 1:
+            return
+
+        latest = df.iloc[-1]
+        vol_avg = df['volume'].iloc[-(self.VOLUME_AVG_PERIOD + 1):-1].mean()
+
+        if vol_avg > 0:
+            result.volume_ratio_10d = float(latest['volume']) / vol_avg
+
+        prev_close = df.iloc[-2]['close']
+        price_change = (latest['close'] - prev_close) / prev_close * 100
+
+        if result.volume_ratio_10d >= self.VOLUME_BREAKOUT_RATIO:
+            if price_change > 0:
+                result.volume_status = VolumeStatus.HEAVY_VOLUME_UP
+                result.volume_trend = "放量上涨，动量爆发"
+            else:
+                result.volume_status = VolumeStatus.HEAVY_VOLUME_DOWN
+                result.volume_trend = "放量下跌，机构出货风险"
+        elif result.volume_ratio_10d <= self.VOLUME_SHRINK_RATIO:
+            if price_change > 0:
+                result.volume_status = VolumeStatus.SHRINK_VOLUME_UP
+                result.volume_trend = "缩量上涨，上攻乏力"
+            else:
+                result.volume_status = VolumeStatus.SHRINK_VOLUME_DOWN
+                result.volume_trend = "缩量回调，筹码稳定，等待承接"
+        else:
+            result.volume_status = VolumeStatus.NORMAL
+            result.volume_trend = "量能正常"
+
+    def _detect_breakout(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """
+        突破检测
+
+        - 突破20日高点 + 放量 = 动量突破信号
+        - 检测盘整天数（用于判断突破的可靠性）
+        """
+        if len(df) < 20:
+            return
+
+        latest = df.iloc[-1]
+        prev = df.iloc[-2]
+
+        # 20日最高价（不含当日）
+        high_20d = df['high'].iloc[-21:-1].max()
+
+        # 突破检测
+        if latest['close'] > high_20d and prev['close'] <= high_20d:
+            result.is_breakout = True
+            result.breakout_level = high_20d
+            # 新高检测
+            all_time_high = df['high'].max()
+            if latest['close'] >= all_time_high * 0.99:
+                result.is_new_high = True
+
+        # 盘整天数检测
+        recent = df.iloc[-20:]
+        price_range = (recent['high'].max() - recent['low'].min()) / recent['low'].min() * 100
+        if price_range < self.CONSOLIDATION_RANGE_PCT:
+            # 往回数有多少天在这个范围内
+            range_high = recent['high'].max()
+            range_low = recent['low'].min()
+            consolidation_count = 0
+            for i in range(len(recent) - 1, -1, -1):
+                row = recent.iloc[i]
+                if row['close'] >= range_low and row['close'] <= range_high:
+                    consolidation_count += 1
+                else:
+                    break
+            result.consolidation_days = consolidation_count
+
+    def _detect_patterns(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """
+        K线形态检测
+
+        - Pinbar（锤子线）：长下影线，实体小
+        - 阳包阴：当日阳线完全包含昨日阴线
+        """
+        if len(df) < 2:
+            return
+
+        latest = df.iloc[-1]
+        prev = df.iloc[-2]
+
+        # Pinbar 检测（下影线 > 实体2倍）
+        body = abs(latest['close'] - latest['open'])
+        lower_shadow = min(latest['open'], latest['close']) - latest['low']
+        upper_shadow = latest['high'] - max(latest['open'], latest['close'])
+
+        if body > 0 and lower_shadow > body * 2 and upper_shadow < body:
+            result.has_pinbar = True
+
+        # 阳包阴检测
+        if (prev['close'] < prev['open'] and  # 昨日阴线
+            latest['close'] > latest['open'] and  # 今日阳线
+            latest['open'] <= prev['close'] and  # 今日开盘 <= 昨日收盘
+            latest['close'] >= prev['open']):  # 今日收盘 >= 昨日开盘
+            result.has_engulfing = True
+
+    def _analyze_support_resistance(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """分析 EMA 支撑压力"""
+        price = result.current_price
+
+        # EMA8 支撑检测
+        if result.ema8 > 0:
+            distance = abs(price - result.ema8) / result.ema8
+            if distance <= self.EMA_SUPPORT_TOLERANCE and price >= result.ema8:
+                result.support_ema8 = True
+                result.support_levels.append(result.ema8)
+
+        # EMA21 支撑检测
+        if result.ema21 > 0:
+            distance = abs(price - result.ema21) / result.ema21
+            if distance <= self.EMA_SUPPORT_TOLERANCE and price >= result.ema21:
+                result.support_ema21 = True
+                if result.ema21 not in result.support_levels:
+                    result.support_levels.append(result.ema21)
+
+        # SMA50 作为重要支撑
+        if result.sma50 > 0 and price >= result.sma50:
+            result.support_levels.append(result.sma50)
+
+        # ATR 止损位作为关键支撑
+        if result.atr_stop_loss > 0:
+            result.support_levels.append(result.atr_stop_loss)
+
+        # 近期高点作为压力
+        if len(df) >= 20:
+            recent_high = df['high'].iloc[-20:].max()
+            if recent_high > price:
+                result.resistance_levels.append(recent_high)
+
+    def _analyze_macd(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """MACD 分析（与 A 股逻辑一致）"""
+        if len(df) < self.MACD_SLOW:
+            result.macd_signal = "数据不足"
+            return
+
+        latest = df.iloc[-1]
+        prev = df.iloc[-2]
+
+        result.macd_dif = float(latest['MACD_DIF'])
+        result.macd_dea = float(latest['MACD_DEA'])
+        result.macd_bar = float(latest['MACD_BAR'])
+
+        prev_dif_dea = prev['MACD_DIF'] - prev['MACD_DEA']
+        curr_dif_dea = result.macd_dif - result.macd_dea
+
+        is_golden_cross = prev_dif_dea <= 0 and curr_dif_dea > 0
+        is_death_cross = prev_dif_dea >= 0 and curr_dif_dea < 0
+        is_crossing_up = prev['MACD_DIF'] <= 0 and result.macd_dif > 0
+        is_crossing_down = prev['MACD_DIF'] >= 0 and result.macd_dif < 0
+
+        if is_golden_cross and result.macd_dif > 0:
+            result.macd_status = MACDStatus.GOLDEN_CROSS_ZERO
+            result.macd_signal = "⭐ 零轴上金叉，强烈买入信号！"
+        elif is_crossing_up:
+            result.macd_status = MACDStatus.CROSSING_UP
+            result.macd_signal = "⚡ DIF上穿零轴，趋势转强"
+        elif is_golden_cross:
+            result.macd_status = MACDStatus.GOLDEN_CROSS
+            result.macd_signal = "✅ 金叉，趋势向上"
+        elif is_death_cross:
+            result.macd_status = MACDStatus.DEATH_CROSS
+            result.macd_signal = "❌ 死叉，趋势向下"
+        elif is_crossing_down:
+            result.macd_status = MACDStatus.CROSSING_DOWN
+            result.macd_signal = "⚠️ DIF下穿零轴，趋势转弱"
+        elif result.macd_dif > 0 and result.macd_dea > 0:
+            result.macd_status = MACDStatus.BULLISH
+            result.macd_signal = "✓ 多头排列，趋势延续"
+        elif result.macd_dif < 0 and result.macd_dea < 0:
+            result.macd_status = MACDStatus.BEARISH
+            result.macd_signal = "⚠ 空头排列，趋势偏弱"
+        else:
+            result.macd_status = MACDStatus.BULLISH
+            result.macd_signal = "MACD 中性区域"
+
+    def _analyze_rsi(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """
+        RSI 分析（美股动量区间）
+
+        核心差异：RSI 60-80 是 High Momentum Zone（主升浪区间）
+        不像 A 股把 RSI>70 视为超买，美股 RSI 60-80 = 最佳动量
+        """
+        if len(df) < self.RSI_PERIOD:
+            result.rsi_signal = "数据不足"
+            return
+
+        latest = df.iloc[-1]
+        result.rsi_14 = float(latest['RSI_14'])
+
+        rsi = result.rsi_14
+
+        if rsi > self.RSI_OVERBOUGHT:
+            result.rsi_status = RSIStatus.OVERBOUGHT
+            result.rsi_signal = f"⚠️ RSI超买({rsi:.1f}>80)，短期回调风险"
+            result.in_momentum_zone = False
+        elif rsi >= self.RSI_MOMENTUM_LOW:
+            result.rsi_status = RSIStatus.STRONG_BUY
+            result.rsi_signal = f"🚀 RSI动量区间({rsi:.1f})，主升浪强势区域"
+            result.in_momentum_zone = True
+        elif rsi >= 45:
+            result.rsi_status = RSIStatus.NEUTRAL
+            result.rsi_signal = f"📊 RSI中性偏强({rsi:.1f})，等待方向确认"
+            result.in_momentum_zone = False
+        elif rsi >= self.RSI_OVERSOLD:
+            result.rsi_status = RSIStatus.WEAK
+            result.rsi_signal = f"⚡ RSI弱势({rsi:.1f})，潜在反弹区域"
+            result.in_momentum_zone = False
+        else:
+            result.rsi_status = RSIStatus.OVERSOLD
+            result.rsi_signal = f"⭐ RSI超卖({rsi:.1f}<30)，密切关注反弹"
+            result.in_momentum_zone = False
+
+    def _generate_signal(self, result: USMomentumResult) -> None:
+        """
+        生成买入信号（美股双模式 + 动量评分）
+
+        评分体系（100分满分）：
+        - EMA 趋势（25分）
+        - 动量强度 RSI（20分）
+        - 量能配合（15分）
+        - VWAP 位置（10分）
+        - 突破信号（15分）
+        - MACD 确认（10分）
+        - K线形态加分（5分）
+        """
+        score = 0
+        reasons = []
+        risks = []
+
+        # === EMA 趋势评分（25分）===
+        trend_scores = {
+            TrendStatus.STRONG_BULL: 25,
+            TrendStatus.BULL: 22,
+            TrendStatus.WEAK_BULL: 15,
+            TrendStatus.CONSOLIDATION: 10,
+            TrendStatus.WEAK_BEAR: 6,
+            TrendStatus.BEAR: 3,
+            TrendStatus.STRONG_BEAR: 0,
+        }
+        score += trend_scores.get(result.trend_status, 10)
+
+        if result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
+            reasons.append(f"✅ {result.trend_status.value}，EMA多头排列")
+        elif result.trend_status in [TrendStatus.BEAR, TrendStatus.STRONG_BEAR]:
+            risks.append(f"⚠️ {result.trend_status.value}，EMA空头排列")
+
+        # === 动量评分 RSI（20分）===
+        if result.in_momentum_zone:
+            score += 20
+            reasons.append(f"🚀 RSI={result.rsi_14:.0f}，处于动量区间(60-80)")
+        elif result.rsi_status == RSIStatus.OVERBOUGHT:
+            score += 8
+            risks.append(f"⚠️ RSI={result.rsi_14:.0f}>80，短期回调风险")
+        elif result.rsi_status == RSIStatus.NEUTRAL:
+            score += 12
+            reasons.append(f"📊 RSI={result.rsi_14:.0f}，中性等待")
+        elif result.rsi_status == RSIStatus.OVERSOLD:
+            score += 15
+            reasons.append(f"⭐ RSI={result.rsi_14:.0f}超卖，反弹机会")
+        else:
+            score += 5
+            risks.append(f"⚠️ RSI={result.rsi_14:.0f}弱势")
+
+        # === 量能评分（15分）===
+        volume_scores = {
+            VolumeStatus.HEAVY_VOLUME_UP: 15,     # 放量上涨最佳（美股重视爆发）
+            VolumeStatus.SHRINK_VOLUME_DOWN: 12,   # 缩量回调也好
+            VolumeStatus.NORMAL: 8,
+            VolumeStatus.SHRINK_VOLUME_UP: 5,
+            VolumeStatus.HEAVY_VOLUME_DOWN: 0,
+        }
+        score += volume_scores.get(result.volume_status, 6)
+
+        if result.volume_status == VolumeStatus.HEAVY_VOLUME_UP:
+            reasons.append(f"✅ 放量上涨(量比{result.volume_ratio_10d:.1f})，动量爆发")
+        elif result.volume_status == VolumeStatus.HEAVY_VOLUME_DOWN:
+            risks.append("⚠️ 放量下跌，注意机构出货")
+
+        # === VWAP 位置评分（10分）===
+        if result.current_price > result.vwap > 0:
+            score += 10
+            reasons.append("✅ 价格在VWAP上方，机构加仓区")
+        elif result.vwap > 0 and abs(result.current_price - result.vwap) / result.vwap < 0.005:
+            score += 7
+            reasons.append("📊 价格在VWAP附近，关键决策位")
+        elif result.vwap > 0:
+            score += 3
+            risks.append("⚠️ 价格在VWAP下方，弱势区域")
+
+        # === 突破信号评分（15分）===
+        if result.is_breakout and result.volume_ratio_10d >= self.VOLUME_BREAKOUT_RATIO:
+            score += 15
+            result.buy_mode = MomentumBuyMode.BREAKOUT
+            reasons.append(f"🔥 放量突破关键阻力{result.breakout_level:.2f}！")
+            if result.is_new_high:
+                reasons.append("⭐ 创近期新高，Buy High Sell Higher")
+        elif result.is_breakout:
+            score += 10
+            reasons.append(f"⚡ 突破阻力{result.breakout_level:.2f}（量能待确认）")
+        elif result.support_ema8 or (result.vwap > 0 and result.current_price >= result.vwap * 0.995):
+            # EMA8/VWAP 回踩买入模式
+            if result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
+                score += 12
+                result.buy_mode = MomentumBuyMode.PULLBACK
+                if result.support_ema8:
+                    reasons.append("✅ 回踩EMA8获得支撑，浅回调买点")
+                if result.has_pinbar:
+                    reasons.append("✅ 出现锤子线(Pinbar)，底部信号")
+                if result.has_engulfing:
+                    reasons.append("✅ 阳包阴形态，反转信号")
+        elif result.support_ema21:
+            if result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL, TrendStatus.WEAK_BULL]:
+                score += 8
+                result.buy_mode = MomentumBuyMode.PULLBACK
+                reasons.append("📊 回踩EMA21支撑，中位买点")
+
+        # === MACD 确认评分（10分）===
+        macd_scores = {
+            MACDStatus.GOLDEN_CROSS_ZERO: 10,
+            MACDStatus.GOLDEN_CROSS: 8,
+            MACDStatus.CROSSING_UP: 7,
+            MACDStatus.BULLISH: 6,
+            MACDStatus.BEARISH: 2,
+            MACDStatus.CROSSING_DOWN: 0,
+            MACDStatus.DEATH_CROSS: 0,
+        }
+        score += macd_scores.get(result.macd_status, 4)
+
+        if result.macd_status in [MACDStatus.GOLDEN_CROSS_ZERO, MACDStatus.GOLDEN_CROSS]:
+            reasons.append(f"✅ {result.macd_signal}")
+        elif result.macd_status in [MACDStatus.DEATH_CROSS, MACDStatus.CROSSING_DOWN]:
+            risks.append(f"⚠️ {result.macd_signal}")
+
+        # === K线形态加分（5分）===
+        if result.has_pinbar and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
+            score += 3
+        if result.has_engulfing and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
+            score += 2
+
+        # === ATR 风控信息 ===
+        if result.atr_14 > 0:
+            reasons.append(f"🛡️ ATR止损位: {result.atr_stop_loss:.2f} (2×ATR={result.atr_14*2:.2f})")
+            if result.atr_ratio > 5:
+                risks.append(f"⚠️ 波动率偏高(ATR/价格={result.atr_ratio:.1f}%)，注意仓位控制")
+
+        # === 卖出信号检测 ===
+        if result.current_price < result.ema8 and result.trend_status in [TrendStatus.WEAK_BEAR, TrendStatus.BEAR, TrendStatus.STRONG_BEAR]:
+            risks.append("❌ 收盘跌破EMA8，考虑减仓")
+        if result.current_price < result.ema21:
+            risks.append("❌ 收盘跌破EMA21，建议清仓")
+
+        # === 综合判断 ===
+        result.signal_score = min(score, 100)
+        result.signal_reasons = reasons
+        result.risk_factors = risks
+
+        if score >= 75 and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
+            result.buy_signal = BuySignal.STRONG_BUY
+        elif score >= 60 and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL, TrendStatus.WEAK_BULL]:
+            result.buy_signal = BuySignal.BUY
+        elif score >= 45:
+            result.buy_signal = BuySignal.HOLD
+        elif score >= 30:
+            result.buy_signal = BuySignal.WAIT
+        elif result.trend_status in [TrendStatus.BEAR, TrendStatus.STRONG_BEAR]:
+            result.buy_signal = BuySignal.STRONG_SELL
+        else:
+            result.buy_signal = BuySignal.SELL
+
+    def format_analysis(self, result: USMomentumResult) -> str:
+        """格式化美股动量分析结果"""
+        lines = [
+            f"=== {result.code} 美股动量分析 (US Momentum) ===",
+            f"",
+            f"📊 EMA趋势: {result.trend_status.value}",
+            f"   均线排列: {result.ma_alignment}",
+            f"   趋势强度: {result.trend_strength}/100",
+            f"",
+            f"📈 EMA均线:",
+            f"   现价:   {result.current_price:.2f}",
+            f"   EMA8:   {result.ema8:.2f} (乖离 {result.bias_ema8:+.2f}%)",
+            f"   EMA21:  {result.ema21:.2f} (乖离 {result.bias_ema21:+.2f}%)",
+            f"   SMA50:  {result.sma50:.2f}",
+            f"",
+            f"🛡️ ATR风控:",
+            f"   ATR(14): {result.atr_14:.2f}",
+            f"   止损位:  {result.atr_stop_loss:.2f} (现价-2×ATR)",
+            f"   波动率:  {result.atr_ratio:.1f}%",
+            f"",
+            f"📍 VWAP: {result.vwap:.2f}",
+            f"   {result.price_vs_vwap}",
+            f"",
+            f"📊 量能: {result.volume_status.value}",
+            f"   量比(vs10日): {result.volume_ratio_10d:.2f}",
+            f"   {result.volume_trend}",
+            f"",
+            f"📈 MACD: {result.macd_status.value}",
+            f"   DIF: {result.macd_dif:.4f}  DEA: {result.macd_dea:.4f}",
+            f"   {result.macd_signal}",
+            f"",
+            f"📊 RSI(14): {result.rsi_14:.1f} {'🚀 动量区间' if result.in_momentum_zone else ''}",
+            f"   {result.rsi_signal}",
+            f"",
+        ]
+
+        if result.is_breakout:
+            lines.append(f"🔥 突破信号: 突破阻力 {result.breakout_level:.2f}" +
+                        (" (创新高!)" if result.is_new_high else ""))
+        if result.has_pinbar:
+            lines.append(f"📍 K线形态: 锤子线(Pinbar)")
+        if result.has_engulfing:
+            lines.append(f"📍 K线形态: 阳包阴")
+        if result.consolidation_days > 0:
+            lines.append(f"📊 盘整天数: {result.consolidation_days}天")
+
+        lines.extend([
+            f"",
+            f"🎯 买入模式: {result.buy_mode.value}",
+            f"🎯 操作建议: {result.buy_signal.value}",
+            f"   综合评分: {result.signal_score}/100",
+        ])
+
+        if result.signal_reasons:
+            lines.append(f"")
+            lines.append(f"✅ 买入理由:")
+            for reason in result.signal_reasons:
+                lines.append(f"   {reason}")
+
+        if result.risk_factors:
+            lines.append(f"")
+            lines.append(f"⚠️ 风险因素:")
+            for risk in result.risk_factors:
+                lines.append(f"   {risk}")
+
+        return "\n".join(lines)
+
+
+def is_us_stock(code: str) -> bool:
+    """
+    判断是否为美股代码
+
+    规则：
+    - 全大写字母（1-5位），如 AAPL, TSLA, NVDA
+    - 可带后缀如 BRK.B
+    - 排除纯数字代码（A股/港股）
+
+    Args:
+        code: 股票代码
+
+    Returns:
+        是否为美股代码
+    """
+    import re
+    if not code or code.isdigit():
+        return False
+    return bool(re.match(r'^[A-Z]{1,5}(\.[A-Z]{1,2})?$', code))
+
+
 def analyze_stock(df: pd.DataFrame, code: str) -> TrendAnalysisResult:
     """
     便捷函数：分析单只股票
@@ -788,6 +1677,25 @@ def analyze_stock(df: pd.DataFrame, code: str) -> TrendAnalysisResult:
     """
     analyzer = StockTrendAnalyzer()
     return analyzer.analyze(df, code)
+
+
+def analyze_stock_auto(df: pd.DataFrame, code: str):
+    """
+    便捷函数：自动检测市场并选择对应分析器
+
+    Args:
+        df: 包含 OHLCV 数据的 DataFrame
+        code: 股票代码
+
+    Returns:
+        TrendAnalysisResult（A股/港股）或 USMomentumResult（美股）
+    """
+    if is_us_stock(code):
+        analyzer = USStockMomentumAnalyzer()
+        return analyzer.analyze(df, code)
+    else:
+        analyzer = StockTrendAnalyzer()
+        return analyzer.analyze(df, code)
 
 
 if __name__ == "__main__":

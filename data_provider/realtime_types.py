@@ -99,6 +99,7 @@ class RealtimeSource(Enum):
     TUSHARE = "tushare"             # Tushare Pro
     TENCENT = "tencent"             # 腾讯直连
     SINA = "sina"                   # 新浪直连
+    FUTU = "futu"                   # 富途 OpenD（港股全权限实时）
     FALLBACK = "fallback"           # 降级兜底
 
 

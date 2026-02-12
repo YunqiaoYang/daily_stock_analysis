@@ -27,7 +27,7 @@ from src.analyzer import GeminiAnalyzer, AnalysisResult, STOCK_NAME_MAP
 from src.notification import NotificationService, NotificationChannel
 from src.search_service import SearchService
 from src.enums import ReportType
-from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult
+from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult, USStockMomentumAnalyzer, USMomentumResult, is_us_stock
 from src.stock_logger import get_stock_logger
 from bot.models import BotMessage
 
@@ -74,7 +74,8 @@ class StockAnalysisPipeline:
         self.db = get_db()
         self.fetcher_manager = DataFetcherManager()
         # 不再单独创建 akshare_fetcher，统一使用 fetcher_manager 获取增强数据
-        self.trend_analyzer = StockTrendAnalyzer()  # 趋势分析器
+        self.trend_analyzer = StockTrendAnalyzer()  # A股/港股趋势分析器
+        self.us_momentum_analyzer = USStockMomentumAnalyzer()  # 美股动量分析器
         self.analyzer = GeminiAnalyzer()
         self.notifier = NotificationService(source_message=source_message)
         
@@ -95,7 +96,7 @@ class StockAnalysisPipeline:
         self.enable_news_cache = getattr(self.config, 'enable_news_cache', True)
         
         logger.info(f"调度器初始化完成，最大并发数: {self.max_workers}")
-        logger.info("已启用趋势分析器 (MA5>MA10>MA20 多头判断)")
+        logger.info("已启用趋势分析器 (A股: MA5>MA10>MA20 | 美股: EMA8>EMA21 动量策略)")
         logger.info(f"新闻缓存: {'启用' if self.enable_news_cache else '禁用'} ({self.news_cache_hours}小时有效期)")
         # 打印实时行情/筹码配置状态
         if self.config.enable_realtime_quote:
@@ -215,19 +216,43 @@ class StockAnalysisPipeline:
             except Exception as e:
                 logger.warning(f"[{code}] 获取筹码分布失败: {e}")
             
-            # Step 3: 趋势分析（基于交易理念）
-            trend_result: Optional[TrendAnalysisResult] = None
+            # Step 3: 趋势分析（基于交易理念，自动检测市场模式）
+            trend_result = None  # TrendAnalysisResult 或 USMomentumResult
+            use_us_mode = is_us_stock(code)
             try:
-                # 获取历史数据进行趋势分析
-                context = self.db.get_analysis_context(code)
-                if context and 'raw_data' in context:
-                    import pandas as pd
-                    raw_data = context['raw_data']
-                    if isinstance(raw_data, list) and len(raw_data) > 0:
-                        df = pd.DataFrame(raw_data)
+                # 从数据库获取足够的历史数据进行趋势分析（至少60天用于计算MA60等指标）
+                import pandas as pd
+                recent_data = self.db.get_latest_data(code, days=60)
+                if recent_data and len(recent_data) >= 20:
+                    # 将 StockDaily 对象转换为 DataFrame
+                    raw_records = [
+                        {
+                            'date': item.date,
+                            'open': item.open,
+                            'high': item.high,
+                            'low': item.low,
+                            'close': item.close,
+                            'volume': item.volume,
+                            'amount': item.amount,
+                            'pct_chg': item.pct_chg,
+                        }
+                        for item in recent_data
+                    ]
+                    df = pd.DataFrame(raw_records)
+                    # 按日期升序排序（get_latest_data 返回降序）
+                    df = df.sort_values('date', ascending=True).reset_index(drop=True)
+                    
+                    if use_us_mode:
+                        trend_result = self.us_momentum_analyzer.analyze(df, code)
+                        logger.info(f"[{code}] 美股动量分析: {trend_result.trend_status.value}, "
+                                  f"买入模式={trend_result.buy_mode.value}, "
+                                  f"信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}")
+                    else:
                         trend_result = self.trend_analyzer.analyze(df, code)
                         logger.info(f"[{code}] 趋势分析: {trend_result.trend_status.value}, "
                                   f"买入信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}")
+                else:
+                    logger.warning(f"[{code}] 历史数据不足（需要至少20条，当前{len(recent_data) if recent_data else 0}条），跳过趋势分析")
             except Exception as e:
                 logger.warning(f"[{code}] 趋势分析失败: {e}")
             
@@ -420,25 +445,94 @@ class StockAnalysisPipeline:
                 'chip_status': chip_data.get_chip_status(current_price or 0),
             }
         
-        # 添加趋势分析结果
+        # 设置 market_mode（在趋势分析结果之前，确保即使无趋势分析也能正确识别市场）
+        stock_code = enhanced.get('code', '')
+        if is_us_stock(stock_code):
+            enhanced['market_mode'] = 'us'
+        else:
+            enhanced['market_mode'] = 'cn'
+        
+        # 添加趋势分析结果（区分 A股/港股 vs 美股动量）
         if trend_result:
-            enhanced['trend_analysis'] = {
-                'trend_status': trend_result.trend_status.value,
-                'ma_alignment': trend_result.ma_alignment,
-                'trend_strength': trend_result.trend_strength,
-                'bias_ma5': trend_result.bias_ma5,
-                'bias_ma10': trend_result.bias_ma10,
-                'volume_status': trend_result.volume_status.value,
-                'volume_trend': trend_result.volume_trend,
-                'buy_signal': trend_result.buy_signal.value,
-                'signal_score': trend_result.signal_score,
-                'signal_reasons': trend_result.signal_reasons,
-                'risk_factors': trend_result.risk_factors,
-            }
+            if isinstance(trend_result, USMomentumResult):
+                # 美股动量分析结果
+                enhanced['market_mode'] = 'us'
+                enhanced['trend_analysis'] = {
+                    'trend_status': trend_result.trend_status.value,
+                    'ma_alignment': trend_result.ma_alignment,
+                    'trend_strength': trend_result.trend_strength,
+                    'ema8': trend_result.ema8,
+                    'ema21': trend_result.ema21,
+                    'sma50': trend_result.sma50,
+                    'bias_ema8': trend_result.bias_ema8,
+                    'bias_ema21': trend_result.bias_ema21,
+                    'atr_14': trend_result.atr_14,
+                    'atr_stop_loss': trend_result.atr_stop_loss,
+                    'atr_ratio': trend_result.atr_ratio,
+                    'vwap': trend_result.vwap,
+                    'price_vs_vwap': trend_result.price_vs_vwap,
+                    'volume_status': trend_result.volume_status.value,
+                    'volume_ratio_10d': trend_result.volume_ratio_10d,
+                    'volume_trend': trend_result.volume_trend,
+                    'is_breakout': trend_result.is_breakout,
+                    'breakout_level': trend_result.breakout_level,
+                    'is_new_high': trend_result.is_new_high,
+                    'consolidation_days': trend_result.consolidation_days,
+                    'has_pinbar': trend_result.has_pinbar,
+                    'has_engulfing': trend_result.has_engulfing,
+                    'buy_mode': trend_result.buy_mode.value,
+                    'buy_signal': trend_result.buy_signal.value,
+                    'signal_score': trend_result.signal_score,
+                    'signal_reasons': trend_result.signal_reasons,
+                    'risk_factors': trend_result.risk_factors,
+                    'rsi_14': trend_result.rsi_14,
+                    'in_momentum_zone': trend_result.in_momentum_zone,
+                }
+            else:
+                # A股/港股趋势分析结果
+                enhanced['market_mode'] = 'cn'
+                enhanced['trend_analysis'] = {
+                    'trend_status': trend_result.trend_status.value,
+                    'ma_alignment': trend_result.ma_alignment,
+                    'trend_strength': trend_result.trend_strength,
+                    'bias_ma5': trend_result.bias_ma5,
+                    'bias_ma10': trend_result.bias_ma10,
+                    'volume_status': trend_result.volume_status.value,
+                    'volume_trend': trend_result.volume_trend,
+                    'buy_signal': trend_result.buy_signal.value,
+                    'signal_score': trend_result.signal_score,
+                    'signal_reasons': trend_result.signal_reasons,
+                    'risk_factors': trend_result.risk_factors,
+                }
         
         # 添加富途持仓上下文（如果有）
         if hasattr(self, 'futu_positions_context') and self.futu_positions_context:
-            enhanced['futu_positions'] = self.futu_positions_context
+            ctx = self.futu_positions_context
+            if isinstance(ctx, dict):
+                # 新版结构化持仓上下文（分市场）
+                # 根据当前股票代码判断应该参考哪个市场的持仓
+                from src.position_tracker import PositionTracker
+                tracker = ctx.get('tracker') or PositionTracker()
+                stock_code = enhanced.get('code', '')
+                ref_market = tracker.determine_reference_market(stock_code)
+                
+                if ref_market == "US":
+                    enhanced['futu_positions'] = ctx.get('us_context', '')
+                    enhanced['futu_positions_currency'] = 'USD'
+                else:
+                    enhanced['futu_positions'] = ctx.get('hk_context', '')
+                    enhanced['futu_positions_currency'] = 'HKD'
+                
+                enhanced['futu_positions_market'] = ref_market
+                
+                # 注入变动信息和交易复盘 prompt
+                if ctx.get('changes_markdown'):
+                    enhanced['futu_position_changes'] = ctx['changes_markdown']
+                if ctx.get('trade_review_prompt'):
+                    enhanced['futu_trade_review_prompt'] = ctx['trade_review_prompt']
+            else:
+                # 兼容旧版字符串格式
+                enhanced['futu_positions'] = ctx
         
         return enhanced
     

@@ -23,6 +23,7 @@ import re
 import markdown2
 from datetime import datetime
 from typing import List, Dict, Any, Optional
+from src.stock_analyzer import is_us_stock
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.header import Header
@@ -692,7 +693,89 @@ class NotificationService:
                     "",
                 ])
 
+            # 富途持仓专属建议（短期+中期）
+            futu_pos = getattr(result, 'position_advice', None)
+            if futu_pos and isinstance(futu_pos, dict):
+                is_in = futu_pos.get('is_in_portfolio', False)
+                report_lines.extend([
+                    "### 💼 持仓专属分析",
+                    "",
+                    f"**持仓状态**: {'✅ 当前持有' if is_in else '⭕ 未持有'}",
+                    "",
+                ])
+                # 持仓诊断
+                diagnosis = futu_pos.get('position_diagnosis', '')
+                if diagnosis:
+                    report_lines.extend([
+                        f"> 🩺 **持仓诊断**: {diagnosis}",
+                        "",
+                    ])
+                # 短期建议
+                short = futu_pos.get('short_term', {})
+                if short:
+                    report_lines.extend([
+                        f"**📅 短期操盘建议（{short.get('period', '1-5个交易日')}）**",
+                        "",
+                        f"| 操作 | 目标价 | 止损价 | 仓位调整 |",
+                        f"|------|--------|--------|----------|",
+                        f"| {short.get('action', '-')} | {short.get('target_price', '-')} | {short.get('stop_loss', '-')} | {short.get('position_change', '-')} |",
+                        "",
+                    ])
+                    trigger = short.get('trigger_condition', '')
+                    if trigger:
+                        report_lines.append(f"⚡ **触发条件**: {trigger}")
+                        report_lines.append("")
+                    if short.get('reason'):
+                        report_lines.append(f"> {short['reason']}")
+                        report_lines.append("")
+                # 中期建议
+                medium = futu_pos.get('medium_term', {})
+                if medium:
+                    report_lines.extend([
+                        f"**📆 中期持仓策略（{medium.get('period', '1-3个月')}）**",
+                        "",
+                        f"| 操作 | 目标价 | 止损价 | 最大回撤 |",
+                        f"|------|--------|--------|----------|",
+                        f"| {medium.get('action', '-')} | {medium.get('target_price', '-')} | {medium.get('stop_loss', '-')} | {medium.get('max_drawdown', '-')} |",
+                        "",
+                    ])
+                    position_plan = medium.get('position_plan', '')
+                    if position_plan:
+                        report_lines.append(f"📋 **仓位规划**: {position_plan}")
+                    catalyst = medium.get('catalyst', '')
+                    if catalyst:
+                        report_lines.append(f"🎯 **催化剂关注**: {catalyst}")
+                    if position_plan or catalyst:
+                        report_lines.append("")
+                    if medium.get('reason'):
+                        report_lines.append(f"> {medium['reason']}")
+                        report_lines.append("")
+                # 组合风险
+                portfolio_risk = futu_pos.get('portfolio_risk', '')
+                if portfolio_risk:
+                    if isinstance(portfolio_risk, dict):
+                        report_lines.append("**⚠️ 组合风险审计**")
+                        report_lines.append("")
+                        for rk, rv in portfolio_risk.items():
+                            label_map = {
+                                'concentration_risk': '📊 集中度风险',
+                                'correlation_risk': '🔗 相关性风险',
+                                'pl_structure': '💰 盈亏结构',
+                                'overall_suggestion': '💡 整体建议',
+                            }
+                            label = label_map.get(rk, rk)
+                            report_lines.append(f"- {label}: {rv}")
+                        report_lines.append("")
+                    else:
+                        report_lines.extend([
+                            f"**⚠️ 组合风险提示**: {portfolio_risk}",
+                            "",
+                        ])
+
             self._append_market_snapshot(report_lines, result)
+            
+            # 判断市场类型（美股 vs A股/港股），用于分流渲染
+            _is_us = is_us_stock(result.code)
             
             # ========== 数据透视 ==========
             data_persp = dashboard.get('data_perspective', {}) if dashboard else {}
@@ -707,26 +790,48 @@ class NotificationService:
                     "",
                 ])
                 
-                # 趋势状态
+                # 趋势状态（区分美股/A股指标体系）
                 if trend_data:
                     is_bullish = "✅ 是" if trend_data.get('is_bullish', False) else "❌ 否"
+                    alignment_key = 'ema_alignment' if _is_us else 'ma_alignment'
+                    alignment_label = 'EMA排列' if _is_us else '均线排列'
+                    alignment_val = trend_data.get(alignment_key) or trend_data.get('ma_alignment', 'N/A')
                     report_lines.extend([
-                        f"**均线排列**: {trend_data.get('ma_alignment', 'N/A')} | 多头排列: {is_bullish} | 趋势强度: {trend_data.get('trend_score', 'N/A')}/100",
+                        f"**{alignment_label}**: {alignment_val} | 多头排列: {is_bullish} | 趋势强度: {trend_data.get('trend_score', 'N/A')}/100",
                         "",
                     ])
                 
-                # 价格位置
+                # 价格位置（美股用 EMA8/EMA21/SMA50，A股用 MA5/MA10/MA20）
                 if price_data:
-                    bias_status = price_data.get('bias_status', 'N/A')
-                    bias_emoji = "✅" if bias_status == "安全" else ("⚠️" if bias_status == "警戒" else "🚨")
                     report_lines.extend([
                         "| 价格指标 | 数值 |",
                         "|---------|------|",
                         f"| 当前价 | {price_data.get('current_price', 'N/A')} |",
-                        f"| MA5 | {price_data.get('ma5', 'N/A')} |",
-                        f"| MA10 | {price_data.get('ma10', 'N/A')} |",
-                        f"| MA20 | {price_data.get('ma20', 'N/A')} |",
-                        f"| 乖离率(MA5) | {price_data.get('bias_ma5', 'N/A')}% {bias_emoji}{bias_status} |",
+                    ])
+                    if _is_us:
+                        # 美股指标体系
+                        bias_val = price_data.get('bias_ema8', 'N/A')
+                        report_lines.extend([
+                            f"| EMA8 | {price_data.get('ema8', 'N/A')} |",
+                            f"| EMA21 | {price_data.get('ema21', 'N/A')} |",
+                            f"| SMA50 | {price_data.get('sma50', 'N/A')} |",
+                            f"| 乖离率(EMA8) | {bias_val}% |",
+                        ])
+                        vwap = price_data.get('vwap')
+                        if vwap and vwap != 'N/A':
+                            vwap_pos = price_data.get('price_vs_vwap', '')
+                            report_lines.append(f"| VWAP | {vwap} ({vwap_pos}) |")
+                    else:
+                        # A股指标体系
+                        bias_status = price_data.get('bias_status', 'N/A')
+                        bias_emoji = "✅" if bias_status == "安全" else ("⚠️" if bias_status == "警戒" else "🚨")
+                        report_lines.extend([
+                            f"| MA5 | {price_data.get('ma5', 'N/A')} |",
+                            f"| MA10 | {price_data.get('ma10', 'N/A')} |",
+                            f"| MA20 | {price_data.get('ma20', 'N/A')} |",
+                            f"| 乖离率(MA5) | {price_data.get('bias_ma5', 'N/A')}% {bias_emoji}{bias_status} |",
+                        ])
+                    report_lines.extend([
                         f"| 支撑位 | {price_data.get('support_level', 'N/A')} |",
                         f"| 压力位 | {price_data.get('resistance_level', 'N/A')} |",
                         "",
@@ -734,13 +839,31 @@ class NotificationService:
                 
                 # 量能分析
                 if vol_data:
+                    vol_parts = [f"量比 {vol_data.get('volume_ratio', 'N/A')} ({vol_data.get('volume_status', '')})"]
+                    turnover = vol_data.get('turnover_rate')
+                    if turnover and turnover != 'N/A':
+                        vol_parts.append(f"换手率 {turnover}%")
                     report_lines.extend([
-                        f"**量能**: 量比 {vol_data.get('volume_ratio', 'N/A')} ({vol_data.get('volume_status', '')}) | 换手率 {vol_data.get('turnover_rate', 'N/A')}%",
+                        f"**量能**: {' | '.join(vol_parts)}",
                         f"💡 *{vol_data.get('volume_meaning', '')}*",
                         "",
                     ])
                 
-                # 筹码结构
+                # 动量指标（美股专用：RSI、ATR）
+                if _is_us:
+                    momentum_data = data_persp.get('momentum_indicators', {})
+                    if momentum_data:
+                        rsi_val = momentum_data.get('rsi_14', 'N/A')
+                        in_zone = "✅" if momentum_data.get('in_momentum_zone', False) else "⚠️"
+                        atr_val = momentum_data.get('atr_14', 'N/A')
+                        report_lines.extend([
+                            f"**动量**: RSI(14) {rsi_val} {in_zone} | {momentum_data.get('momentum_desc', '')}",
+                        ])
+                        if atr_val and atr_val != 'N/A':
+                            report_lines.append(f"📐 ATR(14): {atr_val} | ATR止损位: {momentum_data.get('atr_stop_loss', 'N/A')}")
+                        report_lines.append("")
+                
+                # 筹码结构（A股/港股专用，美股通常无此数据）
                 if chip_data:
                     chip_health = chip_data.get('chip_health', 'N/A')
                     chip_emoji = "✅" if chip_health == "健康" else ("⚠️" if chip_health == "一般" else "🚨")
@@ -759,7 +882,7 @@ class NotificationService:
                     "",
                 ])
                 
-                # 狙击点位
+                # 狙击点位（美股/A股字段不同）
                 sniper = battle.get('sniper_points', {})
                 if sniper:
                     report_lines.extend([
@@ -767,8 +890,18 @@ class NotificationService:
                         "",
                         "| 点位类型 | 价格 |",
                         "|---------|------|",
-                        f"| 🎯 理想买入点 | {sniper.get('ideal_buy', 'N/A')} |",
-                        f"| 🔵 次优买入点 | {sniper.get('secondary_buy', 'N/A')} |",
+                    ])
+                    if _is_us:
+                        report_lines.extend([
+                            f"| 🎯 突破买入点 | {sniper.get('breakout_buy', sniper.get('ideal_buy', 'N/A'))} |",
+                            f"| 🔵 回踩买入点 | {sniper.get('pullback_buy', sniper.get('secondary_buy', 'N/A'))} |",
+                        ])
+                    else:
+                        report_lines.extend([
+                            f"| 🎯 理想买入点 | {sniper.get('ideal_buy', 'N/A')} |",
+                            f"| 🔵 次优买入点 | {sniper.get('secondary_buy', 'N/A')} |",
+                        ])
+                    report_lines.extend([
                         f"| 🛑 止损位 | {sniper.get('stop_loss', 'N/A')} |",
                         f"| 🎊 目标位 | {sniper.get('take_profit', 'N/A')} |",
                         "",
@@ -928,10 +1061,14 @@ class NotificationService:
                     lines.append(f"   • {cat_text}")
                 lines.append("")
             
-            # 狙击点位
+            # 狙击点位（美股/A股字段不同）
             sniper = battle.get('sniper_points', {}) if battle else {}
             if sniper:
-                ideal_buy = sniper.get('ideal_buy', '')
+                _is_us_compact = is_us_stock(result.code)
+                if _is_us_compact:
+                    ideal_buy = sniper.get('breakout_buy') or sniper.get('pullback_buy') or sniper.get('ideal_buy', '')
+                else:
+                    ideal_buy = sniper.get('ideal_buy', '')
                 stop_loss = sniper.get('stop_loss', '')
                 take_profit = sniper.get('take_profit', '')
                 
@@ -956,6 +1093,40 @@ class NotificationService:
                     lines.append(f"🆕 空仓者: {no_pos[:50]}")
                 if has_pos:
                     lines.append(f"💼 持仓者: {has_pos[:50]}")
+                lines.append("")
+            
+            # 富途持仓专属建议（短期+中期）
+            futu_pos = getattr(result, 'position_advice', None)
+            if futu_pos and isinstance(futu_pos, dict):
+                is_in = futu_pos.get('is_in_portfolio', False)
+                lines.append(f"💼 **{'当前持有' if is_in else '未持有'}**")
+                diagnosis = futu_pos.get('position_diagnosis', '')
+                if diagnosis:
+                    lines.append(f"   🩺 {diagnosis[:60]}")
+                short = futu_pos.get('short_term', {})
+                if short:
+                    trigger = short.get('trigger_condition', '')
+                    lines.append(f"📅 短期({short.get('period', '1-5日')}): {short.get('action', '-')} | 目标:{short.get('target_price', '-')} 止损:{short.get('stop_loss', '-')}")
+                    if trigger:
+                        lines.append(f"   ⚡ {trigger[:60]}")
+                    elif short.get('reason'):
+                        lines.append(f"   → {short['reason'][:60]}")
+                medium = futu_pos.get('medium_term', {})
+                if medium:
+                    lines.append(f"📆 中期({medium.get('period', '1-3月')}): {medium.get('action', '-')} | 目标:{medium.get('target_price', '-')} 止损:{medium.get('stop_loss', '-')}")
+                    catalyst = medium.get('catalyst', '')
+                    if catalyst:
+                        lines.append(f"   🎯 {catalyst[:60]}")
+                    elif medium.get('reason'):
+                        lines.append(f"   → {medium['reason'][:60]}")
+                portfolio_risk = futu_pos.get('portfolio_risk', '')
+                if portfolio_risk:
+                    if isinstance(portfolio_risk, dict):
+                        overall = portfolio_risk.get('overall_suggestion', '')
+                        if overall:
+                            lines.append(f"⚠️ 组合建议: {overall[:80]}")
+                    else:
+                        lines.append(f"⚠️ 组合风险: {portfolio_risk[:80]}")
                 lines.append("")
             
             # 检查清单简化版
@@ -1124,19 +1295,23 @@ class NotificationService:
         if info_added:
             lines.append("")
         
-        # 狙击点位
+        # 狙击点位（美股/A股字段不同）
         sniper = battle.get('sniper_points', {}) if battle else {}
         if sniper:
+            _is_us = is_us_stock(result.code)
             lines.extend([
                 "### 🎯 操作点位",
                 "",
                 "| 买点 | 止损 | 目标 |",
                 "|------|------|------|",
             ])
-            ideal_buy = sniper.get('ideal_buy', '-')
+            if _is_us:
+                buy_point = sniper.get('breakout_buy') or sniper.get('pullback_buy') or sniper.get('ideal_buy', '-')
+            else:
+                buy_point = sniper.get('ideal_buy', '-')
             stop_loss = sniper.get('stop_loss', '-')
             take_profit = sniper.get('take_profit', '-')
-            lines.append(f"| {ideal_buy} | {stop_loss} | {take_profit} |")
+            lines.append(f"| {buy_point} | {stop_loss} | {take_profit} |")
             lines.append("")
         
         # 持仓建议
@@ -1149,6 +1324,85 @@ class NotificationService:
                 f"- 💼 **持仓者**: {pos_advice.get('has_position', '继续持有')}",
                 "",
             ])
+        
+        # 富途持仓专属建议（短期+中期）
+        futu_pos = getattr(result, 'position_advice', None)
+        if futu_pos and isinstance(futu_pos, dict):
+            is_in = futu_pos.get('is_in_portfolio', False)
+            lines.extend([
+                "### 💼 持仓专属分析",
+                "",
+                f"**持仓状态**: {'✅ 当前持有' if is_in else '⭕ 未持有'}",
+                "",
+            ])
+            # 持仓诊断
+            diagnosis = futu_pos.get('position_diagnosis', '')
+            if diagnosis:
+                lines.extend([
+                    f"> 🩺 **持仓诊断**: {diagnosis}",
+                    "",
+                ])
+            # 短期建议
+            short = futu_pos.get('short_term', {})
+            if short:
+                lines.extend([
+                    f"**📅 短期操盘建议（{short.get('period', '1-5个交易日')}）**",
+                    "",
+                    f"| 操作 | 目标价 | 止损价 | 仓位调整 |",
+                    f"|------|--------|--------|----------|",
+                    f"| {short.get('action', '-')} | {short.get('target_price', '-')} | {short.get('stop_loss', '-')} | {short.get('position_change', '-')} |",
+                    "",
+                ])
+                trigger = short.get('trigger_condition', '')
+                if trigger:
+                    lines.append(f"⚡ **触发条件**: {trigger}")
+                    lines.append("")
+                if short.get('reason'):
+                    lines.append(f"> {short['reason']}")
+                    lines.append("")
+            # 中期建议
+            medium = futu_pos.get('medium_term', {})
+            if medium:
+                lines.extend([
+                    f"**📆 中期持仓策略（{medium.get('period', '1-3个月')}）**",
+                    "",
+                    f"| 操作 | 目标价 | 止损价 | 最大回撤 |",
+                    f"|------|--------|--------|----------|",
+                    f"| {medium.get('action', '-')} | {medium.get('target_price', '-')} | {medium.get('stop_loss', '-')} | {medium.get('max_drawdown', '-')} |",
+                    "",
+                ])
+                position_plan = medium.get('position_plan', '')
+                if position_plan:
+                    lines.append(f"📋 **仓位规划**: {position_plan}")
+                catalyst = medium.get('catalyst', '')
+                if catalyst:
+                    lines.append(f"🎯 **催化剂关注**: {catalyst}")
+                if position_plan or catalyst:
+                    lines.append("")
+                if medium.get('reason'):
+                    lines.append(f"> {medium['reason']}")
+                    lines.append("")
+            # 组合风险
+            portfolio_risk = futu_pos.get('portfolio_risk', '')
+            if portfolio_risk:
+                if isinstance(portfolio_risk, dict):
+                    lines.append("**⚠️ 组合风险审计**")
+                    lines.append("")
+                    for rk, rv in portfolio_risk.items():
+                        label_map = {
+                            'concentration_risk': '📊 集中度风险',
+                            'correlation_risk': '🔗 相关性风险',
+                            'pl_structure': '💰 盈亏结构',
+                            'overall_suggestion': '💡 整体建议',
+                        }
+                        label = label_map.get(rk, rk)
+                        lines.append(f"- {label}: {rv}")
+                    lines.append("")
+                else:
+                    lines.extend([
+                        f"**⚠️ 组合风险提示**: {portfolio_risk}",
+                        "",
+                    ])
         
         lines.extend([
             "---",

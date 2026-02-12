@@ -36,6 +36,7 @@ if os.getenv("GITHUB_ACTIONS") != "true" and os.getenv("USE_PROXY", "false").low
     os.environ["https_proxy"] = proxy_url
 
 import argparse
+import json
 import logging
 import sys
 import time
@@ -115,7 +116,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         '--workers',
         type=int,
-        default=None,
+        default=4,
         help='并发线程数（默认使用配置值）'
     )
 
@@ -213,12 +214,15 @@ def run_full_analysis(
         if getattr(args, 'single_notify', False):
             config.single_stock_notify = True
         
-        # === 富途持仓数据获取 ===
-        futu_positions_context = None  # 用于传递给 AI 的持仓上下文
+        # === 富途持仓数据获取（美股/港股分离 + 持仓跟踪） ===
+        futu_positions_context = None  # 用于传递给 AI 的持仓上下文（结构化数据）
+        position_tracker = None
+        position_changes = None
         if getattr(args, 'futu', False) or config.futu_enabled:
             logger.info("正在从富途牛牛获取持仓数据...")
             try:
                 from data_provider.futu_fetcher import get_futu_fetcher, FUTU_AVAILABLE
+                from src.position_tracker import get_position_tracker
                 
                 if not FUTU_AVAILABLE:
                     logger.error("futu-api 未安装，请运行: pip install futu-api")
@@ -234,21 +238,38 @@ def run_full_analysis(
                     )
                     
                     if futu_fetcher and futu_fetcher.connect():
-                        # 获取持仓股票代码列表
-                        position_codes = futu_fetcher.get_position_codes()
+                        # 获取原始持仓列表
+                        raw_positions = futu_fetcher.get_positions()
                         
-                        if position_codes:
-                            logger.info(f"富途持仓股票: {position_codes}")
-                            # 如果没有手动指定股票，使用持仓股票
-                            if not stock_codes:
-                                stock_codes = position_codes
-                            else:
-                                # 合并手动指定和持仓股票（去重）
-                                stock_codes = list(dict.fromkeys(stock_codes + position_codes))
+                        if raw_positions:
+                            logger.info(f"富途持仓股票: {[p.code for p in raw_positions]}")
                             
-                            # 获取持仓详情用于 AI 分析上下文
-                            futu_positions_context = futu_fetcher.format_positions_for_analysis()
-                            logger.info(f"已获取富途持仓上下文，将用于增强 AI 分析")
+                            # === 持仓跟踪：快照 + 变动检测 ===
+                            position_tracker = get_position_tracker()
+                            snapshots, position_changes = position_tracker.take_snapshot(raw_positions)
+                            
+                            if position_changes:
+                                logger.info(f"检测到 {len(position_changes)} 项持仓变动")
+                                for chg in position_changes:
+                                    logger.info(f"  {chg.change_type}: {chg.stock_name}({chg.code}) "
+                                                f"数量 {chg.old_qty:.0f} → {chg.new_qty:.0f}")
+                            else:
+                                logger.info("持仓无变动")
+                            
+                            # === 按市场分离持仓上下文 ===
+                            # 构建结构化的持仓上下文（包含分市场数据和变动信息）
+                            futu_positions_context = {
+                                'snapshots': snapshots,
+                                'changes': position_changes,
+                                'tracker': position_tracker,
+                                'us_context': position_tracker.format_market_positions(snapshots, 'US'),
+                                'hk_context': position_tracker.format_market_positions(snapshots, 'HK'),
+                                'changes_markdown': position_tracker.format_changes_markdown(position_changes) if position_changes else '',
+                                'trade_review_prompt': position_tracker.format_trade_review_prompt(position_changes) if position_changes else '',
+                            }
+                            
+                            logger.info(f"已获取富途持仓上下文（美股/港股分离），将用于增强 AI 分析")
+                            logger.info(f"注意：分析列表仅由 STOCK_LIST 决定，持仓数据仅作为 AI 参考")
                         else:
                             logger.warning("富途账户当前无持仓")
                         
@@ -279,6 +300,17 @@ def run_full_analysis(
             send_notification=not args.no_notify,
             futu_positions_context=futu_positions_context
         )
+
+        # === 保存 AI 交易复盘到持仓历史 ===
+        if position_tracker and results:
+            trade_reviews = []
+            for r in results:
+                if r.trade_review:
+                    trade_reviews.append(f"**{r.name}({r.code})**: {json.dumps(r.trade_review, ensure_ascii=False)}")
+            if trade_reviews:
+                combined_review = "\n\n".join(trade_reviews)
+                position_tracker.update_trade_review(combined_review)
+                logger.info(f"已保存 {len(trade_reviews)} 条交易复盘到持仓历史")
 
         # Issue #128: 分析间隔 - 在个股分析和大盘分析之间添加延迟
         analysis_delay = getattr(config, 'analysis_delay', 0)

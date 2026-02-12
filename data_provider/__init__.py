@@ -44,6 +44,10 @@ from .futu_fetcher import (
     get_futu_fetcher,
     FUTU_AVAILABLE,
 )
+from .futu_quote_fetcher import (
+    FutuQuoteFetcher,
+    FUTU_QUOTE_AVAILABLE,
+)
 
 __all__ = [
     'BaseFetcher',
@@ -61,4 +65,7 @@ __all__ = [
     'FutuMarket',
     'get_futu_fetcher',
     'FUTU_AVAILABLE',
+    # 富途行情数据源
+    'FutuQuoteFetcher',
+    'FUTU_QUOTE_AVAILABLE',
 ]

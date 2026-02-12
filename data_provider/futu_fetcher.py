@@ -510,26 +510,72 @@ class FutuDataFetcher:
         if not positions:
             return "当前无持仓"
         
-        lines = ["## 当前持仓信息\n"]
-        lines.append("| 代码 | 名称 | 持仓 | 成本价 | 现价 | 盈亏% | 市值 |")
-        lines.append("|------|------|------|--------|------|-------|------|")
-        
         total_pl = 0
         total_market_val = 0
+        total_today_pl = 0
+        for pos in positions:
+            total_pl += pos.pl_val
+            total_market_val += pos.market_val
+            total_today_pl += pos.today_pl_val
+        
+        lines = ["## 📊 实盘持仓总览\n"]
+        
+        # 账户概览
+        total_cost = sum(pos.cost_price * pos.qty for pos in positions)
+        overall_return = (total_pl / total_cost * 100) if total_cost > 0 else 0
+        lines.append(f"| 指标 | 数值 |")
+        lines.append(f"|------|------|")
+        lines.append(f"| **总市值** | {total_market_val:,.2f} |")
+        lines.append(f"| **总盈亏** | {'🟢' if total_pl >= 0 else '🔴'}{total_pl:,.2f} |")
+        lines.append(f"| **今日盈亏** | {'🟢' if total_today_pl >= 0 else '🔴'}{total_today_pl:,.2f} |")
+        lines.append(f"| **持仓数量** | {len(positions)} 只 |")
+        lines.append(f"| **整体收益率** | {overall_return:+.2f}% |")
+        lines.append("")
+        
+        # 逐只持仓明细
+        lines.append("## 📋 逐只持仓明细\n")
+        lines.append("| 代码 | 名称 | 持仓量 | 成本价 | 现价 | 盈亏% | 盈亏额 | 今日盈亏 | 市值 | 仓位占比 |")
+        lines.append("|------|------|--------|--------|------|-------|--------|---------|------|----------|")
         
         for pos in positions:
             pl_emoji = "🟢" if pos.pl_ratio >= 0 else "🔴"
+            today_emoji = "🟢" if pos.today_pl_val >= 0 else "🔴"
+            weight = (pos.market_val / total_market_val * 100) if total_market_val > 0 else 0
             lines.append(
                 f"| {pos.code} | {pos.stock_name} | {pos.qty:.0f} | "
                 f"{pos.cost_price:.2f} | {pos.current_price:.2f} | "
-                f"{pl_emoji}{pos.pl_ratio:.2f}% | {pos.market_val:.0f} |"
+                f"{pl_emoji}{pos.pl_ratio:+.2f}% | {pl_emoji}{pos.pl_val:+,.2f} | "
+                f"{today_emoji}{pos.today_pl_val:+,.2f} | "
+                f"{pos.market_val:,.0f} | {weight:.1f}% |"
             )
-            total_pl += pos.pl_val
-            total_market_val += pos.market_val
         
+        # 风险指标
         lines.append("")
-        lines.append(f"**总市值**: {total_market_val:,.0f}")
-        lines.append(f"**总盈亏**: {'🟢' if total_pl >= 0 else '🔴'}{total_pl:,.2f}")
+        lines.append("## ⚠️ 持仓风险指标\n")
+        
+        # 盈亏分布
+        profit_count = sum(1 for p in positions if p.pl_ratio > 0)
+        loss_count = sum(1 for p in positions if p.pl_ratio < 0)
+        flat_count = sum(1 for p in positions if p.pl_ratio == 0)
+        lines.append(f"- **盈亏分布**: {profit_count} 盈 / {loss_count} 亏 / {flat_count} 平")
+        
+        # 最大单只仓位
+        if positions:
+            max_pos = max(positions, key=lambda p: p.market_val)
+            max_weight = (max_pos.market_val / total_market_val * 100) if total_market_val > 0 else 0
+            lines.append(f"- **最大仓位**: {max_pos.stock_name}({max_pos.code}) 占比 {max_weight:.1f}%")
+        
+        # 最大浮亏
+        loss_positions = [p for p in positions if p.pl_ratio < 0]
+        if loss_positions:
+            max_loss = min(loss_positions, key=lambda p: p.pl_ratio)
+            lines.append(f"- **最大浮亏**: {max_loss.stock_name}({max_loss.code}) {max_loss.pl_ratio:+.2f}%，浮亏 {max_loss.pl_val:+,.2f}")
+        
+        # 最大浮盈
+        profit_positions = [p for p in positions if p.pl_ratio > 0]
+        if profit_positions:
+            max_profit = max(profit_positions, key=lambda p: p.pl_ratio)
+            lines.append(f"- **最大浮盈**: {max_profit.stock_name}({max_profit.code}) {max_profit.pl_ratio:+.2f}%，浮盈 {max_profit.pl_val:+,.2f}")
         
         return "\n".join(lines)
     
