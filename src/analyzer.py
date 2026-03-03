@@ -793,7 +793,8 @@ class GeminiAnalyzer:
             import google.generativeai as genai
 
             # 配置 API Key
-            genai.configure(api_key=self._api_key)
+            # 使用 REST 传输协议，解决在国内代理环境下 gRPC 连接失败的问题 (503 UNKN)
+            genai.configure(api_key=self._api_key, transport='rest')
 
             # 从配置获取模型名称
             config = get_config()
