@@ -30,12 +30,67 @@ from tenacity import (
     retry_if_exception_type,
 )
 
+from src.analyzer import STOCK_NAME_MAP
+
 # 配置日志
 logger = logging.getLogger(__name__)
 
 
 # === 标准化列名定义 ===
 STANDARD_COLUMNS = ['date', 'open', 'high', 'low', 'close', 'volume', 'amount', 'pct_chg']
+
+
+def normalize_stock_code(stock_code: str) -> str:
+    """
+    Normalize stock code by stripping exchange prefixes/suffixes.
+
+    Accepted formats and their normalized results:
+    - '600519'      -> '600519'   (already clean)
+    - 'SH600519'    -> '600519'   (strip SH prefix)
+    - 'SZ000001'    -> '000001'   (strip SZ prefix)
+    - 'sh600519'    -> '600519'   (case-insensitive)
+    - '600519.SH'   -> '600519'   (strip .SH suffix)
+    - '000001.SZ'   -> '000001'   (strip .SZ suffix)
+    - 'HK00700'     -> 'HK00700'  (keep HK prefix for HK stocks)
+    - 'AAPL'        -> 'AAPL'     (keep US stock ticker as-is)
+
+    This function is applied at the DataProviderManager layer so that
+    all individual fetchers receive a clean 6-digit code (for A-shares/ETFs).
+    """
+    code = stock_code.strip()
+    upper = code.upper()
+
+    # Strip SH/SZ prefix (e.g. SH600519 -> 600519)
+    if upper.startswith(('SH', 'SZ')) and not upper.startswith('SH.') and not upper.startswith('SZ.'):
+        candidate = code[2:]
+        # Only strip if the remainder looks like a valid numeric code
+        if candidate.isdigit() and len(candidate) in (5, 6):
+            return candidate
+
+    # Strip .SH/.SZ suffix (e.g. 600519.SH -> 600519)
+    if '.' in code:
+        base, suffix = code.rsplit('.', 1)
+        if suffix.upper() in ('SH', 'SZ', 'SS') and base.isdigit():
+            return base
+
+    return code
+
+
+def canonical_stock_code(code: str) -> str:
+    """
+    Return the canonical (uppercase) form of a stock code.
+
+    This is a display/storage layer concern, distinct from normalize_stock_code
+    which strips exchange prefixes. Apply at system input boundaries to ensure
+    consistent case across BOT, WEB UI, API, and CLI paths (Issue #355).
+
+    Examples:
+        'aapl'    -> 'AAPL'
+        'AAPL'    -> 'AAPL'
+        '600519'  -> '600519'  (digits are unchanged)
+        'hk00700' -> 'HK00700'
+    """
+    return (code or "").strip().upper()
 
 
 class DataFetchError(Exception):
@@ -95,9 +150,12 @@ class BaseFetcher(ABC):
         """
         pass
 
-    def get_main_indices(self) -> Optional[List[Dict[str, Any]]]:
+    def get_main_indices(self, region: str = "cn") -> Optional[List[Dict[str, Any]]]:
         """
         获取主要指数实时行情
+
+        Args:
+            region: 市场区域，cn=A股 us=美股
 
         Returns:
             List[Dict]: 指数列表，每个元素为字典，包含:
@@ -244,6 +302,9 @@ class BaseFetcher(ABC):
         df['ma20'] = df['close'].rolling(window=20, min_periods=1).mean()
         
         # 量比：当日成交量 / 5日平均成交量
+        # 注意：此处的 volume_ratio 是“日线成交量 / 前5日均量(shift 1)”的相对倍数，
+        # 与部分交易软件口径的“分时量比（同一时刻对比）”不同，含义更接近“放量倍数”。
+        # 该行为目前保留（按需求不改逻辑）。
         avg_volume_5 = df['volume'].rolling(window=5, min_periods=1).mean()
         df['volume_ratio'] = df['volume'] / avg_volume_5.shift(1)
         df['volume_ratio'] = df['volume_ratio'].fillna(1.0)
@@ -329,7 +390,7 @@ class DataFetcherManager:
         efinance = EfinanceFetcher()
         akshare = AkshareFetcher()
         tushare = TushareFetcher()  # 会根据 Token 配置自动调整优先级
-        pytdx = PytdxFetcher()      # 通达信数据源
+        pytdx = PytdxFetcher()      # 通达信数据源（可配 PYTDX_HOST/PYTDX_PORT）
         baostock = BaostockFetcher()
         yfinance = YfinanceFetcher()
 
@@ -386,10 +447,11 @@ class DataFetcherManager:
         获取日线数据（自动切换数据源）
         
         故障切换策略：
-        1. 从最高优先级数据源开始尝试
-        2. 捕获异常后自动切换到下一个
-        3. 记录每个数据源的失败原因
-        4. 所有数据源失败后抛出详细异常
+        1. 美股指数/美股股票直接路由到 YfinanceFetcher
+        2. 其他代码从最高优先级数据源开始尝试
+        3. 捕获异常后自动切换到下一个
+        4. 记录每个数据源的失败原因
+        5. 所有数据源失败后抛出详细异常
         
         Args:
             stock_code: 股票代码
@@ -403,8 +465,38 @@ class DataFetcherManager:
         Raises:
             DataFetchError: 所有数据源都失败时抛出
         """
+        from .us_index_mapping import is_us_index_code, is_us_stock_code
+
+        # Normalize code (strip SH/SZ prefix etc.)
+        stock_code = normalize_stock_code(stock_code)
+
         errors = []
-        
+
+        # 快速路径：美股指数与美股股票直接路由到 YfinanceFetcher
+        if is_us_index_code(stock_code) or is_us_stock_code(stock_code):
+            for fetcher in self._fetchers:
+                if fetcher.name == "YfinanceFetcher":
+                    try:
+                        logger.info(f"[{fetcher.name}] 美股/美股指数 {stock_code} 直接路由...")
+                        df = fetcher.get_daily_data(
+                            stock_code=stock_code,
+                            start_date=start_date,
+                            end_date=end_date,
+                            days=days,
+                        )
+                        if df is not None and not df.empty:
+                            logger.info(f"[{fetcher.name}] 成功获取 {stock_code}")
+                            return df, fetcher.name
+                    except Exception as e:
+                        error_msg = f"[{fetcher.name}] 失败: {str(e)}"
+                        logger.warning(error_msg)
+                        errors.append(error_msg)
+                    break
+            # YfinanceFetcher failed or not found
+            error_summary = f"美股/美股指数 {stock_code} 获取失败:\n" + "\n".join(errors)
+            logger.error(error_summary)
+            raise DataFetchError(error_summary)
+
         for fetcher in self._fetchers:
             try:
                 logger.info(f"尝试使用 [{fetcher.name}] 获取 {stock_code}...")
@@ -455,6 +547,9 @@ class DataFetcherManager:
         Returns:
             预取的股票数量（0 表示跳过预取）
         """
+        # Normalize all codes
+        stock_codes = [normalize_stock_code(c) for c in stock_codes]
+
         from src.config import get_config
         
         config = get_config()
@@ -527,17 +622,37 @@ class DataFetcherManager:
         Returns:
             UnifiedRealtimeQuote 对象，所有数据源都失败则返回 None
         """
+        # Normalize code (strip SH/SZ prefix etc.)
+        stock_code = normalize_stock_code(stock_code)
+
         from .realtime_types import get_realtime_circuit_breaker
         from .akshare_fetcher import _is_us_code
+        from .us_index_mapping import is_us_index_code
         from src.config import get_config
-        
+
         config = get_config()
-        
+
         # 如果实时行情功能被禁用，直接返回 None
         if not config.enable_realtime_quote:
             logger.debug(f"[实时行情] 功能已禁用，跳过 {stock_code}")
             return None
-        
+
+        # 美股指数由 YfinanceFetcher 处理（在美股股票检查之前）
+        if is_us_index_code(stock_code):
+            for fetcher in self._fetchers:
+                if fetcher.name == "YfinanceFetcher":
+                    if hasattr(fetcher, 'get_realtime_quote'):
+                        try:
+                            quote = fetcher.get_realtime_quote(stock_code)
+                            if quote is not None:
+                                logger.info(f"[实时行情] 美股指数 {stock_code} 成功获取 (来源: yfinance)")
+                                return quote
+                        except Exception as e:
+                            logger.warning(f"[实时行情] 美股指数 {stock_code} 获取失败: {e}")
+                    break
+            logger.warning(f"[实时行情] 美股指数 {stock_code} 无可用数据源")
+            return None
+
         # 美股单独处理，使用 YfinanceFetcher
         if _is_us_code(stock_code):
             for fetcher in self._fetchers:
@@ -574,6 +689,9 @@ class DataFetcherManager:
         source_priority = config.realtime_source_priority.split(',')
         
         errors = []
+        # primary_quote holds the first successful result; we may supplement
+        # missing fields (volume_ratio, turnover_rate, etc.) from later sources.
+        primary_quote = None
         
         for source in source_priority:
             source = source.strip().lower()
@@ -622,8 +740,28 @@ class DataFetcherManager:
                             break
                 
                 if quote is not None and quote.has_basic_data():
-                    logger.info(f"[实时行情] {stock_code} 成功获取 (来源: {source})")
-                    return quote
+                    if primary_quote is None:
+                        # First successful source becomes primary
+                        primary_quote = quote
+                        logger.info(f"[实时行情] {stock_code} 成功获取 (来源: {source})")
+                        # If all key supplementary fields are present, return early
+                        if not self._quote_needs_supplement(primary_quote):
+                            return primary_quote
+                        # Otherwise, continue to try later sources for missing fields
+                        logger.debug(f"[实时行情] {stock_code} 部分字段缺失，尝试从后续数据源补充")
+                        supplement_attempts = 0
+                    else:
+                        # Supplement missing fields from this source (limit attempts)
+                        supplement_attempts += 1
+                        if supplement_attempts > 1:
+                            logger.debug(f"[实时行情] {stock_code} 补充尝试已达上限，停止继续")
+                            break
+                        merged = self._merge_quote_fields(primary_quote, quote)
+                        if merged:
+                            logger.info(f"[实时行情] {stock_code} 从 {source} 补充了缺失字段: {merged}")
+                        # Stop supplementing once all key fields are filled
+                        if not self._quote_needs_supplement(primary_quote):
+                            break
                     
             except Exception as e:
                 error_msg = f"[{source}] 失败: {str(e)}"
@@ -631,6 +769,10 @@ class DataFetcherManager:
                 errors.append(error_msg)
                 continue
         
+        # Return primary even if some fields are still missing
+        if primary_quote is not None:
+            return primary_quote
+
         # 所有数据源都失败，返回 None（降级兜底）
         if errors:
             logger.warning(f"[实时行情] {stock_code} 所有数据源均失败，降级处理: {'; '.join(errors)}")
@@ -638,7 +780,38 @@ class DataFetcherManager:
             logger.warning(f"[实时行情] {stock_code} 无可用数据源")
         
         return None
-    
+
+    # Fields worth supplementing from secondary sources when the primary
+    # source returns None for them. Ordered by importance.
+    _SUPPLEMENT_FIELDS = [
+        'volume_ratio', 'turnover_rate',
+        'pe_ratio', 'pb_ratio', 'total_mv', 'circ_mv',
+        'amplitude',
+    ]
+
+    @classmethod
+    def _quote_needs_supplement(cls, quote) -> bool:
+        """Check if any key supplementary field is still None."""
+        for f in cls._SUPPLEMENT_FIELDS:
+            if getattr(quote, f, None) is None:
+                return True
+        return False
+
+    @classmethod
+    def _merge_quote_fields(cls, primary, secondary) -> list:
+        """
+        Copy non-None fields from *secondary* into *primary* where
+        *primary* has None. Returns list of field names that were filled.
+        """
+        filled = []
+        for f in cls._SUPPLEMENT_FIELDS:
+            if getattr(primary, f, None) is None:
+                val = getattr(secondary, f, None)
+                if val is not None:
+                    setattr(primary, f, val)
+                    filled.append(f)
+        return filled
+
     def get_chip_distribution(self, stock_code: str):
         """
         获取筹码分布数据（带熔断和多数据源降级）
@@ -655,6 +828,9 @@ class DataFetcherManager:
         Returns:
             ChipDistribution 对象，失败则返回 None
         """
+        # Normalize code (strip SH/SZ prefix etc.)
+        stock_code = normalize_stock_code(stock_code)
+
         from .realtime_types import get_chip_circuit_breaker
         from src.config import get_config
 
@@ -713,6 +889,11 @@ class DataFetcherManager:
         Returns:
             股票中文名称，所有数据源都失败则返回 None
         """
+        # Normalize code (strip SH/SZ prefix etc.)
+        stock_code = normalize_stock_code(stock_code)
+        if stock_code in STOCK_NAME_MAP:
+            return STOCK_NAME_MAP[stock_code]
+
         # 1. 先检查缓存
         if hasattr(self, '_stock_name_cache') and stock_code in self._stock_name_cache:
             return self._stock_name_cache[stock_code]
@@ -744,7 +925,7 @@ class DataFetcherManager:
         
         # 4. 所有数据源都失败
         logger.warning(f"[股票名称] 所有数据源都无法获取 {stock_code} 的名称")
-        return None
+        return ""
 
     def batch_get_stock_names(self, stock_codes: List[str]) -> Dict[str, str]:
         """
@@ -807,11 +988,11 @@ class DataFetcherManager:
         logger.info(f"[股票名称] 批量获取完成，成功 {len(result)}/{len(stock_codes)}")
         return result
 
-    def get_main_indices(self) -> List[Dict[str, Any]]:
+    def get_main_indices(self, region: str = "cn") -> List[Dict[str, Any]]:
         """获取主要指数实时行情（自动切换数据源）"""
         for fetcher in self._fetchers:
             try:
-                data = fetcher.get_main_indices()
+                data = fetcher.get_main_indices(region=region)
                 if data:
                     logger.info(f"[{fetcher.name}] 获取指数行情成功")
                     return data

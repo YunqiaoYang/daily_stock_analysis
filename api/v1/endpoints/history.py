@@ -84,7 +84,7 @@ def get_history_list(
         # 转换为响应模型
         items = [
             HistoryItem(
-                id=item.get("id", 0),
+                id=item.get("id"),
                 query_id=item.get("query_id", ""),
                 stock_code=item.get("stock_code", ""),
                 stock_name=item.get("stock_name"),
@@ -115,111 +115,7 @@ def get_history_list(
 
 
 @router.get(
-    "/detail/{record_id}",
-    response_model=AnalysisReport,
-    responses={
-        200: {"description": "报告详情"},
-        404: {"description": "报告不存在", "model": ErrorResponse},
-        500: {"description": "服务器错误", "model": ErrorResponse},
-    },
-    summary="通过记录 ID 获取历史报告详情",
-    description="根据数据库记录主键 ID 获取完整的历史分析报告"
-)
-def get_history_detail_by_id(
-    record_id: int,
-    db_manager: DatabaseManager = Depends(get_database_manager)
-) -> AnalysisReport:
-    """
-    通过记录 ID 获取历史报告详情
-    
-    Args:
-        record_id: 数据库记录主键 ID
-        db_manager: 数据库管理器依赖
-        
-    Returns:
-        AnalysisReport: 完整分析报告
-    """
-    try:
-        service = HistoryService(db_manager)
-        result = service.get_history_detail_by_id(record_id)
-        
-        if result is None:
-            raise HTTPException(
-                status_code=404,
-                detail={
-                    "error": "not_found",
-                    "message": f"未找到 id={record_id} 的分析记录"
-                }
-            )
-        
-        # 从 context_snapshot 中提取价格信息
-        current_price = None
-        change_pct = None
-        context_snapshot = result.get("context_snapshot")
-        if context_snapshot and isinstance(context_snapshot, dict):
-            enhanced_context = context_snapshot.get("enhanced_context") or {}
-            realtime = enhanced_context.get("realtime") or {}
-            current_price = realtime.get("price")
-            change_pct = realtime.get("change_pct") or realtime.get("change_60d")
-            
-            if current_price is None:
-                realtime_quote_raw = context_snapshot.get("realtime_quote_raw") or {}
-                current_price = realtime_quote_raw.get("price")
-                change_pct = change_pct or realtime_quote_raw.get("change_pct") or realtime_quote_raw.get("pct_chg")
-        
-        meta = ReportMeta(
-            query_id=result.get("query_id", ""),
-            stock_code=result.get("stock_code", ""),
-            stock_name=result.get("stock_name"),
-            report_type=result.get("report_type"),
-            created_at=result.get("created_at"),
-            current_price=current_price,
-            change_pct=change_pct
-        )
-        
-        summary = ReportSummary(
-            analysis_summary=result.get("analysis_summary"),
-            operation_advice=result.get("operation_advice"),
-            trend_prediction=result.get("trend_prediction"),
-            sentiment_score=result.get("sentiment_score"),
-            sentiment_label=result.get("sentiment_label")
-        )
-        
-        strategy = ReportStrategy(
-            ideal_buy=result.get("ideal_buy"),
-            secondary_buy=result.get("secondary_buy"),
-            stop_loss=result.get("stop_loss"),
-            take_profit=result.get("take_profit")
-        )
-        
-        details = ReportDetails(
-            news_content=result.get("news_content"),
-            raw_result=result.get("raw_result"),
-            context_snapshot=result.get("context_snapshot")
-        )
-        
-        return AnalysisReport(
-            meta=meta,
-            summary=summary,
-            strategy=strategy,
-            details=details
-        )
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"通过 ID 查询历史详情失败: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "error": "internal_error",
-                "message": f"查询历史详情失败: {str(e)}"
-            }
-        )
-
-
-@router.get(
-    "/{query_id}",
+    "/{record_id}",
     response_model=AnalysisReport,
     responses={
         200: {"description": "报告详情"},
@@ -227,19 +123,20 @@ def get_history_detail_by_id(
         500: {"description": "服务器错误", "model": ErrorResponse},
     },
     summary="获取历史报告详情",
-    description="根据 query_id 获取完整的历史分析报告"
+    description="根据分析历史记录 ID 或 query_id 获取完整的历史分析报告"
 )
 def get_history_detail(
-    query_id: str,
+    record_id: str,
     db_manager: DatabaseManager = Depends(get_database_manager)
 ) -> AnalysisReport:
     """
     获取历史报告详情
     
-    根据 query_id 获取完整的历史分析报告
+    根据分析历史记录主键 ID 或 query_id 获取完整的历史分析报告。
+    优先尝试按主键 ID（整数）查询，若参数不是合法整数则按 query_id 查询。
     
     Args:
-        query_id: 分析记录唯一标识
+        record_id: 分析历史记录主键 ID（整数）或 query_id（字符串）
         db_manager: 数据库管理器依赖
         
     Returns:
@@ -251,15 +148,15 @@ def get_history_detail(
     try:
         service = HistoryService(db_manager)
         
-        # 使用 def 而非 async def，FastAPI 自动在线程池中执行
-        result = service.get_history_detail(query_id)
+        # Try integer ID first, fall back to query_id string lookup
+        result = service.resolve_and_get_detail(record_id)
         
         if result is None:
             raise HTTPException(
                 status_code=404,
                 detail={
                     "error": "not_found",
-                    "message": f"未找到 query_id={query_id} 的分析记录"
+                    "message": f"未找到 id/query_id={record_id} 的分析记录"
                 }
             )
         
@@ -282,7 +179,8 @@ def get_history_detail(
         
         # 构建响应模型
         meta = ReportMeta(
-            query_id=result.get("query_id", query_id),
+            id=result.get("id"),
+            query_id=result.get("query_id", ""),
             stock_code=result.get("stock_code", ""),
             stock_name=result.get("stock_name"),
             report_type=result.get("report_type"),
@@ -333,25 +231,28 @@ def get_history_detail(
 
 
 @router.get(
-    "/{query_id}/news",
+    "/{record_id}/news",
     response_model=NewsIntelResponse,
     responses={
         200: {"description": "新闻情报列表"},
         500: {"description": "服务器错误", "model": ErrorResponse},
     },
     summary="获取历史报告关联新闻",
-    description="根据 query_id 获取关联的新闻情报列表（为空也返回 200）"
+    description="根据分析历史记录 ID 获取关联的新闻情报列表（为空也返回 200）"
 )
 def get_history_news(
-    query_id: str,
+    record_id: str,
     limit: int = Query(20, ge=1, le=100, description="返回数量限制"),
     db_manager: DatabaseManager = Depends(get_database_manager)
 ) -> NewsIntelResponse:
     """
     获取历史报告关联新闻
 
+    根据分析历史记录 ID 或 query_id 获取关联的新闻情报列表。
+    在内部完成 record_id → query_id 的解析。
+
     Args:
-        query_id: 分析记录唯一标识
+        record_id: 分析历史记录主键 ID（整数）或 query_id（字符串）
         limit: 返回数量限制
         db_manager: 数据库管理器依赖
 
@@ -360,7 +261,7 @@ def get_history_news(
     """
     try:
         service = HistoryService(db_manager)
-        items = service.get_news_intel(query_id=query_id, limit=limit)
+        items = service.resolve_and_get_news(record_id=record_id, limit=limit)
 
         response_items = [
             NewsIntelItem(

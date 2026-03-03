@@ -9,8 +9,8 @@ interface HistoryListProps {
   isLoading: boolean;
   isLoadingMore: boolean;
   hasMore: boolean;
-  selectedRecordId?: number | null;
-  onItemClick: (recordId: number) => void;
+  selectedId?: number;  // Selected history record ID
+  onItemClick: (recordId: number) => void;  // Callback with record ID
   onLoadMore: () => void;
   className?: string;
 }
@@ -24,7 +24,7 @@ export const HistoryList: React.FC<HistoryListProps> = ({
   isLoading,
   isLoadingMore,
   hasMore,
-  selectedRecordId,
+  selectedId,
   onItemClick,
   onLoadMore,
   className = '',
@@ -91,7 +91,7 @@ export const HistoryList: React.FC<HistoryListProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onItemClick(item.id)}
-                className={`history-item w-full text-left ${selectedRecordId === item.id ? 'active' : ''
+                className={`history-item w-full text-left ${selectedId === item.id ? 'active' : ''
                   }`}
               >
                 <div className="flex items-center gap-2 w-full">
