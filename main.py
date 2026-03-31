@@ -401,7 +401,7 @@ def run_full_analysis(
             stock_codes=stock_codes,
             dry_run=args.dry_run,
             send_notification=not args.no_notify,
-            futu_positions_context=futu_positions_context
+            futu_positions_context=futu_positions_context,
             merge_notification=merge_notification
         )
 

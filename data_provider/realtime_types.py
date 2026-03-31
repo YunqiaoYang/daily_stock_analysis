@@ -100,6 +100,7 @@ class RealtimeSource(Enum):
     TENCENT = "tencent"             # 腾讯直连
     SINA = "sina"                   # 新浪直连
     FUTU = "futu"                   # 富途 OpenD（港股全权限实时）
+    YFINANCE = "yfinance"           # Yahoo Finance（美股主要数据源）
     FALLBACK = "fallback"           # 降级兜底
 
 

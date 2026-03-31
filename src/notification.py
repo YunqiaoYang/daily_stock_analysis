@@ -21,6 +21,7 @@ from enum import Enum
 
 from src.config import get_config
 from src.analyzer import AnalysisResult
+from src.stock_analyzer import is_us_stock
 from bot.models import BotMessage
 from src.notification_sender import (
     AstrbotSender,
@@ -831,29 +832,49 @@ class NotificationService(
                         "### 📊 数据透视",
                         "",
                     ])
-                    # 趋势状态
+                    # 趋势状态（兼容 A股 ma_alignment 与 美股 ema_alignment）
                     if trend_data:
                         is_bullish = "✅ 是" if trend_data.get('is_bullish', False) else "❌ 否"
+                        alignment = trend_data.get('ma_alignment') or trend_data.get('ema_alignment', 'N/A')
                         report_lines.extend([
-                            f"**均线排列**: {trend_data.get('ma_alignment', 'N/A')} | 多头排列: {is_bullish} | 趋势强度: {trend_data.get('trend_score', 'N/A')}/100",
+                            f"**均线排列**: {alignment} | 多头排列: {is_bullish} | 趋势强度: {trend_data.get('trend_score', 'N/A')}/100",
                             "",
                         ])
-                    # 价格位置
+                    # 价格位置（区分 A股 vs 美股指标体系）
                     if price_data:
-                        bias_status = price_data.get('bias_status', 'N/A')
-                        bias_emoji = "✅" if bias_status == "安全" else ("⚠️" if bias_status == "警戒" else "🚨")
-                        report_lines.extend([
-                            "| 价格指标 | 数值 |",
-                            "|---------|------|",
-                            f"| 当前价 | {price_data.get('current_price', 'N/A')} |",
-                            f"| MA5 | {price_data.get('ma5', 'N/A')} |",
-                            f"| MA10 | {price_data.get('ma10', 'N/A')} |",
-                            f"| MA20 | {price_data.get('ma20', 'N/A')} |",
-                            f"| 乖离率(MA5) | {price_data.get('bias_ma5', 'N/A')}% {bias_emoji}{bias_status} |",
-                            f"| 支撑位 | {price_data.get('support_level', 'N/A')} |",
-                            f"| 压力位 | {price_data.get('resistance_level', 'N/A')} |",
-                            "",
-                        ])
+                        _is_us = is_us_stock(result.code)
+                        if _is_us:
+                            # 美股使用 EMA/VWAP 体系
+                            bias_val = price_data.get('bias_ema8', 'N/A')
+                            report_lines.extend([
+                                "| 价格指标 | 数值 |",
+                                "|---------|------|",
+                                f"| 当前价 | {price_data.get('current_price', 'N/A')} |",
+                                f"| EMA8 | {price_data.get('ema8', 'N/A')} |",
+                                f"| EMA21 | {price_data.get('ema21', 'N/A')} |",
+                                f"| SMA50 | {price_data.get('sma50', 'N/A')} |",
+                                f"| VWAP | {price_data.get('vwap', 'N/A')} ({price_data.get('price_vs_vwap', 'N/A')}) |",
+                                f"| 乖离率(EMA8) | {bias_val}% |",
+                                f"| 支撑位 | {price_data.get('support_level', 'N/A')} |",
+                                f"| 压力位 | {price_data.get('resistance_level', 'N/A')} |",
+                                "",
+                            ])
+                        else:
+                            # A股使用 MA 体系
+                            bias_status = price_data.get('bias_status', 'N/A')
+                            bias_emoji = "✅" if bias_status == "安全" else ("⚠️" if bias_status == "警戒" else "🚨")
+                            report_lines.extend([
+                                "| 价格指标 | 数值 |",
+                                "|---------|------|",
+                                f"| 当前价 | {price_data.get('current_price', 'N/A')} |",
+                                f"| MA5 | {price_data.get('ma5', 'N/A')} |",
+                                f"| MA10 | {price_data.get('ma10', 'N/A')} |",
+                                f"| MA20 | {price_data.get('ma20', 'N/A')} |",
+                                f"| 乖离率(MA5) | {price_data.get('bias_ma5', 'N/A')}% {bias_emoji}{bias_status} |",
+                                f"| 支撑位 | {price_data.get('support_level', 'N/A')} |",
+                                f"| 压力位 | {price_data.get('resistance_level', 'N/A')} |",
+                                "",
+                            ])
                     # 量能分析
                     if vol_data:
                         report_lines.extend([
@@ -861,12 +882,20 @@ class NotificationService(
                             f"💡 *{vol_data.get('volume_meaning', '')}*",
                             "",
                         ])
-                    # 筹码结构
+                    # 筹码结构 (A股) 或 动量指标 (美股)
+                    momentum_data = data_persp.get('momentum_indicators', {})
                     if chip_data:
                         chip_health = chip_data.get('chip_health', 'N/A')
                         chip_emoji = "✅" if chip_health == "健康" else ("⚠️" if chip_health == "一般" else "🚨")
                         report_lines.extend([
                             f"**筹码**: 获利比例 {chip_data.get('profit_ratio', 'N/A')} | 平均成本 {chip_data.get('avg_cost', 'N/A')} | 集中度 {chip_data.get('concentration', 'N/A')} {chip_emoji}{chip_health}",
+                            "",
+                        ])
+                    if momentum_data:
+                        in_zone = "✅ 是" if momentum_data.get('in_momentum_zone', False) else "❌ 否"
+                        report_lines.extend([
+                            f"**动量**: RSI(14) {momentum_data.get('rsi_14', 'N/A')} | 动量区间: {in_zone} | ATR(14) {momentum_data.get('atr_14', 'N/A')} | ATR止损 {momentum_data.get('atr_stop_loss', 'N/A')}",
+                            f"💡 *{momentum_data.get('momentum_desc', '')}*",
                             "",
                         ])
                 
@@ -877,16 +906,21 @@ class NotificationService(
                         "### 🎯 作战计划",
                         "",
                     ])
-                    # 狙击点位
+                    # 狙击点位（兼容 A股 ideal_buy/secondary_buy 与 美股 breakout_buy/pullback_buy）
                     sniper = battle.get('sniper_points', {})
                     if sniper:
+                        _is_us = is_us_stock(result.code)
+                        buy1_label = "🎯 突破买入点" if _is_us else "🎯 理想买入点"
+                        buy2_label = "🔵 回踩买入点" if _is_us else "🔵 次优买入点"
+                        buy1_val = sniper.get('breakout_buy') or sniper.get('ideal_buy', 'N/A') if _is_us else sniper.get('ideal_buy') or sniper.get('breakout_buy', 'N/A')
+                        buy2_val = sniper.get('pullback_buy') or sniper.get('secondary_buy', 'N/A') if _is_us else sniper.get('secondary_buy') or sniper.get('pullback_buy', 'N/A')
                         report_lines.extend([
                             "**📍 狙击点位**",
                             "",
                             "| 点位类型 | 价格 |",
                             "|---------|------|",
-                            f"| 🎯 理想买入点 | {self._clean_sniper_value(sniper.get('ideal_buy', 'N/A'))} |",
-                            f"| 🔵 次优买入点 | {self._clean_sniper_value(sniper.get('secondary_buy', 'N/A'))} |",
+                            f"| {buy1_label} | {self._clean_sniper_value(buy1_val)} |",
+                            f"| {buy2_label} | {self._clean_sniper_value(buy2_val)} |",
                             f"| 🛑 止损位 | {self._clean_sniper_value(sniper.get('stop_loss', 'N/A'))} |",
                             f"| 🎊 目标位 | {self._clean_sniper_value(sniper.get('take_profit', 'N/A'))} |",
                             "",
@@ -1051,15 +1085,17 @@ class NotificationService(
                         lines.append(f"   • {cat_text}")
                     lines.append("")
                 
-                # 狙击点位
+                # 狙击点位（兼容 A股/美股 字段名）
                 sniper = battle.get('sniper_points', {}) if battle else {}
                 if sniper:
-                    ideal_buy = sniper.get('ideal_buy', '')
+                    _is_us = is_us_stock(result.code)
+                    ideal_buy = (sniper.get('breakout_buy') or sniper.get('ideal_buy', '')) if _is_us else (sniper.get('ideal_buy') or sniper.get('breakout_buy', ''))
                     stop_loss = sniper.get('stop_loss', '')
                     take_profit = sniper.get('take_profit', '')
                     points = []
                     if ideal_buy:
-                        points.append(f"🎯买点:{ideal_buy[:15]}")
+                        buy_label = "🎯突破:" if _is_us else "🎯买点:"
+                        points.append(f"{buy_label}{ideal_buy[:15]}")
                     if stop_loss:
                         points.append(f"🛑止损:{stop_loss[:15]}")
                     if take_profit:
@@ -1246,16 +1282,17 @@ class NotificationService(
         if info_added:
             lines.append("")
         
-        # 狙击点位
+        # 狙击点位（兼容 A股/美股 字段名）
         sniper = battle.get('sniper_points', {}) if battle else {}
         if sniper:
+            _is_us = is_us_stock(result.code)
             lines.extend([
                 "### 🎯 操作点位",
                 "",
                 "| 买点 | 止损 | 目标 |",
                 "|------|------|------|",
             ])
-            ideal_buy = sniper.get('ideal_buy', '-')
+            ideal_buy = (sniper.get('breakout_buy') or sniper.get('ideal_buy', '-')) if _is_us else (sniper.get('ideal_buy') or sniper.get('breakout_buy', '-'))
             stop_loss = sniper.get('stop_loss', '-')
             take_profit = sniper.get('take_profit', '-')
             lines.append(f"| {ideal_buy} | {stop_loss} | {take_profit} |")
@@ -1289,6 +1326,7 @@ class NotificationService(
         "tushare": "Tushare Pro",
         "sina": "新浪财经",
         "fallback": "降级兜底",
+        "yfinance": "Yahoo Finance",
     }
 
     def _append_market_snapshot(self, lines: List[str], result: AnalysisResult) -> None:

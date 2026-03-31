@@ -18,6 +18,23 @@ from pathlib import Path
 from typing import List, Optional
 
 
+class SafeRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that silently ignores AttributeError during interpreter shutdown.
+
+    When Python exits, module-level globals (including the `logging` module itself)
+    are set to None before all objects are finalized. Any log record emitted at that
+    point triggers ``AttributeError: 'NoneType' object has no attribute 'FileHandler'``
+    inside the standard-library emit(). This subclass suppresses that noise.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            super().emit(record)
+        except AttributeError:
+            # The logging module was already torn down – nothing useful to do.
+            pass
+
+
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(pathname)s:%(lineno)d | %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
@@ -105,7 +122,7 @@ def setup_logging(
     root_logger.addHandler(console_handler)
 
     # Handler 2: 常规日志文件（INFO 级别，10MB 轮转）
-    file_handler = RotatingFileHandler(
+    file_handler = SafeRotatingFileHandler(
         log_file,
         maxBytes=10 * 1024 * 1024,  # 10MB
         backupCount=5,
@@ -116,7 +133,7 @@ def setup_logging(
     root_logger.addHandler(file_handler)
 
     # Handler 3: 调试日志文件（DEBUG 级别，包含所有详细信息）
-    debug_handler = RotatingFileHandler(
+    debug_handler = SafeRotatingFileHandler(
         debug_log_file,
         maxBytes=50 * 1024 * 1024,  # 50MB
         backupCount=3,
