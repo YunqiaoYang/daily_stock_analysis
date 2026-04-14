@@ -1,0 +1,5 @@
+export ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic
+export ANTHROPIC_API_KEY=sk-cp-44asahtnL50ADBBGpSIWgYDb6DHzbEDSxbMnYNwJ6FSUflnYocuefXZLZCsRUJjFcPWHtAqA80sLn0UGrerNVCXYjtAS-Qi0JQoXsSXY-tM1f3n24-2jaZg
+
+export OPENAI_BASE_URL=https://api.minimax.io/v1
+export OPENAI_API_KEY=sk-cp-44asahtnL50ADBBGpSIWgYDb6DHzbEDSxbMnYNwJ6FSUflnYocuefXZLZCsRUJjFcPWHtAqA80sLn0UGrerNVCXYjtAS-Qi0JQoXsSXY-tM1f3n24-2jaZg

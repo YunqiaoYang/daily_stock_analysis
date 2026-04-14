@@ -376,7 +376,8 @@ def run_full_analysis(
         # === 富途持仓数据获取（美股/港股分离 + 持仓跟踪） ===
         futu_positions_context = None  # 用于传递给 AI 的持仓上下文（结构化数据）
         position_tracker = None
-        position_changes = None
+        position_changes = []
+        snapshots = []
         if getattr(args, 'futu', False) or config.futu_enabled:
             logger.info("正在从富途牛牛获取持仓数据...")
             try:
@@ -399,12 +400,16 @@ def run_full_analysis(
                     if futu_fetcher and futu_fetcher.connect():
                         # 获取原始持仓列表
                         raw_positions = futu_fetcher.get_positions()
+                        recent_orders = futu_fetcher.get_orders()
+                        position_tracker = get_position_tracker()
+
+                        if recent_orders:
+                            logger.info(f"获取到 {len(recent_orders)} 条历史订单，将用于增强 AI 分析")
                         
                         if raw_positions:
                             logger.info(f"富途持仓股票: {[p.code for p in raw_positions]}")
                             
                             # === 持仓跟踪：快照 + 变动检测 ===
-                            position_tracker = get_position_tracker()
                             snapshots, position_changes = position_tracker.take_snapshot(raw_positions)
                             
                             if position_changes:
@@ -414,23 +419,25 @@ def run_full_analysis(
                                                 f"数量 {chg.old_qty:.0f} → {chg.new_qty:.0f}")
                             else:
                                 logger.info("持仓无变动")
-                            
+                        else:
+                            logger.warning("富途账户当前无持仓")
+
+                        if raw_positions or recent_orders:
                             # === 按市场分离持仓上下文 ===
-                            # 构建结构化的持仓上下文（包含分市场数据和变动信息）
+                            # 构建结构化的持仓上下文（包含分市场数据、变动信息、历史订单）
                             futu_positions_context = {
                                 'snapshots': snapshots,
                                 'changes': position_changes,
+                                'recent_orders': recent_orders,
                                 'tracker': position_tracker,
                                 'us_context': position_tracker.format_market_positions(snapshots, 'US'),
                                 'hk_context': position_tracker.format_market_positions(snapshots, 'HK'),
                                 'changes_markdown': position_tracker.format_changes_markdown(position_changes) if position_changes else '',
                                 'trade_review_prompt': position_tracker.format_trade_review_prompt(position_changes) if position_changes else '',
                             }
-                            
-                            logger.info(f"已获取富途持仓上下文（美股/港股分离），将用于增强 AI 分析")
-                            logger.info(f"注意：分析列表仅由 STOCK_LIST 决定，持仓数据仅作为 AI 参考")
-                        else:
-                            logger.warning("富途账户当前无持仓")
+
+                            logger.info("已获取富途持仓/交易上下文（美股/港股分离），将用于增强 AI 分析")
+                            logger.info("注意：分析列表仅由 STOCK_LIST 决定，持仓与交易数据仅作为 AI 参考")
                         
                         futu_fetcher.close()
                     else:

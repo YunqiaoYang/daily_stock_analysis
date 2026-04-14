@@ -14,17 +14,27 @@
 - 多头排列：MA5 > MA10 > MA20
 - 乖离率：(Close - MA5) / MA5 < 5%（不追高）
 - 量能形态：缩量回调优先
+
+增强功能（P0/P1 升级）：
+- 配置化评分权重（支持 aggressive/conservative/default 风格）
+- 自适应阈值（基于 ATR 波动率调整）
+- 多 timeframe 分析（周线确认）
+- KDJ 随机指标
+- 布林带（Bollinger Bands）
+- 经纪队列整合（机构动向）
+- 板块相关性（相对强弱）
 """
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from enum import Enum
 
 import pandas as pd
 import numpy as np
 
 from src.config import get_config
+from src.analysis_config import get_analysis_config, AnalysisConfig, ThresholdConfig
 
 logger = logging.getLogger(__name__)
 
@@ -79,33 +89,60 @@ class RSIStatus(Enum):
     OVERSOLD = "超卖"         # RSI < 30
 
 
+class KDJStatus(Enum):
+    """KDJ 随机指标状态枚举"""
+    OVERBOUGHT = "超买"           # KDJ > 80
+    OVERSOLD = "超卖"            # KDJ < 20
+    GOLDEN_CROSS = "金叉"        # K 上穿 D
+    DEAD_CROSS = "死叉"          # K 下穿 D
+    NEUTRAL = "中性"
+
+
+class BollingerStatus(Enum):
+    """布林带状态枚举"""
+    UPPER_BREAK = "突破上轨"     # 价格突破布林上轨
+    LOWER_BREAK = "跌破下轨"     # 价格跌破布林下轨
+    SQUEEZE = "收窄"            # 布林带收窄，突破在即
+    EXPANSION = "扩张"          # 布林带扩张，波动加大
+    NORMAL = "正常"
+
+
+class BrokerQueueStatus(Enum):
+    """经纪队列状态枚举"""
+    INSTITUTIONAL_BUY = "机构买入"    # 大行净买入
+    INSTITUTIONAL_SELL = "机构卖出"  # 大行净卖出
+    IMBALANCE_BUY = "买盘强势"       # 买盘多于卖盘
+    IMBALANCE_SELL = "卖盘强势"      # 卖盘多于买盘
+    NEUTRAL = "中性"
+
+
 @dataclass
 class TrendAnalysisResult:
     """趋势分析结果"""
     code: str
-    
+
     # 趋势判断
     trend_status: TrendStatus = TrendStatus.CONSOLIDATION
     ma_alignment: str = ""           # 均线排列描述
     trend_strength: float = 0.0      # 趋势强度 0-100
-    
+
     # 均线数据
     ma5: float = 0.0
     ma10: float = 0.0
     ma20: float = 0.0
     ma60: float = 0.0
     current_price: float = 0.0
-    
+
     # 乖离率（与 MA5 的偏离度）
     bias_ma5: float = 0.0            # (Close - MA5) / MA5 * 100
     bias_ma10: float = 0.0
     bias_ma20: float = 0.0
-    
+
     # 量能分析
     volume_status: VolumeStatus = VolumeStatus.NORMAL
     volume_ratio_5d: float = 0.0     # 当日成交量/5日均量
     volume_trend: str = ""           # 量能趋势描述
-    
+
     # 支撑压力
     support_ma5: bool = False        # MA5 是否构成支撑
     support_ma10: bool = False       # MA10 是否构成支撑
@@ -125,6 +162,44 @@ class TrendAnalysisResult:
     rsi_24: float = 0.0             # RSI(24) 长期
     rsi_status: RSIStatus = RSIStatus.NEUTRAL
     rsi_signal: str = ""              # RSI 信号描述
+
+    # === P1 新增指标 ===
+
+    # KDJ 随机指标
+    kdj_k: float = 0.0            # K 值
+    kdj_d: float = 0.0            # D 值
+    kdj_j: float = 0.0            # J 值
+    kdj_status: KDJStatus = KDJStatus.NEUTRAL
+    kdj_signal: str = ""           # KDJ 信号描述
+
+    # 布林带
+    bb_upper: float = 0.0          # 上轨
+    bb_middle: float = 0.0         # 中轨 (MA20)
+    bb_lower: float = 0.0          # 下轨
+    bb_width: float = 0.0          # 布林带宽度
+    bb_position: float = 0.0       # 价格在布林带中的位置 (0-100%)
+    bollinger_status: BollingerStatus = BollingerStatus.NORMAL
+    bollinger_signal: str = ""      # 布林带信号描述
+
+    # ATR 波动率（用于自适应阈值）
+    atr_14: float = 0.0           # 14 日 ATR
+    atr_ratio: float = 0.0        # ATR / 价格 * 100（波动率百分比）
+    adaptive_thresholds: Dict[str, int] = field(default_factory=dict)  # 自适应阈值
+
+    # 经纪队列（机构动向）
+    broker_queue_status: BrokerQueueStatus = BrokerQueueStatus.NEUTRAL
+    broker_queue_imbalance: float = 0.0  # 买/卖盘力量对比
+    broker_queue_signal: str = ""  # 经纪队列信号描述
+
+    # 周线确认
+    weekly_trend_confirmed: bool = False  # 周线趋势是否确认
+    weekly_trend_status: TrendStatus = TrendStatus.CONSOLIDATION  # 周线趋势
+    weekly_trend_strength: float = 0.0   # 周线趋势强度
+
+    # 板块相关性
+    sector_correlation: float = 0.0   # 相对板块强弱 (-100 ~ +100)
+    sector_name: str = ""            # 所属板块
+    relative_strength: str = ""       # 相对强弱描述
 
     # 买入信号
     buy_signal: BuySignal = BuySignal.WAIT
@@ -165,6 +240,36 @@ class TrendAnalysisResult:
             'rsi_24': self.rsi_24,
             'rsi_status': self.rsi_status.value,
             'rsi_signal': self.rsi_signal,
+            # KDJ 指标
+            'kdj_k': self.kdj_k,
+            'kdj_d': self.kdj_d,
+            'kdj_j': self.kdj_j,
+            'kdj_status': self.kdj_status.value,
+            'kdj_signal': self.kdj_signal,
+            # 布林带
+            'bb_upper': self.bb_upper,
+            'bb_middle': self.bb_middle,
+            'bb_lower': self.bb_lower,
+            'bb_width': self.bb_width,
+            'bb_position': self.bb_position,
+            'bollinger_status': self.bollinger_status.value,
+            'bollinger_signal': self.bollinger_signal,
+            # ATR
+            'atr_14': self.atr_14,
+            'atr_ratio': self.atr_ratio,
+            'adaptive_thresholds': self.adaptive_thresholds,
+            # 经纪队列
+            'broker_queue_status': self.broker_queue_status.value,
+            'broker_queue_imbalance': self.broker_queue_imbalance,
+            'broker_queue_signal': self.broker_queue_signal,
+            # 周线确认
+            'weekly_trend_confirmed': self.weekly_trend_confirmed,
+            'weekly_trend_status': self.weekly_trend_status.value,
+            'weekly_trend_strength': self.weekly_trend_strength,
+            # 板块相关性
+            'sector_correlation': self.sector_correlation,
+            'sector_name': self.sector_name,
+            'relative_strength': self.relative_strength,
         }
 
 
@@ -179,8 +284,16 @@ class StockTrendAnalyzer:
     4. 买点识别 - 回踩 MA5/MA10 支撑
     5. MACD 指标 - 趋势确认和金叉死叉信号
     6. RSI 指标 - 超买超卖判断
+
+    P0/P1 增强功能：
+    - KDJ 随机指标 - 更灵敏的短线指标
+    - 布林带 - 波动率分析
+    - ATR 自适应阈值 - 波动率调整
+    - 周线确认 - 多 timeframe 分析
+    - 经纪队列整合 - 机构动向
+    - 板块相关性 - 相对强弱
     """
-    
+
     # 交易参数配置（BIAS_THRESHOLD 从 Config 读取，见 _generate_signal）
     VOLUME_SHRINK_RATIO = 0.7   # 缩量判断阈值（当日量/5日均量）
     VOLUME_HEAVY_RATIO = 1.5    # 放量判断阈值
@@ -197,38 +310,80 @@ class StockTrendAnalyzer:
     RSI_LONG = 24              # 长期RSI周期
     RSI_OVERBOUGHT = 70        # 超买阈值
     RSI_OVERSOLD = 30          # 超卖阈值
-    
-    def __init__(self):
+
+    # KDJ 参数
+    KDJ_N = 9       # RSV 周期
+    KDJ_M1 = 3      # K 周期
+    KDJ_M2 = 3      # D 周期
+
+    # 布林带参数
+    BB_PERIOD = 20    # 周期
+    BB_STD = 2.0     # 标准差倍数
+
+    # ATR 参数
+    ATR_PERIOD = 14
+
+    def __init__(self, config: Optional[AnalysisConfig] = None):
         """初始化分析器"""
-        pass
+        self.config = config or get_analysis_config()
+        self.thresholds = self.config.thresholds
+        self.weights = self.config.weights
+
+        # 如果配置了自定义指标参数，使用配置值
+        ind = self.config.indicators
+        self.MA_FAST = ind.ma_fast
+        self.MA_MID = ind.ma_mid
+        self.MA_SLOW = ind.ma_slow
+        self.MA_LONG = ind.ma_long
+        self.KDJ_N = ind.kdj_n
+        self.KDJ_M1 = ind.kdj_m1
+        self.KDJ_M2 = ind.kdj_m2
+        self.BB_PERIOD = ind.bb_period
+        self.BB_STD = ind.bb_std
+        self.ATR_PERIOD = ind.atr_period
     
-    def analyze(self, df: pd.DataFrame, code: str) -> TrendAnalysisResult:
+    def analyze(
+        self,
+        df: pd.DataFrame,
+        code: str,
+        weekly_df: Optional[pd.DataFrame] = None,
+        broker_queue_data: Optional[Dict[str, Any]] = None,
+        sector_data: Optional[Dict[str, Any]] = None,
+    ) -> TrendAnalysisResult:
         """
         分析股票趋势
-        
+
         Args:
             df: 包含 OHLCV 数据的 DataFrame
             code: 股票代码
-            
+            weekly_df: 周线数据（用于多 timeframe 确认，可选）
+            broker_queue_data: 经纪队列数据（可选，需要富途 OpenD）
+            sector_data: 板块数据（可选，包含 sector_name, sector_return, stock_return）
+
         Returns:
             TrendAnalysisResult 分析结果
         """
         result = TrendAnalysisResult(code=code)
-        
+
         if df is None or df.empty or len(df) < 20:
             logger.warning(f"{code} 数据不足，无法进行趋势分析")
             result.risk_factors.append("数据不足，无法完成分析")
             return result
-        
+
         # 确保数据按日期排序
         df = df.sort_values('date').reset_index(drop=True)
-        
+
         # 计算均线
         df = self._calculate_mas(df)
 
         # 计算 MACD 和 RSI
         df = self._calculate_macd(df)
         df = self._calculate_rsi(df)
+
+        # === P1 新增指标计算 ===
+        df = self._calculate_kdj(df)
+        df = self._calculate_bollinger_bands(df)
+        df = self._calculate_atr(df)
 
         # 获取最新数据
         latest = df.iloc[-1]
@@ -256,7 +411,26 @@ class StockTrendAnalyzer:
         # 6. RSI 分析
         self._analyze_rsi(df, result)
 
-        # 7. 生成买入信号
+        # === P1 新增指标分析 ===
+        # 7. KDJ 分析
+        self._analyze_kdj(df, result)
+
+        # 8. 布林带分析
+        self._analyze_bollinger_bands(df, result)
+
+        # 9. ATR 波动率分析（计算自适应阈值）
+        self._analyze_atr(df, result)
+
+        # 10. 经纪队列分析（机构动向）
+        self._analyze_broker_queue(broker_queue_data, result)
+
+        # 11. 周线确认（多 timeframe）
+        self._analyze_weekly_confirm(weekly_df, result)
+
+        # 12. 板块相关性分析
+        self._analyze_sector_correlation(sector_data, result)
+
+        # 13. 生成买入信号
         self._generate_signal(result)
 
         return result
@@ -580,33 +754,394 @@ class StockTrendAnalyzer:
             result.rsi_status = RSIStatus.OVERSOLD
             result.rsi_signal = f"⭐ RSI超卖({rsi_mid:.1f}<30)，反弹机会大"
 
+    # ==================== P1 新增指标方法 ====================
+
+    def _calculate_kdj(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 KDJ 随机指标
+
+        KDJ = 3 * RSV/3 + 2 * K(-1)/3
+        D = 3 * K(-1)/3 + 2 * D(-1)/3
+        J = 3*K - 2*D
+        """
+        low_n = df['low'].rolling(window=self.KDJ_N).min()
+        high_n = df['high'].rolling(window=self.KDJ_N).max()
+
+        # RSV = (Close - Low_N) / (High_N - Low_N) * 100
+        rsv = (df['close'] - low_n) / (high_n - low_n) * 100
+        rsv = rsv.fillna(50)  # NaN 时用 50
+
+        # K = 2/3 * K(-1) + 1/3 * RSV
+        k = rsv.ewm(alpha=1/self.KDJ_M1, adjust=False, min_periods=0).mean()
+
+        # D = 2/3 * D(-1) + 1/3 * K
+        d = k.ewm(alpha=1/self.KDJ_M2, adjust=False, min_periods=0).mean()
+
+        # J = 3*K - 2*D
+        j = 3 * k - 2 * d
+
+        df['KDJ_K'] = k
+        df['KDJ_D'] = d
+        df['KDJ_J'] = j
+
+        return df
+
+    def _calculate_bollinger_bands(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算布林带
+
+        中轨 = MA(N)
+        上轨 = 中轨 + 2 * STD(N)
+        下轨 = 中轨 - 2 * STD(N)
+        """
+        df['BB_MIDDLE'] = df['close'].rolling(window=self.BB_PERIOD).mean()
+        df['BB_STD'] = df['close'].rolling(window=self.BB_PERIOD).std()
+        df['BB_UPPER'] = df['BB_MIDDLE'] + self.BB_STD * self.BB_STD
+        df['BB_LOWER'] = df['BB_MIDDLE'] - self.BB_STD * self.BB_STD
+
+        # 布林带宽度（用于识别波动率变化）
+        df['BB_WIDTH'] = (df['BB_UPPER'] - df['BB_LOWER']) / df['BB_MIDDLE'] * 100
+
+        # 价格在布林带中的位置 (0-100%)
+        latest_upper = df['BB_UPPER'].iloc[-1]
+        latest_lower = df['BB_LOWER'].iloc[-1]
+        latest_close = df['close'].iloc[-1]
+        if latest_upper != latest_lower:
+            df['BB_POSITION'] = (latest_close - latest_lower) / (latest_upper - latest_lower) * 100
+        else:
+            df['BB_POSITION'] = 50
+
+        return df
+
+    def _calculate_atr(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 ATR（Average True Range）
+
+        ATR = MA(TR, N)
+        TR = max(H-L, |H-PC|, |L-PC|)
+        """
+        high = df['high']
+        low = df['low']
+        prev_close = df['close'].shift(1)
+
+        # True Range
+        tr1 = high - low
+        tr2 = (high - prev_close).abs()
+        tr3 = (low - prev_close).abs()
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+
+        df['ATR'] = tr.rolling(window=self.ATR_PERIOD).mean()
+
+        # ATR 比率（ATR / Close * 100）
+        df['ATR_RATIO'] = df['ATR'] / df['close'] * 100
+
+        return df
+
+    def _analyze_kdj(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
+        """
+        分析 KDJ 指标
+
+        核心判断：
+        - KDJ > 80：超买区域
+        - KDJ < 20：超卖区域
+        - K 上穿 D：金叉买入信号
+        - K 下穿 D：死叉卖出信号
+        """
+        if len(df) < self.KDJ_N + self.KDJ_M1 + self.KDJ_M2:
+            result.kdj_signal = "数据不足"
+            return
+
+        latest = df.iloc[-1]
+        prev = df.iloc[-2]
+
+        result.kdj_k = float(latest['KDJ_K'])
+        result.kdj_d = float(latest['KDJ_D'])
+        result.kdj_j = float(latest['KDJ_J'])
+
+        # 判断 KDJ 状态
+        if result.kdj_j > 80:
+            result.kdj_status = KDJStatus.OVERBOUGHT
+            result.kdj_signal = f"⚠️ KDJ超买区域({result.kdj_j:.1f})"
+        elif result.kdj_j < 20:
+            result.kdj_status = KDJStatus.OVERSOLD
+            result.kdj_signal = f"⭐ KDJ超卖区域({result.kdj_j:.1f})，反弹机会"
+        else:
+            # 金叉/死叉判断
+            k_curr = result.kdj_k
+            d_curr = result.kdj_d
+            k_prev = float(prev['KDJ_K'])
+            d_prev = float(prev['KDJ_D'])
+
+            if k_curr > d_curr and k_prev <= d_prev:
+                result.kdj_status = KDJStatus.GOLDEN_CROSS
+                result.kdj_signal = f"✅ KDJ金叉({k_curr:.1f}>{d_curr:.1f})"
+            elif k_curr < d_curr and k_prev >= d_prev:
+                result.kdj_status = KDJStatus.DEAD_CROSS
+                result.kdj_signal = f"🔴 KDJ死叉({k_curr:.1f}<{d_curr:.1f})"
+            else:
+                result.kdj_status = KDJStatus.NEUTRAL
+                result.kdj_signal = f" KDJ中性({result.kdj_j:.1f})"
+
+    def _analyze_bollinger_bands(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
+        """
+        分析布林带指标
+
+        核心判断：
+        - 价格突破上轨：超买信号
+        - 价格跌破下轨：超卖信号
+        - 布林带收窄：突破在即
+        - 布林带扩张：波动加大
+        """
+        if len(df) < self.BB_PERIOD:
+            result.bollinger_signal = "数据不足"
+            return
+
+        latest = df.iloc[-1]
+        prev_bb_width = df['BB_WIDTH'].iloc[-2] if len(df) >= 2 else latest['BB_WIDTH']
+
+        result.bb_upper = float(latest['BB_UPPER'])
+        result.bb_middle = float(latest['BB_MIDDLE'])
+        result.bb_lower = float(latest['BB_LOWER'])
+        result.bb_width = float(latest['BB_WIDTH'])
+        result.bb_position = float(latest['BB_POSITION'])
+
+        current_price = result.current_price
+
+        # 判断布林带状态
+        if current_price > result.bb_upper:
+            result.bollinger_status = BollingerStatus.UPPER_BREAK
+            result.bollinger_signal = f"⚠️ 价格突破布林上轨({result.bb_upper:.2f})"
+        elif current_price < result.bb_lower:
+            result.bollinger_status = BollingerStatus.LOWER_BREAK
+            result.bollinger_signal = f"⭐ 价格跌破布林下轨({result.bb_lower:.2f})，反弹机会"
+        elif latest['BB_WIDTH'] < prev_bb_width * 0.9:
+            result.bollinger_status = BollingerStatus.SQUEEZE
+            result.bollinger_signal = f"⚡ 布林带收窄，突破在即"
+        elif latest['BB_WIDTH'] > prev_bb_width * 1.2:
+            result.bollinger_status = BollingerStatus.EXPANSION
+            result.bollinger_signal = f"📊 布林带扩张，波动加大"
+        else:
+            result.bollinger_status = BollingerStatus.NORMAL
+            result.bollinger_signal = f" 布林带正常({result.bb_position:.0f}%位置)"
+
+    def _analyze_atr(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
+        """
+        分析 ATR 波动率并计算自适应阈值
+
+        高波动市场：扩大信号阈值范围
+        低波动市场：收窄信号阈值范围
+        """
+        if len(df) < self.ATR_PERIOD:
+            result.atr_ratio = 1.0
+            return
+
+        latest = df.iloc[-1]
+        result.atr_14 = float(latest['ATR'])
+        result.atr_ratio = float(latest['ATR_RATIO'])
+
+        # 计算自适应阈值
+        thresholds = self._calculate_adaptive_thresholds(result.atr_ratio)
+        result.adaptive_thresholds = thresholds
+
+    def _calculate_adaptive_thresholds(self, atr_ratio: float) -> Dict[str, int]:
+        """
+        基于 ATR 波动率计算自适应阈值
+
+        Args:
+            atr_ratio: ATR / Close * 100（波动率百分比）
+
+        Returns:
+            自适应阈值字典
+        """
+        base = self.thresholds
+
+        # 高波动时，扩大阈值范围（HOLD 区间变宽）
+        # atr_ratio 典型值：A股约 2-5%，波动大时 > 5%
+        if atr_ratio > base.atr_high_threshold:
+            adjustment = 1 + (atr_ratio - base.atr_high_threshold) * base.atr_adjustment_factor
+        elif atr_ratio < 1.0:
+            # 低波动市场，收窄阈值
+            adjustment = 1 - (1.0 - atr_ratio) * 0.1
+        else:
+            adjustment = 1.0
+
+        return {
+            'strong_buy': int(base.base_strong_buy * adjustment),
+            'buy': int(base.base_buy * adjustment),
+            'hold': int(base.base_hold * adjustment),
+            'wait': int(base.base_wait * adjustment),
+            'atr_ratio': atr_ratio,
+            'adjustment': adjustment,
+        }
+
+    def _analyze_broker_queue(
+        self,
+        broker_queue_data: Optional[Dict[str, Any]],
+        result: TrendAnalysisResult
+    ) -> None:
+        """
+        分析经纪队列数据（机构动向）
+
+        经纪队列数据格式：
+        {
+            'bid_brokers': [{'broker': '高盛', 'qty': 1000}, ...],
+            'ask_brokers': [{'broker': '摩根', 'qty': 800}, ...],
+            'bid_qty_total': 50000,
+            'ask_qty_total': 30000,
+        }
+        """
+        if not broker_queue_data:
+            result.broker_queue_status = BrokerQueueStatus.NEUTRAL
+            result.broker_queue_signal = "经纪队列数据不可用"
+            return
+
+        bid_total = broker_queue_data.get('bid_qty_total', 0)
+        ask_total = broker_queue_data.get('ask_qty_total', 0)
+
+        if bid_total + ask_total == 0:
+            result.broker_queue_status = BrokerQueueStatus.NEUTRAL
+            result.broker_queue_signal = "经纪队列数据为空"
+            return
+
+        # 计算买卖盘力量对比
+        imbalance = (bid_total - ask_total) / (bid_total + ask_total)
+        result.broker_queue_imbalance = imbalance
+
+        # 判断经纪队列状态
+        if imbalance > 0.3:
+            result.broker_queue_status = BrokerQueueStatus.INSTITUTIONAL_BUY
+            result.broker_queue_signal = f"✅ 机构买入信号（买/卖={imbalance:.2f}）"
+        elif imbalance < -0.3:
+            result.broker_queue_status = BrokerQueueStatus.INSTITUTIONAL_SELL
+            result.broker_queue_signal = f"🔴 机构卖出信号（买/卖={imbalance:.2f}）"
+        elif imbalance > 0.1:
+            result.broker_queue_status = BrokerQueueStatus.IMBALANCE_BUY
+            result.broker_queue_signal = f"📈 买盘偏强（买/卖={imbalance:.2f}）"
+        elif imbalance < -0.1:
+            result.broker_queue_status = BrokerQueueStatus.IMBALANCE_SELL
+            result.broker_queue_signal = f"📉 卖盘偏强（买/卖={imbalance:.2f}）"
+        else:
+            result.broker_queue_status = BrokerQueueStatus.NEUTRAL
+            result.broker_queue_signal = f" 经纪队列中性（买/卖={imbalance:.2f}）"
+
+    def _analyze_weekly_confirm(
+        self,
+        weekly_df: Optional[pd.DataFrame],
+        result: TrendAnalysisResult
+    ) -> None:
+        """
+        分析周线趋势确认
+
+        只有在周线趋势向好的情况下，日线买入信号才更可靠
+        """
+        if weekly_df is None or len(weekly_df) < 20:
+            result.weekly_trend_confirmed = False
+            result.weekly_trend_signal = "周线数据不可用"
+            return
+
+        # 计算周线均线
+        weekly_df['MA5'] = weekly_df['close'].rolling(window=5).mean()
+        weekly_df['MA10'] = weekly_df['close'].rolling(window=10).mean()
+        weekly_df['MA20'] = weekly_df['close'].rolling(window=20).mean()
+
+        latest = weekly_df.iloc[-1]
+        ma5 = float(latest['MA5'])
+        ma10 = float(latest['MA10'])
+        ma20 = float(latest['MA20'])
+        current_price = float(latest['close'])
+
+        # 判断周线趋势
+        if ma5 > ma10 > ma20 and current_price > ma5:
+            result.weekly_trend_status = TrendStatus.STRONG_BULL
+            result.weekly_trend_confirmed = True
+            result.weekly_trend_signal = "✅ 周线多头确认"
+        elif ma5 > ma10:
+            result.weekly_trend_status = TrendStatus.BULL
+            result.weekly_trend_confirmed = True
+            result.weekly_trend_signal = "✅ 周线上升趋势"
+        elif ma5 < ma10 < ma20:
+            result.weekly_trend_status = TrendStatus.BEAR
+            result.weekly_trend_confirmed = False
+            result.weekly_trend_signal = "🔴 周线下降趋势，不宜做多"
+        else:
+            result.weekly_trend_status = TrendStatus.CONSOLIDATION
+            result.weekly_trend_confirmed = False
+            result.weekly_trend_signal = " 周线震荡"
+
+        # 计算周线趋势强度
+        if ma5 > 0 and ma10 > 0:
+            result.weekly_trend_strength = min(100, ((current_price - ma20) / ma20) * 100 + 50)
+
+    def _analyze_sector_correlation(
+        self,
+        sector_data: Optional[Dict[str, Any]],
+        result: TrendAnalysisResult
+    ) -> None:
+        """
+        分析板块相关性（相对强弱）
+
+        sector_data 格式：
+        {
+            'sector_name': '白酒',
+            'sector_return': 2.5,      # 板块涨幅%
+            'stock_return': 3.8,       # 个股涨幅%
+            'relative_strength': 1.3,   # 相对强弱 = stock_return - sector_return
+        }
+        """
+        if not sector_data:
+            result.sector_correlation = 0.0
+            result.sector_name = "未知"
+            result.relative_strength = "板块数据不可用"
+            return
+
+        result.sector_name = sector_data.get('sector_name', '未知')
+        relative = sector_data.get('relative_strength', 0.0)
+        result.sector_correlation = relative
+
+        if relative > 2.0:
+            result.relative_strength = f"✅ 强于板块({relative:+.1f}%)"
+        elif relative > 0:
+            result.relative_strength = f"📈 略强于板块({relative:+.1f}%)"
+        elif relative < -2.0:
+            result.relative_strength = f"🔴 弱于板块({relative:+.1f}%)"
+        else:
+            result.relative_strength = f" 与板块同步({relative:+.1f}%)"
+
     def _generate_signal(self, result: TrendAnalysisResult) -> None:
         """
         生成买入信号
 
-        综合评分系统：
-        - 趋势（30分）：多头排列得分高
-        - 乖离率（20分）：接近 MA5 得分高
-        - 量能（15分）：缩量回调得分高
-        - 支撑（10分）：获得均线支撑得分高
-        - MACD（15分）：金叉和多头得分高
-        - RSI（10分）：超卖和强势得分高
+        综合评分系统（使用配置化权重）：
+        - 趋势：多头排列得分高
+        - 乖离率：接近 MA5 得分高
+        - 量能：缩量回调得分高
+        - 支撑：获得均线支撑得分高
+        - MACD：金叉和多头得分高
+        - RSI：超卖和强势得分高
+
+        P1 新增评分维度：
+        - KDJ：金叉/超卖加分
+        - 布林带：下轨反弹加分
+        - 经纪队列：机构买入加分
+        - 周线确认：周线多头确认加分
+        - 板块相关性：强于板块加分
         """
+        w = self.weights  # 使用配置化权重
         score = 0
         reasons = []
         risks = []
 
-        # === 趋势评分（30分）===
+        # === 趋势评分 ===
         trend_scores = {
-            TrendStatus.STRONG_BULL: 30,
-            TrendStatus.BULL: 26,
-            TrendStatus.WEAK_BULL: 18,
-            TrendStatus.CONSOLIDATION: 12,
-            TrendStatus.WEAK_BEAR: 8,
-            TrendStatus.BEAR: 4,
+            TrendStatus.STRONG_BULL: w.trend,
+            TrendStatus.BULL: int(w.trend * 0.87),
+            TrendStatus.WEAK_BULL: int(w.trend * 0.6),
+            TrendStatus.CONSOLIDATION: int(w.trend * 0.4),
+            TrendStatus.WEAK_BEAR: int(w.trend * 0.27),
+            TrendStatus.BEAR: int(w.trend * 0.13),
             TrendStatus.STRONG_BEAR: 0,
         }
-        trend_score = trend_scores.get(result.trend_status, 12)
+        trend_score = trend_scores.get(result.trend_status, int(w.trend * 0.4))
         score += trend_score
 
         if result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
@@ -614,63 +1149,44 @@ class StockTrendAnalyzer:
         elif result.trend_status in [TrendStatus.BEAR, TrendStatus.STRONG_BEAR]:
             risks.append(f"⚠️ {result.trend_status.value}，不宜做多")
 
-        # === 乖离率评分（20分，强势趋势补偿）===
+        # === 乖离率评分 ===
         bias = result.bias_ma5
         if bias != bias or bias is None:  # NaN or None defense
             bias = 0.0
-        base_threshold = get_config().bias_threshold
-
-        # Strong trend compensation: relax threshold for STRONG_BULL with high strength
-        trend_strength = result.trend_strength if result.trend_strength == result.trend_strength else 0.0
-        if result.trend_status == TrendStatus.STRONG_BULL and (trend_strength or 0) >= 70:
-            effective_threshold = base_threshold * 1.5
-            is_strong_trend = True
-        else:
-            effective_threshold = base_threshold
-            is_strong_trend = False
+        base_threshold = self.thresholds.bias_medium  # 使用配置的乖离率阈值
 
         if bias < 0:
-            # Price below MA5 (pullback)
-            if bias > -3:
-                score += 20
+            if bias > -self.thresholds.bias_low:
+                score += w.bias
                 reasons.append(f"✅ 价格略低于MA5({bias:.1f}%)，回踩买点")
-            elif bias > -5:
-                score += 16
+            elif bias > -self.thresholds.bias_medium:
+                score += int(w.bias * 0.8)
                 reasons.append(f"✅ 价格回踩MA5({bias:.1f}%)，观察支撑")
             else:
-                score += 8
+                score += int(w.bias * 0.4)
                 risks.append(f"⚠️ 乖离率过大({bias:.1f}%)，可能破位")
         elif bias < 2:
-            score += 18
+            score += int(w.bias * 0.9)
             reasons.append(f"✅ 价格贴近MA5({bias:.1f}%)，介入好时机")
         elif bias < base_threshold:
-            score += 14
+            score += int(w.bias * 0.7)
             reasons.append(f"⚡ 价格略高于MA5({bias:.1f}%)，可小仓介入")
-        elif bias > effective_threshold:
-            score += 4
-            risks.append(
-                f"❌ 乖离率过高({bias:.1f}%>{effective_threshold:.1f}%)，严禁追高！"
-            )
-        elif bias > base_threshold and is_strong_trend:
-            score += 10
-            reasons.append(
-                f"⚡ 强势趋势中乖离率偏高({bias:.1f}%)，可轻仓追踪"
-            )
+        elif bias > self.thresholds.bias_high:
+            score += int(w.bias * 0.2)
+            risks.append(f"❌ 乖离率过高({bias:.1f}%)，严禁追高！")
         else:
-            score += 4
-            risks.append(
-                f"❌ 乖离率过高({bias:.1f}%>{base_threshold:.1f}%)，严禁追高！"
-            )
+            score += int(w.bias * 0.5)
+            risks.append(f"⚠️ 乖离率偏高({bias:.1f}%)")
 
-        # === 量能评分（15分）===
+        # === 量能评分 ===
         volume_scores = {
-            VolumeStatus.SHRINK_VOLUME_DOWN: 15,  # 缩量回调最佳
-            VolumeStatus.HEAVY_VOLUME_UP: 12,     # 放量上涨次之
-            VolumeStatus.NORMAL: 10,
-            VolumeStatus.SHRINK_VOLUME_UP: 6,     # 无量上涨较差
-            VolumeStatus.HEAVY_VOLUME_DOWN: 0,    # 放量下跌最差
+            VolumeStatus.SHRINK_VOLUME_DOWN: w.volume,  # 缩量回调最佳
+            VolumeStatus.HEAVY_VOLUME_UP: int(w.volume * 0.8),  # 放量上涨次之
+            VolumeStatus.NORMAL: int(w.volume * 0.67),
+            VolumeStatus.SHRINK_VOLUME_UP: int(w.volume * 0.4),  # 无量上涨较差
+            VolumeStatus.HEAVY_VOLUME_DOWN: 0,  # 放量下跌最差
         }
-        vol_score = volume_scores.get(result.volume_status, 8)
+        vol_score = volume_scores.get(result.volume_status, int(w.volume * 0.67))
         score += vol_score
 
         if result.volume_status == VolumeStatus.SHRINK_VOLUME_DOWN:
@@ -678,25 +1194,25 @@ class StockTrendAnalyzer:
         elif result.volume_status == VolumeStatus.HEAVY_VOLUME_DOWN:
             risks.append("⚠️ 放量下跌，注意风险")
 
-        # === 支撑评分（10分）===
+        # === 支撑评分 ===
         if result.support_ma5:
-            score += 5
+            score += int(w.support * 0.5)
             reasons.append("✅ MA5支撑有效")
         if result.support_ma10:
-            score += 5
+            score += int(w.support * 0.5)
             reasons.append("✅ MA10支撑有效")
 
-        # === MACD 评分（15分）===
+        # === MACD 评分 ===
         macd_scores = {
-            MACDStatus.GOLDEN_CROSS_ZERO: 15,  # 零轴上金叉最强
-            MACDStatus.GOLDEN_CROSS: 12,      # 金叉
-            MACDStatus.CROSSING_UP: 10,       # 上穿零轴
-            MACDStatus.BULLISH: 8,            # 多头
-            MACDStatus.BEARISH: 2,            # 空头
-            MACDStatus.CROSSING_DOWN: 0,       # 下穿零轴
-            MACDStatus.DEATH_CROSS: 0,        # 死叉
+            MACDStatus.GOLDEN_CROSS_ZERO: w.macd,  # 零轴上金叉最强
+            MACDStatus.GOLDEN_CROSS: int(w.macd * 0.8),
+            MACDStatus.CROSSING_UP: int(w.macd * 0.67),
+            MACDStatus.BULLISH: int(w.macd * 0.53),
+            MACDStatus.BEARISH: int(w.macd * 0.13),
+            MACDStatus.CROSSING_DOWN: 0,
+            MACDStatus.DEATH_CROSS: 0,
         }
-        macd_score = macd_scores.get(result.macd_status, 5)
+        macd_score = macd_scores.get(result.macd_status, int(w.macd * 0.53))
         score += macd_score
 
         if result.macd_status in [MACDStatus.GOLDEN_CROSS_ZERO, MACDStatus.GOLDEN_CROSS]:
@@ -706,15 +1222,15 @@ class StockTrendAnalyzer:
         else:
             reasons.append(result.macd_signal)
 
-        # === RSI 评分（10分）===
+        # === RSI 评分 ===
         rsi_scores = {
-            RSIStatus.OVERSOLD: 10,       # 超卖最佳
-            RSIStatus.STRONG_BUY: 8,     # 强势
-            RSIStatus.NEUTRAL: 5,        # 中性
-            RSIStatus.WEAK: 3,            # 弱势
-            RSIStatus.OVERBOUGHT: 0,       # 超买最差
+            RSIStatus.OVERSOLD: w.rsi,  # 超卖最佳
+            RSIStatus.STRONG_BUY: int(w.rsi * 0.8),
+            RSIStatus.NEUTRAL: int(w.rsi * 0.5),
+            RSIStatus.WEAK: int(w.rsi * 0.3),
+            RSIStatus.OVERBOUGHT: 0,
         }
-        rsi_score = rsi_scores.get(result.rsi_status, 5)
+        rsi_score = rsi_scores.get(result.rsi_status, int(w.rsi * 0.5))
         score += rsi_score
 
         if result.rsi_status in [RSIStatus.OVERSOLD, RSIStatus.STRONG_BUY]:
@@ -724,19 +1240,92 @@ class StockTrendAnalyzer:
         else:
             reasons.append(result.rsi_signal)
 
+        # === P1 新增指标评分 ===
+
+        # === KDJ 评分 ===
+        if result.kdj_status == KDJStatus.GOLDEN_CROSS:
+            score += w.kdj
+            reasons.append(f"✅ {result.kdj_signal}")
+        elif result.kdj_status == KDJStatus.OVERSOLD:
+            score += int(w.kdj * 0.8)
+            reasons.append(f"⭐ {result.kdj_signal}")
+        elif result.kdj_status == KDJStatus.DEAD_CROSS:
+            score += 0
+            risks.append(f"🔴 {result.kdj_signal}")
+        elif result.kdj_status == KDJStatus.OVERBOUGHT:
+            score += 0
+            risks.append(f"⚠️ {result.kdj_signal}")
+
+        # === 布林带评分 ===
+        if result.bollinger_status == BollingerStatus.LOWER_BREAK:
+            score += w.bollinger
+            reasons.append(f"⭐ {result.bollinger_signal}")
+        elif result.bollinger_status == BollingerStatus.SQUEEZE:
+            score += int(w.bollinger * 0.7)
+            reasons.append(f"⚡ {result.bollinger_signal}")
+        elif result.bollinger_status == BollingerStatus.UPPER_BREAK:
+            score += 0
+            risks.append(f"⚠️ {result.bollinger_signal}")
+
+        # === 经纪队列评分 ===
+        if result.broker_queue_status == BrokerQueueStatus.INSTITUTIONAL_BUY:
+            score += w.broker_queue
+            reasons.append(f"✅ {result.broker_queue_signal}")
+        elif result.broker_queue_status == BrokerQueueStatus.IMBALANCE_BUY:
+            score += int(w.broker_queue * 0.5)
+            reasons.append(f"📈 {result.broker_queue_signal}")
+        elif result.broker_queue_status == BrokerQueueStatus.INSTITUTIONAL_SELL:
+            score -= int(w.broker_queue * 0.5)
+            risks.append(f"🔴 {result.broker_queue_signal}")
+
+        # === 周线确认评分 ===
+        if result.weekly_trend_confirmed:
+            score += self.config.weekly_trend_weight
+            reasons.append(f"✅ {result.weekly_trend_signal}")
+        elif result.weekly_trend_status == TrendStatus.BEAR:
+            score -= int(self.config.weekly_trend_weight * 0.3)
+            risks.append(f"🔴 {result.weekly_trend_signal}")
+
+        # === 板块相关性评分 ===
+        if result.sector_correlation > 2.0:
+            score += w.sector
+            reasons.append(f"✅ {result.relative_strength}")
+        elif result.sector_correlation > 0:
+            score += int(w.sector * 0.5)
+            reasons.append(f"📈 {result.relative_strength}")
+        elif result.sector_correlation < -2.0:
+            score -= int(w.sector * 0.5)
+            risks.append(f"🔴 {result.relative_strength}")
+
         # === 综合判断 ===
         result.signal_score = score
         result.signal_reasons = reasons
         result.risk_factors = risks
 
-        # 生成买入信号（调整阈值以适应新的100分制）
-        if score >= 75 and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
+        # === 生成买入信号（使用自适应阈值）===
+        # 获取自适应阈值
+        adaptive = result.adaptive_thresholds
+        if not adaptive:
+            # 没有 ATR 数据时使用基础阈值
+            adaptive = {
+                'strong_buy': self.thresholds.base_strong_buy,
+                'buy': self.thresholds.base_buy,
+                'hold': self.thresholds.base_hold,
+                'wait': self.thresholds.base_wait,
+            }
+
+        strong_buy_th = adaptive.get('strong_buy', 75)
+        buy_th = adaptive.get('buy', 60)
+        hold_th = adaptive.get('hold', 45)
+        wait_th = adaptive.get('wait', 30)
+
+        if score >= strong_buy_th and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
             result.buy_signal = BuySignal.STRONG_BUY
-        elif score >= 60 and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL, TrendStatus.WEAK_BULL]:
+        elif score >= buy_th and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL, TrendStatus.WEAK_BULL]:
             result.buy_signal = BuySignal.BUY
-        elif score >= 45:
+        elif score >= hold_th:
             result.buy_signal = BuySignal.HOLD
-        elif score >= 30:
+        elif score >= wait_th:
             result.buy_signal = BuySignal.WAIT
         elif result.trend_status in [TrendStatus.BEAR, TrendStatus.STRONG_BEAR]:
             result.buy_signal = BuySignal.STRONG_SELL
@@ -981,6 +1570,8 @@ class USStockMomentumAnalyzer:
     # 盘整检测参数
     CONSOLIDATION_RANGE_PCT = 5.0   # 盘整区间阈值（%）
     CONSOLIDATION_MIN_DAYS = 5      # 最少盘整天数
+    BREAKOUT_BUFFER_PCT = 0.3       # 突破确认缓冲（避免刚好碰线的假突破）
+    BREAKOUT_CLOSE_STRENGTH = 0.6   # 收盘需位于当日振幅上半区，过滤长上影假突破
 
     def __init__(self):
         """初始化美股动量分析器"""
@@ -1086,7 +1677,8 @@ class USStockMomentumAnalyzer:
         tr3 = (low - prev_close).abs()
 
         df['TR'] = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        df['ATR'] = df['TR'].rolling(window=self.ATR_PERIOD).mean()
+        # 使用 Wilder smoothing，更接近交易软件默认 ATR。
+        df['ATR'] = df['TR'].ewm(alpha=1 / self.ATR_PERIOD, adjust=False).mean()
         df['ATR'] = df['ATR'].fillna(df['TR'])
         return df
 
@@ -1111,8 +1703,9 @@ class USStockMomentumAnalyzer:
         delta = df['close'].diff()
         gain = delta.where(delta > 0, 0)
         loss = -delta.where(delta < 0, 0)
-        avg_gain = gain.rolling(window=self.RSI_PERIOD).mean()
-        avg_loss = loss.rolling(window=self.RSI_PERIOD).mean()
+        # 使用 Wilder smoothing，减少简单移动平均带来的跳变与噪声。
+        avg_gain = gain.ewm(alpha=1 / self.RSI_PERIOD, adjust=False).mean()
+        avg_loss = loss.ewm(alpha=1 / self.RSI_PERIOD, adjust=False).mean()
         rs = avg_gain / avg_loss
         df['RSI_14'] = 100 - (100 / (1 + rs))
         df['RSI_14'] = df['RSI_14'].fillna(50)
@@ -1275,8 +1868,15 @@ class USStockMomentumAnalyzer:
         # 20日最高价（不含当日）
         high_20d = df['high'].iloc[-21:-1].max()
 
-        # 突破检测
-        if latest['close'] > high_20d and prev['close'] <= high_20d:
+        # 突破检测：要求有效越过 20 日高点，且收盘不应是长上影假突破。
+        intraday_range = float(latest['high'] - latest['low'])
+        close_strength = 1.0 if intraday_range <= 0 else float((latest['close'] - latest['low']) / intraday_range)
+        breakout_threshold = high_20d * (1 + self.BREAKOUT_BUFFER_PCT / 100)
+        if (
+            latest['close'] >= breakout_threshold
+            and prev['close'] <= high_20d
+            and close_strength >= self.BREAKOUT_CLOSE_STRENGTH
+        ):
             result.is_breakout = True
             result.breakout_level = high_20d
             # 新高检测
@@ -1489,8 +2089,12 @@ class USStockMomentumAnalyzer:
             score += 12
             reasons.append(f"📊 RSI={result.rsi_14:.0f}，中性等待")
         elif result.rsi_status == RSIStatus.OVERSOLD:
-            score += 15
-            reasons.append(f"⭐ RSI={result.rsi_14:.0f}超卖，反弹机会")
+            if result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL, TrendStatus.WEAK_BULL]:
+                score += 10
+                reasons.append(f"⭐ RSI={result.rsi_14:.0f}超卖，强趋势中的回踩修复机会")
+            else:
+                score += 4
+                risks.append(f"⚠️ RSI={result.rsi_14:.0f}超卖，但当前更像下跌趋势中的技术反弹")
         else:
             score += 5
             risks.append(f"⚠️ RSI={result.rsi_14:.0f}弱势")
@@ -1523,17 +2127,24 @@ class USStockMomentumAnalyzer:
 
         # === 突破信号评分（15分）===
         if result.is_breakout and result.volume_ratio_10d >= self.VOLUME_BREAKOUT_RATIO:
-            score += 15
-            result.buy_mode = MomentumBuyMode.BREAKOUT
-            reasons.append(f"🔥 放量突破关键阻力{result.breakout_level:.2f}！")
-            if result.is_new_high:
-                reasons.append("⭐ 创近期新高，Buy High Sell Higher")
+            if result.current_price > result.vwap > 0:
+                score += 15
+                result.buy_mode = MomentumBuyMode.BREAKOUT
+                reasons.append(f"🔥 放量突破关键阻力{result.breakout_level:.2f}！")
+                if result.is_new_high:
+                    reasons.append("⭐ 创近期新高，Buy High Sell Higher")
+            else:
+                score += 6
+                risks.append("⚠️ 虽有突破，但价格未站稳 VWAP，上攻质量一般")
         elif result.is_breakout:
             score += 10
             reasons.append(f"⚡ 突破阻力{result.breakout_level:.2f}（量能待确认）")
         elif result.support_ema8 or (result.vwap > 0 and result.current_price >= result.vwap * 0.995):
             # EMA8/VWAP 回踩买入模式
-            if result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
+            if (
+                result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]
+                and result.current_price >= result.ema21
+            ):
                 score += 12
                 result.buy_mode = MomentumBuyMode.PULLBACK
                 if result.support_ema8:
@@ -1576,6 +2187,16 @@ class USStockMomentumAnalyzer:
             reasons.append(f"🛡️ ATR止损位: {result.atr_stop_loss:.2f} (2×ATR={result.atr_14*2:.2f})")
             if result.atr_ratio > 5:
                 risks.append(f"⚠️ 波动率偏高(ATR/价格={result.atr_ratio:.1f}%)，注意仓位控制")
+
+        # === 趋势过滤：弱势反弹不该被打成偏乐观的动量持有 ===
+        if (
+            result.trend_status in [TrendStatus.BEAR, TrendStatus.STRONG_BEAR]
+            and result.current_price < result.sma50
+            and result.vwap > 0
+            and result.current_price < result.vwap
+        ):
+            score = max(score - 12, 0)
+            risks.append("⚠️ 价格同时位于 SMA50 与 VWAP 下方，当前更接近弱势反抽而非有效动量")
 
         # === 卖出信号检测 ===
         if result.current_price < result.ema8 and result.trend_status in [TrendStatus.WEAK_BEAR, TrendStatus.BEAR, TrendStatus.STRONG_BEAR]:
@@ -1667,6 +2288,462 @@ class USStockMomentumAnalyzer:
                 lines.append(f"   {risk}")
 
         return "\n".join(lines)
+
+
+# ============================================================
+# US 超短线策略分析器 (Ultra-Short-Term Strategy)
+# ============================================================
+
+class ShortTermSignal(str, Enum):
+    """超短线信号枚举"""
+    STRONG_BUY = "STRONG_BUY"
+    BUY = "BUY"
+    HOLD = "HOLD"
+    SELL = "SELL"
+    STRONG_SELL = "STRONG_SELL"
+
+
+class IntradaySignal(str, Enum):
+    """日内信号枚举"""
+    BULLISH_CROSS = "BULLISH_CROSS"
+    BEARISH_CROSS = "BEARISH_CROSS"
+    ABOVE_SLOW_EMA = "ABOVE_SLOW_EMA"
+    BELOW_SLOW_EMA = "BELOW_SLOW_EMA"
+    UNKNOWN = "UNKNOWN"
+
+
+class GapType(str, Enum):
+    """缺口类型枚举"""
+    GAP_UP = "GAP_UP"
+    GAP_DOWN = "GAP_DOWN"
+    NO_GAP = "NO_GAP"
+
+
+class BreakoutType(str, Enum):
+    """突破类型枚举"""
+    BULLISH_BREAKOUT = "BULLISH_BREAKOUT"
+    BEARISH_BREAKOUT = "BEARISH_BREAKOUT"
+    NO_BREAKOUT = "NO_BREAKOUT"
+
+
+class VIXSentiment(str, Enum):
+    """VIX情绪枚举"""
+    LOW_FEAR = "LOW_FEAR"           # VIX < 15，低恐慌
+    MODERATE_FEAR = "MODERATE_FEAR"  # VIX 15-25
+    HIGH_FEAR = "HIGH_FEAR"          # VIX 25-30
+    EXTREME_FEAR = "EXTREME_FEAR"    # VIX > 30
+
+
+@dataclass
+class USShortTermResult:
+    """美股超短线分析结果"""
+    code: str = ""
+
+    # ========== 日内技术信号 ==========
+    intraday_price: float = 0.0
+    intraday_ema_fast: float = 0.0
+    intraday_ema_slow: float = 0.0
+    intraday_signal: str = "UNKNOWN"
+    intraday_signal_strength: str = "moderate"
+    intraday_volume_ratio: float = 1.0
+    price_vs_intraday_ema_fast: float = 0.0
+    price_vs_intraday_ema_slow: float = 0.0
+    intraday_range_position: float = 50.0  # 0-100, 50 = 中间
+
+    # ========== 缺口检测 ==========
+    gap_type: str = "NO_GAP"
+    gap_size_pct: float = 0.0
+    gap_fill_probability: float = 0.0
+    gap_support: float = 0.0
+    gap_resistance: float = 0.0
+
+    # ========== 盘中突破检测 ==========
+    breakout_type: str = "NO_BREAKOUT"
+    breakout_level: float = 0.0
+    breakout_confirmed: bool = False
+    consolidation_range_pct: float = 0.0
+
+    # ========== 市场情绪 ==========
+    vix_current: Optional[float] = None
+    vix_sentiment: str = "UNKNOWN"
+    vix_sentiment_score: int = 50
+    put_call_ratio: Optional[float] = None
+    put_call_signal: str = "NEUTRAL"
+
+    # ========== 新闻事件 ==========
+    news_signal: str = "NO_SIGNIFICANT_NEWS"
+    news_impact_score: int = 0
+    latest_news_title: str = ""
+    earnings_status: str = "unknown"
+
+    # ========== 综合信号 ==========
+    short_term_score: int = 50
+    short_term_signal: str = "HOLD"
+    short_term_signals: List[str] = field(default_factory=list)
+
+
+class USShortTermStrategyAnalyzer:
+    """
+    美股超短线3合1策略分析器 (US Ultra-Short-Term Strategy)
+
+    结合三大维度：
+    1. 纯技术面日内信号 - 5分钟K线、EMA交叉、缺口检测、盘中突破
+    2. 市场情绪 + 技术面 - VIX恐慌指数、put/call比率
+    3. 新闻事件驱动 - 地缘政治、财报、央行政策等突发事件
+
+    适用于日内交易和超短线博弈。
+    """
+
+    # 日内指标参数
+    INTRADAY_FAST_EMA = 5       # 5分钟快线
+    INTRADAY_SLOW_EMA = 13      # 5分钟慢线
+    INTRADAY_VOLUME_PERIOD = 20  # 成交量均线周期
+
+    # 缺口检测阈值
+    GAP_THRESHOLD_PCT = 1.0     # 缺口检测阈值(%)
+
+    # VIX情绪阈值
+    VIX_LOW = 15                # 低恐慌，适合动量交易
+    VIX_HIGH = 25               # 高恐慌，降低仓位
+    VIX_EXTREME = 30            # 极端恐慌，避免做多
+
+    # 突破确认参数
+    BREAKOUT_VOLUME_RATIO = 1.5  # 突破需放量确认
+
+    def __init__(self):
+        """初始化超短线分析器"""
+        pass
+
+    def analyze(
+        self,
+        stock_code: str,
+        intraday_df: Optional[pd.DataFrame] = None,
+        vix_data: Optional[Dict[str, Any]] = None,
+        put_call_ratio: Optional[float] = None,
+        news_impact: Optional[Dict[str, Any]] = None,
+    ) -> USShortTermResult:
+        """
+        运行完整的3合1超短线分析。
+
+        Args:
+            stock_code: 美股代码，如 'AAPL', 'TSLA'
+            intraday_df: 5分钟K线数据（可选）
+            vix_data: VIX数据字典（可选）
+            put_call_ratio: Put/Call比率（可选）
+            news_impact: 新闻影响字典（可选）
+
+        Returns:
+            USShortTermResult 超短线分析结果
+        """
+        result = USShortTermResult(code=stock_code)
+
+        # 获取数据（如果未提供）
+        if intraday_df is None:
+            intraday_df = self._fetch_intraday_data(stock_code)
+
+        if vix_data is None:
+            vix_data = self._fetch_vix_data()
+
+        # Component 1: 纯技术面日内信号
+        if intraday_df is not None and len(intraday_df) >= 20:
+            self._analyze_intraday_technicals(intraday_df, result)
+            self._detect_gaps(intraday_df, result)
+            self._detect_intraday_breakouts(intraday_df, result)
+        else:
+            result.intraday_signal = "INSUFFICIENT_DATA"
+            result.short_term_signals.append("数据不足，无法进行日内分析")
+
+        # Component 2: 市场情绪 + 技术面
+        self._analyze_market_sentiment(vix_data, put_call_ratio, result)
+
+        # Component 3: 新闻事件驱动
+        self._analyze_news_events(news_impact, result)
+
+        # 生成超短线信号
+        self._generate_short_term_signal(result)
+
+        return result
+
+    def _fetch_intraday_data(self, stock_code: str) -> Optional[pd.DataFrame]:
+        """获取5分钟K线数据"""
+        try:
+            import yfinance as yf
+            ticker = yf.Ticker(stock_code)
+            df = ticker.history(period="1d", interval="5m")
+            if df is not None and not df.empty:
+                return df.reset_index()
+        except Exception as e:
+            logger.warning(f"获取{stock_code}日内数据失败: {e}")
+        return None
+
+    def _fetch_vix_data(self) -> Dict[str, Any]:
+        """获取当前VIX数据"""
+        try:
+            import yfinance as yf
+            vix = yf.Ticker("^VIX")
+            hist = vix.history(period="5d", interval="1d")
+            if hist is not None and not hist.empty:
+                current = float(hist['Close'].iloc[-1])
+                prev = float(hist['Close'].iloc[-2]) if len(hist) >= 2 else current
+                return {
+                    "current": current,
+                    "previous": prev,
+                    "change_pct": (current - prev) / prev * 100 if prev > 0 else 0,
+                    "trend": "rising" if current > prev else "falling",
+                }
+        except Exception as e:
+            logger.warning(f"获取VIX数据失败: {e}")
+        return {"current": None, "trend": "unknown"}
+
+    def _analyze_intraday_technicals(self, df: pd.DataFrame, result: USShortTermResult) -> None:
+        """分析5分钟EMAs、VWAP、动量"""
+        # 计算5分钟EMAs
+        df = df.copy()
+        df['ema_fast'] = df['close'].ewm(span=self.INTRADAY_FAST_EMA, adjust=False).mean()
+        df['ema_slow'] = df['close'].ewm(span=self.INTRADAY_SLOW_EMA, adjust=False).mean()
+
+        # 计算5分钟成交量均线
+        df['volume_ma'] = df['volume'].rolling(window=self.INTRADAY_VOLUME_PERIOD).mean()
+
+        # 最新值
+        latest = df.iloc[-1]
+
+        result.intraday_price = float(latest['close'])
+        result.intraday_ema_fast = float(latest['ema_fast'])
+        result.intraday_ema_slow = float(latest['ema_slow'])
+        result.intraday_volume_ratio = (
+            float(latest['volume']) / float(latest['volume_ma'])
+            if latest['volume_ma'] > 0 else 1.0
+        )
+
+        # EMA交叉信号
+        prev_fast = float(df['ema_fast'].iloc[-2])
+        prev_slow = float(df['ema_slow'].iloc[-2])
+        curr_fast = result.intraday_ema_fast
+        curr_slow = result.intraday_ema_slow
+
+        if prev_fast <= prev_slow and curr_fast > curr_slow:
+            result.intraday_signal = "BULLISH_CROSS"
+            result.intraday_signal_strength = "strong"
+        elif prev_fast >= prev_slow and curr_fast < curr_slow:
+            result.intraday_signal = "BEARISH_CROSS"
+            result.intraday_signal_strength = "strong"
+        elif curr_fast > curr_slow:
+            result.intraday_signal = "ABOVE_SLOW_EMA"
+            result.intraday_signal_strength = "moderate"
+        else:
+            result.intraday_signal = "BELOW_SLOW_EMA"
+            result.intraday_signal_strength = "moderate"
+
+        # 价格相对EMAs
+        result.price_vs_intraday_ema_fast = (result.intraday_price - curr_fast) / curr_fast * 100
+        result.price_vs_intraday_ema_slow = (result.intraday_price - curr_slow) / curr_slow * 100
+
+        # 日内区间位置
+        today_high = df['high'].max()
+        today_low = df['low'].min()
+        range_size = today_high - today_low
+        if range_size > 0:
+            result.intraday_range_position = (result.intraday_price - today_low) / range_size * 100
+        else:
+            result.intraday_range_position = 50.0
+
+    def _detect_gaps(self, df: pd.DataFrame, result: USShortTermResult) -> None:
+        """检测隔夜缺口和日内缺口"""
+        if len(df) < 2:
+            return
+
+        # 昨日收盘价
+        prev_close = float(df['close'].iloc[0])
+        # 当前开盘价
+        current_open = float(df['open'].iloc[-1])
+
+        # 检测跳空
+        gap_pct = (current_open - prev_close) / prev_close * 100 if prev_close > 0 else 0
+
+        if abs(gap_pct) >= self.GAP_THRESHOLD_PCT:
+            if gap_pct > 0:
+                result.gap_type = "GAP_UP"
+                result.gap_size_pct = gap_pct
+                result.gap_fill_probability = 0.3  # 跳空上涨回补概率较低
+                result.gap_resistance = current_open
+                result.gap_support = prev_close
+            else:
+                result.gap_type = "GAP_DOWN"
+                result.gap_size_pct = abs(gap_pct)
+                result.gap_fill_probability = 0.7  # 跳空下跌回补概率较高
+                result.gap_resistance = prev_close
+                result.gap_support = current_open
+
+    def _detect_intraday_breakouts(self, df: pd.DataFrame, result: USShortTermResult) -> None:
+        """检测日内突破"""
+        if len(df) < 20:
+            return
+
+        # 近20根K线盘整区间
+        recent = df.tail(20)
+        range_high = recent['high'].max()
+        range_low = recent['low'].min()
+        range_pct = (range_high - range_low) / range_low * 100 if range_low > 0 else 0
+
+        result.consolidation_range_pct = range_pct
+
+        # 当前价格
+        current_price = float(df['close'].iloc[-1])
+
+        # 成交量确认
+        avg_vol = recent['volume'].mean()
+        current_vol = float(df['volume'].iloc[-1])
+        volume_confirmation = current_vol > avg_vol * self.BREAKOUT_VOLUME_RATIO
+
+        if current_price > range_high * 1.001:  # 小缓冲避免刚好碰到
+            result.breakout_type = "BULLISH_BREAKOUT"
+            result.breakout_level = range_high
+            result.breakout_confirmed = volume_confirmation
+        elif current_price < range_low * 0.999:
+            result.breakout_type = "BEARISH_BREAKOUT"
+            result.breakout_level = range_low
+            result.breakout_confirmed = volume_confirmation
+        else:
+            result.breakout_type = "NO_BREAKOUT"
+            result.breakout_confirmed = False
+
+    def _analyze_market_sentiment(
+        self,
+        vix_data: Dict[str, Any],
+        put_call_ratio: Optional[float],
+        result: USShortTermResult
+    ) -> None:
+        """分析市场情绪（VIX和put/call比率）"""
+        vix_current = vix_data.get("current")
+        vix_trend = vix_data.get("trend", "unknown")
+
+        result.vix_current = vix_current
+
+        if vix_current is not None:
+            # VIX情绪评分（0-100，越高越恐慌）
+            if vix_current <= self.VIX_LOW:
+                result.vix_sentiment = "LOW_FEAR"
+                result.vix_sentiment_score = 80  # 低恐慌，适合动量交易
+            elif vix_current <= self.VIX_HIGH:
+                result.vix_sentiment = "MODERATE_FEAR"
+                result.vix_sentiment_score = 50
+            elif vix_current <= self.VIX_EXTREME:
+                result.vix_sentiment = "HIGH_FEAR"
+                result.vix_sentiment_score = 25
+            else:
+                result.vix_sentiment = "EXTREME_FEAR"
+                result.vix_sentiment_score = 10
+
+            # VIX上升趋势调整
+            if vix_trend == "rising" and vix_current > 20:
+                result.vix_sentiment_score = max(10, result.vix_sentiment_score - 15)
+
+        # Put/Call比率分析
+        if put_call_ratio is not None:
+            result.put_call_ratio = put_call_ratio
+            if put_call_ratio > 1.2:
+                result.put_call_signal = "BEARISH_SENTIMENT"  # 看跌情绪
+            elif put_call_ratio < 0.8:
+                result.put_call_signal = "BULLISH_SENTIMENT"  # 看涨情绪
+            else:
+                result.put_call_signal = "NEUTRAL"
+
+    def _analyze_news_events(
+        self,
+        news_impact: Optional[Dict[str, Any]],
+        result: USShortTermResult
+    ) -> None:
+        """分析新闻事件"""
+        if news_impact is None:
+            result.news_signal = "NO_SIGNIFICANT_NEWS"
+            result.news_impact_score = 0
+            return
+
+        event_type = news_impact.get("event_type", "")
+        direction = news_impact.get("direction", "neutral")  # positive/negative/neutral
+        magnitude = news_impact.get("magnitude", "low")  # high/medium/low
+
+        result.latest_news_title = news_impact.get("title", "")
+
+        # 评分
+        magnitude_score = {"high": 30, "medium": 20, "low": 10}.get(magnitude, 0)
+        direction_multiplier = {"positive": 1, "negative": -1, "neutral": 0}.get(direction, 0)
+
+        result.news_impact_score = magnitude_score * abs(direction_multiplier)
+        result.news_signal = f"{direction.upper()}_{magnitude.upper()}_EVENT"
+
+        # 财报处理
+        if event_type == "earnings":
+            result.news_signal = "EARNINGS_ACTIVE"
+            result.earnings_status = news_impact.get("status", "unknown")
+
+    def _generate_short_term_signal(self, result: USShortTermResult) -> None:
+        """生成超短线综合信号（0-100）"""
+        score = 50  # 中性基准
+        signals = []
+
+        # ========== Component 1: 技术信号（40%权重）==========
+        tech_score = 0
+
+        if result.intraday_signal == "BULLISH_CROSS":
+            tech_score = 40
+            signals.append("5分钟EMA金叉")
+        elif result.intraday_signal == "ABOVE_SLOW_EMA":
+            tech_score = 25
+            signals.append("价格位于5分钟EMA上方")
+        elif result.intraday_signal == "BEARISH_CROSS":
+            tech_score = 5
+            signals.append("5分钟EMA死叉")
+
+        # 缺口调整
+        if result.gap_type == "GAP_UP":
+            tech_score = min(40, tech_score + 10)
+            signals.append(f"跳空上涨{result.gap_size_pct:.1f}%")
+        elif result.gap_type == "GAP_DOWN":
+            tech_score = max(5, tech_score - 15)
+            signals.append(f"跳空下跌{result.gap_size_pct:.1f}%")
+
+        # 突破确认
+        if result.breakout_type == "BULLISH_BREAKOUT" and result.breakout_confirmed:
+            tech_score = min(40, tech_score + 15)
+            signals.append("放量突破确认")
+        elif result.breakout_type == "BEARISH_BREAKOUT" and result.breakout_confirmed:
+            tech_score = max(5, tech_score - 15)
+            signals.append("放量跌破确认")
+
+        # ========== Component 2: VIX情绪（30%权重）==========
+        vix_score = (result.vix_sentiment_score or 50) * 0.3
+
+        # ========== Component 3: 新闻事件（30%权重）==========
+        news_score = 50 + (result.news_impact_score or 0) * 0.3
+
+        # ========== 综合评分 ==========
+        total_score = tech_score + vix_score + news_score
+
+        # VIX市场条件过滤
+        if result.vix_current is not None:
+            if result.vix_current > self.VIX_EXTREME:
+                # 极端恐慌，降低多头仓位
+                if total_score > 60:
+                    total_score = 60
+                signals.append("VIX极端恐慌，降低多头仓位")
+            elif result.vix_current > self.VIX_HIGH:
+                signals.append("VIX偏高，谨慎做多")
+
+        result.short_term_score = min(100, max(0, int(total_score)))
+        result.short_term_signals = signals
+
+        if total_score >= 75:
+            result.short_term_signal = "STRONG_BUY"
+        elif total_score >= 60:
+            result.short_term_signal = "BUY"
+        elif total_score >= 40:
+            result.short_term_signal = "HOLD"
+        elif total_score >= 25:
+            result.short_term_signal = "SELL"
+        else:
+            result.short_term_signal = "STRONG_SELL"
 
 
 def is_us_stock(code: str) -> bool:

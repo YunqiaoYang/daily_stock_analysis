@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 from src.agent.llm_adapter import LLMToolAdapter
 from src.agent.protocols import (
     AgentContext,
+    AgentOpinion,
     AgentRunStats,
     StageResult,
     StageStatus,
@@ -345,6 +346,12 @@ class AgentOrchestrator:
             if agent.agent_name == "decision" and getattr(self, "_skill_agent_names", None):
                 self._aggregate_skill_opinions(ctx)
 
+            # Check if we can skip DecisionAgent due to sufficient rule-based analysis
+            if agent.agent_name == "decision":
+                if self._try_skip_decision_agent(ctx, progress_callback):
+                    # Decision was skipped, break out of loop to final output assembly
+                    break
+
             if progress_callback:
                 progress_callback({
                     "type": "stage_start",
@@ -396,6 +403,14 @@ class AgentOrchestrator:
                     "status": result.status.value,
                     "duration": result.duration_s,
                 })
+
+            # Run ultra-short-term analysis after TechnicalAgent for US stocks
+            if (
+                result.success
+                and agent.agent_name == "technical"
+                and self._should_run_ultra_short_term(ctx)
+            ):
+                self._run_ultra_short_term_analysis(ctx, progress_callback)
 
             if ctx.meta.get("response_mode") == "chat" and agent.agent_name == "decision":
                 final_text = result.meta.get("raw_text")
@@ -534,6 +549,162 @@ class AgentOrchestrator:
     def _build_strategy_agents(self, ctx: AgentContext) -> list:
         """Compatibility wrapper for legacy tests/imports."""
         return self._build_specialist_agents(ctx)
+
+    # -----------------------------------------------------------------
+    # Ultra-short-term analysis (US stocks)
+    # -----------------------------------------------------------------
+
+    def _should_run_ultra_short_term(self, ctx: AgentContext) -> bool:
+        """Check if ultra-short-term analysis should run for this stock."""
+        # Only for US stocks
+        if not self._is_us_stock(ctx.stock_code):
+            return False
+
+        # Check if ultra_short_term is enabled in config
+        if self.config is not None:
+            enabled = getattr(self.config, "ultra_short_term_enabled", True)
+            if not enabled:
+                return False
+
+        # Only run in quick/standard mode (full/specialist has more analysis)
+        if self.mode not in ("quick", "standard"):
+            return False
+
+        return True
+
+    def _is_us_stock(self, code: str) -> bool:
+        """Check if stock code is a US stock."""
+        if not code:
+            return False
+        return bool(re.match(r'^[A-Z]{1,5}(\.[A-Z])?$', code.strip()))
+
+    def _run_ultra_short_term_analysis(
+        self,
+        ctx: AgentContext,
+        progress_callback: Optional[Callable] = None,
+    ) -> bool:
+        """
+        Run ultra-short-term intraday analysis for US stocks.
+        Returns True if analysis was run and populated context.
+        """
+        try:
+            from src.stock_analyzer import USShortTermStrategyAnalyzer
+
+            if progress_callback:
+                progress_callback({
+                    "type": "stage_start",
+                    "stage": "intraday",
+                    "message": "Running ultra-short-term intraday analysis...",
+                })
+
+            # Run analysis (fetches data internally)
+            analyzer = USShortTermStrategyAnalyzer()
+            result = analyzer.analyze(ctx.stock_code)
+
+            # Store in context for downstream use
+            intraday_data = {
+                "short_term_score": result.short_term_score,
+                "short_term_signal": result.short_term_signal,
+                "short_term_signals": result.short_term_signals,
+                "intraday_signal": result.intraday_signal,
+                "intraday_signal_strength": result.intraday_signal_strength,
+                "gap_type": result.gap_type,
+                "gap_size_pct": result.gap_size_pct,
+                "breakout_type": result.breakout_type,
+                "breakout_confirmed": result.breakout_confirmed,
+                "vix_current": result.vix_current,
+                "vix_sentiment": result.vix_sentiment,
+                "news_signal": result.news_signal,
+                "latest_news_title": result.latest_news_title,
+            }
+            ctx.set_data("intraday_result", intraday_data)
+
+            # Create opinion for aggregation
+            opinion = AgentOpinion(
+                agent_name="intraday",
+                signal=result.short_term_signal.lower().replace("_", " ") if result.short_term_signal else "hold",
+                confidence=min(1.0, result.short_term_score / 100.0),
+                reasoning=f"超短线信号({' | '.join(result.short_term_signals) if result.short_term_signals else '无'})",
+                raw_data=intraday_data,
+            )
+            ctx.add_opinion(opinion)
+
+            if progress_callback:
+                progress_callback({
+                    "type": "stage_done",
+                    "stage": "intraday",
+                    "status": "completed",
+                })
+
+            logger.info(
+                "[Orchestrator] ultra-short-term analysis: score=%d signal=%s",
+                result.short_term_score, result.short_term_signal
+            )
+            return True
+
+        except Exception as exc:
+            logger.warning("[Orchestrator] ultra-short-term analysis failed: %s", exc)
+            if progress_callback:
+                progress_callback({
+                    "type": "stage_done",
+                    "stage": "intraday",
+                    "status": "failed",
+                    "error": str(exc),
+                })
+            return False
+
+    # -----------------------------------------------------------------
+    # Decision sufficiency (skip DecisionAgent when rules are sufficient)
+    # -----------------------------------------------------------------
+
+    def _try_skip_decision_agent(
+        self,
+        ctx: AgentContext,
+        progress_callback: Optional[Callable] = None,
+    ) -> bool:
+        """
+        Check if DecisionAgent can be skipped due to sufficient rule-based analysis.
+        Returns True if decision was skipped.
+        """
+        from src.agent.decision_sufficiency import DecisionSufficiencyDetector, RuleBasedDashboardSynthesizer
+
+        detector = DecisionSufficiencyDetector()
+        sufficiency = detector.evaluate(ctx)
+
+        if not sufficiency.is_sufficient:
+            return False
+
+        # Skip DecisionAgent, synthesize dashboard from rules
+        logger.info(
+            "[Orchestrator] skipping DecisionAgent: %s (confidence_bonus=%.2f)",
+            sufficiency.skip_reason, sufficiency.confidence_bonus
+        )
+
+        if progress_callback:
+            progress_callback({
+                "type": "stage_skip",
+                "stage": "decision",
+                "reason": sufficiency.skip_reason,
+            })
+
+        synthesizer = RuleBasedDashboardSynthesizer()
+        dashboard = synthesizer.synthesize(ctx, sufficiency)
+        ctx.set_data("final_dashboard", dashboard)
+
+        # Apply risk override
+        self._apply_risk_override(ctx)
+
+        # Create synthetic decision opinion
+        synthetic_opinion = AgentOpinion(
+            agent_name="decision",
+            signal=sufficiency.signal_override or dashboard.get("decision_type", "hold"),
+            confidence=min(1.0, 0.8 + sufficiency.confidence_bonus),
+            reasoning=dashboard.get("analysis_summary", ""),
+            raw_data=dashboard,
+        )
+        ctx.add_opinion(synthetic_opinion)
+
+        return True
 
     # -----------------------------------------------------------------
     # Skill aggregation
@@ -975,16 +1146,31 @@ class AgentOrchestrator:
             return v2 if v2 is not None else default
 
         if isinstance(realtime, dict) or trend_dict:
-            data_perspective["price_position"] = {
-                "current_price": _r(_pick(trend_dict, "current_price", realtime or {}, "price")),
-                "ma5": _r(_pick(trend_dict, "ma5", tech_raw, "ma5")),
-                "ma10": _r(_pick(trend_dict, "ma10", tech_raw, "ma10")),
-                "ma20": _r(_pick(trend_dict, "ma20", tech_raw, "ma20")),
-                "bias_ma5": _r(_pick(trend_dict, "bias_ma5", tech_raw, "bias_ma5")),
-                "bias_status": _bias_label(trend_dict.get("bias_ma5")) or tech_raw.get("bias_status", "N/A"),
-                "support_level": key_levels.get("support") or key_levels.get("immediate_support") or "N/A",
-                "resistance_level": key_levels.get("resistance") or key_levels.get("current_resistance") or "N/A",
-            }
+            is_us_style = any(key in trend_dict for key in ("ema8", "ema21", "vwap"))
+            if is_us_style:
+                data_perspective["price_position"] = {
+                    "current_price": _r(_pick(trend_dict, "current_price", realtime or {}, "price")),
+                    "ema8": _r(_pick(trend_dict, "ema8", tech_raw, "ema8")),
+                    "ema21": _r(_pick(trend_dict, "ema21", tech_raw, "ema21")),
+                    "sma50": _r(_pick(trend_dict, "sma50", tech_raw, "sma50")),
+                    "bias_ema8": _r(_pick(trend_dict, "bias_ema8", tech_raw, "bias_ema8")),
+                    "bias_ema21": _r(_pick(trend_dict, "bias_ema21", tech_raw, "bias_ema21")),
+                    "vwap": _r(_pick(trend_dict, "vwap", tech_raw, "vwap")),
+                    "price_vs_vwap": trend_dict.get("price_vs_vwap") or tech_raw.get("price_vs_vwap", "N/A"),
+                    "support_level": key_levels.get("support") or key_levels.get("immediate_support") or "N/A",
+                    "resistance_level": key_levels.get("resistance") or key_levels.get("current_resistance") or "N/A",
+                }
+            else:
+                data_perspective["price_position"] = {
+                    "current_price": _r(_pick(trend_dict, "current_price", realtime or {}, "price")),
+                    "ma5": _r(_pick(trend_dict, "ma5", tech_raw, "ma5")),
+                    "ma10": _r(_pick(trend_dict, "ma10", tech_raw, "ma10")),
+                    "ma20": _r(_pick(trend_dict, "ma20", tech_raw, "ma20")),
+                    "bias_ma5": _r(_pick(trend_dict, "bias_ma5", tech_raw, "bias_ma5")),
+                    "bias_status": _bias_label(trend_dict.get("bias_ma5")) or tech_raw.get("bias_status", "N/A"),
+                    "support_level": key_levels.get("support") or key_levels.get("immediate_support") or "N/A",
+                    "resistance_level": key_levels.get("resistance") or key_levels.get("current_resistance") or "N/A",
+                }
             data_perspective["volume_analysis"] = {
                 "volume_ratio": (realtime or {}).get("volume_ratio", "N/A"),
                 "turnover_rate": (realtime or {}).get("turnover_rate", "N/A"),

@@ -9,6 +9,40 @@
 {{ e.signal_emoji }} **{{ e.stock_name }}({{ e.result.code }})**: {{ e.localized_operation_advice }} | {{ labels.score_label }} {{ e.result.sentiment_score }} | {{ e.localized_trend_prediction }}
 {% endfor %}
 
+## 🎯 {{ labels.action_summary_heading | default('操作信号汇总') }}
+
+{% set ns = namespace(has_action=false) %}
+{% for e in enriched %}
+{% set result = e.result %}
+{% set dashboard = result.dashboard if result.dashboard else {} %}
+{% set battle = dashboard.get('battle_plan', {}) or {} %}
+{% set sniper = battle.get('sniper_points', {}) or {} %}
+{% set data_persp = dashboard.get('data_perspective', {}) or {} %}
+{% set price_data = data_persp.get('price_position', {}) or {} %}
+{% set current_price = price_data.get('current_price') if price_data else result.current_price if result.current_price else null %}
+{% if sniper and current_price %}
+{% set ideal_buy = sniper.get('ideal_buy') %}
+{% set secondary_buy = sniper.get('secondary_buy') %}
+{% set stop_loss = sniper.get('stop_loss') %}
+{% set take_profit = sniper.get('take_profit') %}
+{% if ideal_buy and current_price <= ideal_buy %}
+**🟢 {{ e.stock_name }}**: {{ labels.can_buy_label | default('可买入') }} @ {{ ideal_buy }}
+{% set ns.has_action = true %}{% endif %}
+{% if secondary_buy and current_price <= secondary_buy %}
+**🟡 {{ e.stock_name }}**: {{ labels.consider_secondary_label | default('可次优买入') }} @ {{ secondary_buy }}
+{% set ns.has_action = true %}{% endif %}
+{% if stop_loss and current_price >= stop_loss %}
+**🔴 {{ e.stock_name }}**: {{ labels.stop_loss_hit_label | default('触发止损') }} @ {{ stop_loss }}
+{% set ns.has_action = true %}{% endif %}
+{% if take_profit and current_price >= take_profit %}
+**🎯 {{ e.stock_name }}**: {{ labels.take_profit_hit_label | default('可达目标') }} @ {{ take_profit }}
+{% set ns.has_action = true %}{% endif %}
+{% endif %}
+{% endfor %}
+{% if not ns.has_action %}
+*{{ labels.no_actionable_label | default('当前无触发操作点位') }}*
+{% endif %}
+
 ---
 {% if not summary_only %}
 {% for e in enriched %}
@@ -20,6 +54,21 @@
 {% set data_persp = dashboard.get('data_perspective') or {} %}
 
 ## {{ e.signal_emoji }} {{ e.stock_name }} ({{ result.code }})
+
+{% set sniper = battle.get('sniper_points', {}) if battle else {} %}
+{% set price_data = data_persp.get('price_position', {}) if data_persp else {} %}
+{% set current_price = price_data.get('current_price') if price_data else result.current_price if result.current_price else null %}
+{% set ns = namespace(can_buy=false, can_secondary=false, stop_loss_hit=false, take_profit_hit=false, has_action=false) %}
+{% if sniper and current_price %}
+{% set ns.can_buy = current_price <= sniper.get('ideal_buy') if (sniper.get('ideal_buy') and current_price) else false %}
+{% set ns.can_secondary = current_price <= sniper.get('secondary_buy') if (sniper.get('secondary_buy') and current_price) else false %}
+{% set ns.stop_loss_hit = current_price >= sniper.get('stop_loss') if (sniper.get('stop_loss') and current_price) else false %}
+{% set ns.take_profit_hit = current_price >= sniper.get('take_profit') if (sniper.get('take_profit') and current_price) else false %}
+{% set ns.has_action = ns.can_buy or ns.can_secondary or ns.stop_loss_hit or ns.take_profit_hit %}
+{% endif %}
+{% if ns.has_action %}
+> **{{ labels.current_action_label | default('当前操作') }}**: {% if ns.can_buy %}🟢 {{ labels.can_buy_label | default('可买入') }}{% endif %}{% if ns.can_secondary %} {% if ns.can_buy %}或{% endif %}🟡 {{ labels.consider_secondary_label | default('可次优买入') }}{% endif %}{% if ns.stop_loss_hit %} 🔴 {{ labels.stop_loss_hit_label | default('触发止损') }}{% endif %}{% if ns.take_profit_hit %} 🎯 {{ labels.take_profit_hit_label | default('可达目标') }}{% endif %}
+{% endif %}
 
 {% if intel %}
 ### 📰 {{ labels.info_heading }}
@@ -102,19 +151,109 @@
 {% endif %}
 {% endif %}
 
+{% set enhanced_data = data_persp.get('enhanced_indicators', {}) or {} %}
+{% if enhanced_data %}
+### 🔬 {{ labels.enhanced_indicators_heading }}
+
+{% set kdj_data = enhanced_data.get('kdj', {}) or {} %}
+{% if kdj_data and kdj_data.get('k') %}
+**{{ labels.kdj_label }}**: K={{ kdj_data.get('k', 'N/A')|round(1) }} D={{ kdj_data.get('d', 'N/A')|round(1) }} J={{ kdj_data.get('j', 'N/A')|round(1) }} | {{ kdj_data.get('status', 'N/A') }}
+{% endif %}
+
+{% set bb_data = enhanced_data.get('bollinger', {}) or {} %}
+{% if bb_data and bb_data.get('upper') %}
+**{{ labels.bollinger_label }}**: {{ labels.bollinger_upper_label }}={{ bb_data.get('upper', 'N/A')|round(2) }} | {{ labels.bollinger_middle_label }}={{ bb_data.get('middle', 'N/A')|round(2) }} | {{ labels.bollinger_lower_label }}={{ bb_data.get('lower', 'N/A')|round(2) }}
+- {{ labels.bollinger_width_label }}: {{ bb_data.get('width', 'N/A')|round(2) }}% | {{ labels.bollinger_position_label }}: {{ bb_data.get('position', 'N/A')|round(0) }}% | {{ bb_data.get('status', 'N/A') }}
+{% endif %}
+
+{% set atr_data = enhanced_data.get('atr', {}) or {} %}
+{% if atr_data and atr_data.get('atr') %}
+**{{ labels.atr_label }}**: {{ labels.atr_value_label }}={{ atr_data.get('atr', 'N/A')|round(2) }} | {{ labels.atr_ratio_label }}={{ atr_data.get('ratio', 'N/A')|round(2) }}%
+{% endif %}
+
+{% set adaptive_th = atr_data.get('thresholds', {}) or {} %}
+{% if adaptive_th and adaptive_th.get('strong_buy') %}
+**{{ labels.signal_thresholds_label }}**: {{ labels.strong_buy_threshold }}={{ adaptive_th.get('strong_buy', 'N/A') }} | {{ labels.buy_threshold }}={{ adaptive_th.get('buy', 'N/A') }} | {{ labels.hold_threshold }}={{ adaptive_th.get('hold', 'N/A') }} | {{ labels.wait_threshold }}={{ adaptive_th.get('wait', 'N/A') }}
+{% endif %}
+
+{% set broker_data = enhanced_data.get('broker_queue', {}) or {} %}
+{% if broker_data and broker_data.get('status') %}
+**{{ labels.broker_queue_label }}**: {{ broker_data.get('status', 'N/A') }}
+{% endif %}
+
+{% set weekly_data = enhanced_data.get('weekly', {}) or {} %}
+{% if weekly_data and weekly_data.get('confirmed') is not none %}
+**{{ labels.weekly_confirm_label }}**: {{ '✅ ' ~ labels.yes_label if weekly_data.get('confirmed') else '❌ ' ~ labels.no_label }} | {{ labels.weekly_trend_label }}={{ weekly_data.get('status', 'N/A') }} ({{ weekly_data.get('strength', 0)|round(0) }}/100)
+{% endif %}
+
+{% set sector_data = enhanced_data.get('sector', {}) or {} %}
+{% if sector_data and sector_data.get('name') %}
+**{{ labels.sector_correlation_label }}**: {{ labels.sector_name_label }}={{ sector_data.get('name', 'N/A') }} | {{ labels.relative_strength_label }}={{ sector_data.get('strength', 'N/A') }}
+{% endif %}
+
+{% set macd_rsi_data = enhanced_data.get('macd_rsi', {}) or {} %}
+{% if macd_rsi_data and macd_rsi_data.get('dif') is not none %}
+**{{ labels.macd_label }}**: DIF={{ macd_rsi_data.get('dif', 'N/A')|round(2) }} | {{ labels.macd_dea_label }}={{ macd_rsi_data.get('dea', 'N/A')|round(2) }} | {{ labels.macd_bar_label }}={{ macd_rsi_data.get('bar', 'N/A')|round(2) }}
+{% endif %}
+{% if macd_rsi_data and macd_rsi_data.get('rsi_6') is not none %}
+**{{ labels.rsi_label }}**: {{ labels.rsi_short_label }}={{ macd_rsi_data.get('rsi_6', 'N/A')|round(1) }} | {{ labels.rsi_mid_label }}={{ macd_rsi_data.get('rsi_12', 'N/A')|round(1) }} | {{ labels.rsi_long_label }}={{ macd_rsi_data.get('rsi_24', 'N/A')|round(1) }}
+{% endif %}
+{% endif %}
+
+{% set chan_data = data_persp.get('chan_theory', {}) or {} %}
+{% if chan_data and chan_data.get('hub_count') %}
+### 🀄 {{ labels.chan_theory_heading | default('缠论分析') }}
+
+{% if chan_data.get('trend_status') %}
+**{{ labels.chan_trend_label | default('缠论趋势') }}**: {{ chan_data.get('trend_status', 'N/A') }}
+{% endif %}
+{% if chan_data.get('current_position') %}
+**{{ labels.chan_position_label | default('当前位置') }}**:
+{% if chan_data.get('current_position') == 'above_hub' %}📈 价格位于中枢上方
+{% elif chan_data.get('current_position') == 'below_hub' %}📉 价格位于中枢下方
+{% elif chan_data.get('current_position') == 'in_hub' %}📊 价格在中枢内震荡
+{% else %}{{ chan_data.get('current_position', 'N/A') }}
+{% endif %}
+{% endif %}
+
+{% if chan_data.get('hub_count') %}
+**{{ labels.chan_hub_label | default('中枢') }}**: 识别到 {{ chan_data.get('hub_count', 0) }} 个中枢
+{% endif %}
+
+{% if chan_data.get('divergence_count') %}
+**{{ labels.chan_divergence_label | default('背驰信号') }}**: {{ chan_data.get('divergence_count', 0) }} 个
+{% endif %}
+
+{% if chan_data.get('buy_signals') %}
+**{{ labels.chan_buy_signals_label | default('买入信号') }}**:
+{% for signal in chan_data.get('buy_signals', []) %}
+- 🎯 {{ signal.get('type', 'N/A') | replace('first_buy', '一买') | replace('second_buy', '二买') | replace('third_buy', '三买') }} ({{ signal.get('level', 'N/A') }}) - {{ signal.get('reason', '') }}
+{% endfor %}
+{% endif %}
+
+{% if chan_data.get('sell_signals') %}
+**{{ labels.chan_sell_signals_label | default('卖出信号') }}**:
+{% for signal in chan_data.get('sell_signals', []) %}
+- 🎯 {{ signal.get('type', 'N/A') | replace('first_sell', '一卖') | replace('second_sell', '二卖') | replace('third_sell', '三卖') }} ({{ signal.get('level', 'N/A') }}) - {{ signal.get('reason', '') }}
+{% endfor %}
+{% endif %}
+{% endif %}
+
 {% if battle %}
 ### 🎯 {{ labels.battle_plan_heading }}
 
 {% set sniper = battle.get('sniper_points', {}) %}
-{% if sniper %}
+{% set price_data = data_persp.get('price_position', {}) if data_persp else {} %}
+{% set current_price = price_data.get('current_price') if price_data else result.current_price if result.current_price else null %}
+{% if sniper and current_price %}
 **📍 {{ labels.action_points_heading }}**
 
-| {{ labels.action_points_heading }} | {{ labels.current_price_label }} |
-|---------|------|
-| 🎯 {{ labels.ideal_buy_label }} | {{ clean_sniper(sniper.get('ideal_buy')) }} |
-| 🔵 {{ labels.secondary_buy_label }} | {{ clean_sniper(sniper.get('secondary_buy')) }} |
-| 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss')) }} |
-| 🎊 {{ labels.take_profit_label }} | {{ clean_sniper(sniper.get('take_profit')) }} |
+| {{ labels.action_points_heading }} | {{ labels.current_price_label }} | {{ labels.current_action_label | default('当前操作') }} |
+|---------|------|---------|
+| 🎯 {{ labels.ideal_buy_label }} | {{ clean_sniper(sniper.get('ideal_buy')) }} | {% if current_price and sniper.get('ideal_buy') and current_price <= sniper.get('ideal_buy') %}🟢 {{ labels.can_buy_label | default('可买入') }}{% elif current_price and sniper.get('ideal_buy') %}📍 {% endif %}|
+| 🔵 {{ labels.secondary_buy_label }} | {{ clean_sniper(sniper.get('secondary_buy')) }} | {% if current_price and sniper.get('secondary_buy') and current_price <= sniper.get('secondary_buy') %}🟡 {{ labels.consider_secondary_label | default('可次优买入') }}{% elif current_price and sniper.get('secondary_buy') %}📍 {% endif %}|
+| 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss')) }} | {% if current_price and sniper.get('stop_loss') and current_price >= sniper.get('stop_loss') %}🔴 {{ labels.stop_loss_hit_label | default('触发止损') }}{% elif current_price and sniper.get('stop_loss') %}✅ {% endif %}|
+| 🎊 {{ labels.take_profit_label }} | {{ clean_sniper(sniper.get('take_profit')) }} | {% if current_price and sniper.get('take_profit') and current_price >= sniper.get('take_profit') %}🎯 {{ labels.take_profit_hit_label | default('可达目标') }}{% elif current_price and sniper.get('take_profit') %}📍 {% endif %}|
 {% endif %}
 
 {% set position = battle.get('position_strategy', {}) %}
@@ -130,6 +269,35 @@
 {% for item in checklist %}
 - {{ item }}
 {% endfor %}
+{% endif %}
+{% endif %}
+
+{% if result.trend_analysis or result.technical_analysis or result.fundamental_analysis or result.short_term_outlook or result.medium_term_outlook %}
+### 📈 {{ labels.detailed_analysis_heading | default('详细技术分析') }}
+
+{% if result.trend_analysis %}
+**{{ labels.trend_analysis_label | default('走势形态分析') }}**:
+{{ result.trend_analysis }}
+{% endif %}
+
+{% if result.technical_analysis %}
+**{{ labels.technical_analysis_label | default('技术指标分析') }}**:
+{{ result.technical_analysis }}
+{% endif %}
+
+{% if result.short_term_outlook %}
+**{{ labels.short_term_outlook_label | default('短期展望') }}**:
+{{ result.short_term_outlook }}
+{% endif %}
+
+{% if result.medium_term_outlook %}
+**{{ labels.medium_term_outlook_label | default('中期展望') }}**:
+{{ result.medium_term_outlook }}
+{% endif %}
+
+{% if result.fundamental_analysis %}
+**{{ labels.fundamental_analysis_label | default('基本面分析') }}**:
+{{ result.fundamental_analysis }}
 {% endif %}
 {% endif %}
 

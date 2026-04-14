@@ -14,24 +14,12 @@
 
 model_list:
   # --- Minimax M2.5 (最新最强) ---
-  - model_name: minimax/MiniMax-M2.5
+  - model_name: minimax/MiniMax-M2.7
     litellm_params:
-      model: minimax/MiniMax-M2.5
-      api_key: "os.environ/MINIMAX_API_KEY"
-      api_base: https://api.minimax.chat/v1
+      model: minimax/MiniMax-M2.7
+      api_key: sk-cp-44asahtnL50ADBBGpSIWgYDb6DHzbEDSxbMnYNwJ6FSUflnYocuefXZLZCsRUJjFcPWHtAqA80sLn0UGrerNVCXYjtAS-Qi0JQoXsSXY-tM1f3n24-2jaZg
+      api_base: https://api.minimax.io/v1
 
-  # --- Minimax abab6.5s (次强) ---
-  - model_name: minimax/abab6.5s-chat
-    litellm_params:
-      model: minimax/abab6.5s-chat
-      api_key: "os.environ/MINIMAX_API_KEY"
-      api_base: https://api.minimax.chat/v1
-
-  - model_name: minimax/abab6.5-flash
-    litellm_params:
-      model: minimax/abab6.5-flash
-      api_key: "os.environ/MINIMAX_API_KEY"
-      api_base: https://api.minimax.chat/v1
 
   # --- Google Gemini (需要 VPN) ---
   - model_name: gemini/gemini-2.5-flash

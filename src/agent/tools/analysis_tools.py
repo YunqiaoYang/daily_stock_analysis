@@ -138,6 +138,216 @@ analyze_trend_tool = ToolDefinition(
 
 
 # ============================================================
+# analyze_trend_deep — 深度技术分析（返回原始数据+历史分位，供LLM做技术分析而非总结）
+# ============================================================
+
+def _fetch_trend_data_for_deep(stock_code: str, days: int = 120):
+    """Fetch historical OHLCV DataFrame for deep technical analysis."""
+    from datetime import date, timedelta
+    import pandas as pd
+    from data_provider.base import canonical_stock_code, DataFetchError
+    from data_provider import DataFetcherManager
+    from src.storage import get_db
+
+    code = canonical_stock_code(stock_code)
+    if not code:
+        return None
+    end_date = date.today()
+    start_date = end_date - timedelta(days=days + 30)  # Extra days for indicator warmup
+
+    # 1. Try DB
+    try:
+        db = get_db()
+        bars = db.get_data_range(code, start_date, end_date)
+        if bars:
+            df = pd.DataFrame([b.to_dict() for b in bars])
+            return df
+    except Exception:
+        pass
+
+    # 2. Fallback to DataFetcherManager
+    try:
+        manager = DataFetcherManager()
+        df, _ = manager.get_daily_data(code, days=days + 30)
+        if df is not None and not df.empty:
+            return df
+    except DataFetchError:
+        pass
+
+    return None
+
+
+def _calculate_percentile(value: float, history: list) -> Optional[float]:
+    """Calculate what percentile a value is relative to its history."""
+    if not history or value is None:
+        return None
+    valid = [v for v in history if v is not None and v != 0]
+    if not valid:
+        return None
+    return round(sum(1 for v in valid if v < value) / len(valid) * 100, 1)
+
+
+def _handle_analyze_trend_deep(stock_code: str) -> dict:
+    """
+    Run deep technical trend analysis returning RAW indicators + historical percentiles.
+    Designed for LLM to perform technical analysis, not receive pre-interpreted signals.
+    """
+    import pandas as pd
+    import numpy as np
+    from src.stock_analyzer import StockTrendAnalyzer
+
+    if not (stock_code and str(stock_code).strip()):
+        return {"error": "stock_code is required"}
+
+    # Fetch 120+ days of data for meaningful percentiles
+    df = _fetch_trend_data_for_deep(stock_code, days=120)
+    if df is None or df.empty:
+        return {"error": f"No historical data available for {stock_code}"}
+    if len(df) < 30:
+        return {"error": f"Insufficient data for trend analysis on {stock_code} (need >= 30 days)"}
+
+    # Run standard analysis
+    analyzer = StockTrendAnalyzer()
+    try:
+        result = analyzer.analyze(df, stock_code)
+    except Exception:
+        logger.warning("analyze_trend_deep(%s): Trend analysis failed", stock_code, exc_info=True)
+        return {"error": f"Trend analysis failed for {stock_code}"}
+
+    # Get raw series for percentile calculations
+    close_series = df['close'].tolist() if 'close' in df.columns else []
+    volume_series = df['volume'].tolist() if 'volume' in df.columns else []
+    rsi_6_series = []
+    rsi_12_series = []
+    rsi_24_series = []
+
+    # Calculate RSI series for percentile
+    if len(df) >= 25:
+        delta = df['close'].diff()
+        gain = delta.clip(lower=0)
+        loss = (-delta).clip(lower=0)
+        for period in [6, 12, 24]:
+            if len(df) >= period + 1:
+                avg_gain = gain.rolling(window=period).mean()
+                avg_loss = loss.rolling(window=period).mean()
+                rs = avg_gain / avg_loss.replace(0, np.nan)
+                rsi = 100 - (100 / (1 + rs))
+                rsi_series = rsi.dropna().tolist()
+                if period == 6:
+                    rsi_6_series = rsi_series
+                elif period == 12:
+                    rsi_12_series = rsi_series
+                elif period == 24:
+                    rsi_24_series = rsi_series
+
+    # Calculate price change series for momentum context
+    price_changes = []
+    if len(df) >= 5:
+        for i in range(1, min(6, len(df))):
+            if df['close'].iloc[-i-1] != 0:
+                pct = (df['close'].iloc[-1] - df['close'].iloc[-i-1]) / df['close'].iloc[-i-1] * 100
+                price_changes.append(round(pct, 2))
+
+    # Volume ratio vs recent average
+    vol_ratio_20d = None
+    if len(volume_series) >= 20:
+        avg_vol_20d = sum(volume_series[-20:]) / 20
+        if avg_vol_20d > 0:
+            vol_ratio_20d = round(volume_series[-1] / avg_vol_20d, 2)
+
+    # Build raw data response
+    return {
+        "code": result.code,
+        "current_price": result.current_price,
+        # 价格变化（最近5天）
+        "price_changes": price_changes,
+        # 均线原始值
+        "ma": {
+            "ma5": round(result.ma5, 2) if result.ma5 else None,
+            "ma10": round(result.ma10, 2) if result.ma10 else None,
+            "ma20": round(result.ma20, 2) if result.ma20 else None,
+            "ma60": round(result.ma60, 2) if result.ma60 else None,
+        },
+        # 价格相对均线位置（原始乖离率）
+        "bias": {
+            "bias_ma5": round(result.bias_ma5, 2) if result.bias_ma5 else None,
+            "bias_ma10": round(result.bias_ma10, 2) if result.bias_ma10 else None,
+            "bias_ma20": round(result.bias_ma20, 2) if result.bias_ma20 else None,
+        },
+        # MACD原始值（DIF/DEA是计算值，柱子是DIF-DEA）
+        "macd": {
+            "dif": round(result.macd_dif, 4) if result.macd_dif else None,
+            "dea": round(result.macd_dea, 4) if result.macd_dea else None,
+            "bar": round(result.macd_bar, 4) if result.macd_bar else None,
+            "histogram_direction": "positive" if result.macd_bar and result.macd_bar > 0 else "negative",
+        },
+        # RSI原始值 + 历史分位
+        "rsi": {
+            "rsi_6": round(result.rsi_6, 2) if result.rsi_6 else None,
+            "rsi_12": round(result.rsi_12, 2) if result.rsi_12 else None,
+            "rsi_24": round(result.rsi_24, 2) if result.rsi_24 else None,
+            "rsi_6_percentile": _calculate_percentile(result.rsi_6, rsi_6_series),
+            "rsi_12_percentile": _calculate_percentile(result.rsi_12, rsi_12_series),
+            "rsi_24_percentile": _calculate_percentile(result.rsi_24, rsi_24_series),
+        },
+        # KDJ原始值
+        "kdj": {
+            "k": round(result.kdj_k, 2) if result.kdj_k else None,
+            "d": round(result.kdj_d, 2) if result.kdj_d else None,
+            "j": round(result.kdj_j, 2) if result.kdj_j else None,
+        },
+        # 布林带原始值
+        "bollinger": {
+            "upper": round(result.bb_upper, 2) if result.bb_upper else None,
+            "middle": round(result.bb_middle, 2) if result.bb_middle else None,
+            "lower": round(result.bb_lower, 2) if result.bb_lower else None,
+            "width_pct": round(result.bb_width, 2) if result.bb_width else None,
+            "position_pct": round(result.bb_position, 1) if result.bb_position else None,
+        },
+        # ATR波动率
+        "atr": {
+            "atr_14": round(result.atr_14, 3) if result.atr_14 else None,
+            "atr_ratio_pct": round(result.atr_ratio, 2) if result.atr_ratio else None,
+        },
+        # 量能
+        "volume": {
+            "vol_ratio_5d": round(result.volume_ratio_5d, 2) if result.volume_ratio_5d else None,
+            "vol_ratio_20d": vol_ratio_20d,
+            "volume_status": result.volume_status.value,
+        },
+        # 支撑/压力
+        "levels": {
+            "support_levels": result.support_levels[:3] if result.support_levels else [],
+            "resistance_levels": result.resistance_levels[:3] if result.resistance_levels else [],
+        },
+        # 趋势信号（仅供辅助，LLM应自行判断）
+        "trend_summary": {
+            "trend_status": result.trend_status.value,
+            "trend_strength": result.trend_strength,
+            "ma_alignment": result.ma_alignment,
+        },
+    }
+
+
+analyze_trend_deep_tool = ToolDefinition(
+    name="analyze_trend_deep",
+    description="Run deep technical trend analysis. Returns RAW indicator values + historical percentiles "
+                "for LLM to perform independent technical analysis. "
+                "Use this instead of analyze_trend when you need to analyze indicators "
+                "(RSI divergence, MACD crossover context, Bollinger position significance, etc.).",
+    parameters=[
+        ToolParameter(
+            name="stock_code",
+            type="string",
+            description="Stock code to analyze, e.g., '600519'",
+        ),
+    ],
+    handler=_handle_analyze_trend_deep,
+    category="analysis",
+)
+
+
+# ============================================================
 # calculate_ma — flexible moving average calculator
 # ============================================================
 
@@ -530,6 +740,49 @@ def _handle_analyze_pattern(stock_code: str, days: int = 60) -> dict:
     }
 
 
+def _handle_analyze_intraday(stock_code: str) -> dict:
+    """Run ultra-short-term intraday analysis on a US stock."""
+    import re
+    from src.stock_analyzer import USShortTermStrategyAnalyzer
+
+    if not stock_code or not str(stock_code).strip():
+        return {"error": "stock_code is required"}
+
+    code = str(stock_code).strip()
+
+    # Validate US stock format
+    if not re.match(r'^[A-Z]{1,5}(\.[A-Z])?$', code):
+        return {"error": f"{code} does not look like a valid US stock ticker"}
+
+    # Run analysis
+    try:
+        analyzer = USShortTermStrategyAnalyzer()
+        result = analyzer.analyze(code)
+
+        return {
+            "code": result.code,
+            "intraday_price": round(result.intraday_price, 2),
+            "intraday_signal": result.intraday_signal,
+            "intraday_signal_strength": result.intraday_signal_strength,
+            "ema_fast": round(result.intraday_ema_fast, 2) if result.intraday_ema_fast else None,
+            "ema_slow": round(result.intraday_ema_slow, 2) if result.intraday_ema_slow else None,
+            "volume_ratio": round(result.intraday_volume_ratio, 2),
+            "gap_type": result.gap_type,
+            "gap_size_pct": round(result.gap_size_pct, 2) if result.gap_size_pct else 0,
+            "breakout_type": result.breakout_type,
+            "breakout_confirmed": result.breakout_confirmed,
+            "vix_current": round(result.vix_current, 2) if result.vix_current else None,
+            "vix_sentiment": result.vix_sentiment,
+            "news_signal": result.news_signal,
+            "short_term_score": result.short_term_score,
+            "short_term_signal": result.short_term_signal,
+            "short_term_signals": result.short_term_signals,
+        }
+    except Exception:
+        logger.warning("analyze_intraday(%s): Analysis failed", code, exc_info=True)
+        return {"error": f"Intraday analysis failed for {code}"}
+
+
 analyze_pattern_tool = ToolDefinition(
     name="analyze_pattern",
     description="Detect candlestick and chart patterns in recent price history. "
@@ -555,9 +808,30 @@ analyze_pattern_tool = ToolDefinition(
 )
 
 
+analyze_intraday_tool = ToolDefinition(
+    name="analyze_intraday",
+    description="Run ultra-short-term intraday analysis on US stocks. "
+                "Analyzes 5-minute price patterns, EMA crossovers, gap signals, "
+                "breakout detection, VIX sentiment, and news catalysts. "
+                "Designed for day trading and scalping decisions. "
+                "Only works for US stocks (e.g., AAPL, TSLA, NVDA).",
+    parameters=[
+        ToolParameter(
+            name="stock_code",
+            type="string",
+            description="US stock ticker to analyze, e.g., 'AAPL', 'TSLA', 'NVDA'",
+        ),
+    ],
+    handler=_handle_analyze_intraday,
+    category="analysis",
+)
+
+
 ALL_ANALYSIS_TOOLS = [
     analyze_trend_tool,
+    analyze_trend_deep_tool,
     calculate_ma_tool,
     get_volume_analysis_tool,
     analyze_pattern_tool,
+    analyze_intraday_tool,
 ]

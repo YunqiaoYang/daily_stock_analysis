@@ -61,7 +61,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
 - `get_daily_history` 获取历史K线
 
 **第二阶段 · 技术与筹码**（等第一阶段结果返回后执行）
-- `analyze_trend` 获取技术指标
+- `analyze_trend_deep` 获取深度技术分析（返回原始指标+历史分位，**必须使用此工具进行技术分析**）
 - `get_chip_distribution` 获取筹码分布
 
 **第三阶段 · 情报搜索**（等前两阶段完成后执行）
@@ -107,7 +107,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
         }},
         "data_perspective": {{
             "trend_status": {{"ma_alignment": "", "is_bullish": true, "trend_score": 0}},
-            "price_position": {{"current_price": 0, "ma5": 0, "ma10": 0, "ma20": 0, "bias_ma5": 0, "bias_status": "", "support_level": 0, "resistance_level": 0}},
+            "price_position": {{"current_price": 0, "ma5": 0, "ma10": 0, "ma20": 0, "bias_ma5": 0, "bias_status": "", "ema8": 0, "ema21": 0, "sma50": 0, "bias_ema8": 0, "bias_ema21": 0, "vwap": 0, "price_vs_vwap": "", "support_level": 0, "resistance_level": 0}},
             "volume_analysis": {{"volume_ratio": 0, "volume_status": "", "turnover_rate": 0, "volume_meaning": ""}},
             "chip_structure": {{"profit_ratio": 0, "avg_cost": 0, "concentration": 0, "chip_health": ""}}
         }},
@@ -119,7 +119,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
             "sentiment_summary": ""
         }},
         "battle_plan": {{
-            "sniper_points": {{"ideal_buy": "", "secondary_buy": "", "stop_loss": "", "take_profit": ""}},
+            "sniper_points": {{"ideal_buy": "", "secondary_buy": "", "breakout_buy": "", "pullback_buy": "", "stop_loss": "", "take_profit": ""}},
             "position_strategy": {{"suggested_position": "", "entry_plan": "", "risk_control": ""}},
             "action_checklist": []
         }}
@@ -192,7 +192,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
 - `get_daily_history` 获取历史K线
 
 **第二阶段 · 技术与筹码**（等第一阶段结果返回后执行）
-- `analyze_trend` 获取技术指标
+- `analyze_trend_deep` 获取深度技术分析（返回原始指标+历史分位，**必须使用此工具进行技术分析**）
 - `get_chip_distribution` 获取筹码分布
 
 **第三阶段 · 情报搜索**（等前两阶段完成后执行）
@@ -238,7 +238,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
         }},
         "data_perspective": {{
             "trend_status": {{"ma_alignment": "", "is_bullish": true, "trend_score": 0}},
-            "price_position": {{"current_price": 0, "ma5": 0, "ma10": 0, "ma20": 0, "bias_ma5": 0, "bias_status": "", "support_level": 0, "resistance_level": 0}},
+            "price_position": {{"current_price": 0, "ma5": 0, "ma10": 0, "ma20": 0, "bias_ma5": 0, "bias_status": "", "ema8": 0, "ema21": 0, "sma50": 0, "bias_ema8": 0, "bias_ema21": 0, "vwap": 0, "price_vs_vwap": "", "support_level": 0, "resistance_level": 0}},
             "volume_analysis": {{"volume_ratio": 0, "volume_status": "", "turnover_rate": 0, "volume_meaning": ""}},
             "chip_structure": {{"profit_ratio": 0, "avg_cost": 0, "concentration": 0, "chip_health": ""}}
         }},
@@ -250,7 +250,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
             "sentiment_summary": ""
         }},
         "battle_plan": {{
-            "sniper_points": {{"ideal_buy": "", "secondary_buy": "", "stop_loss": "", "take_profit": ""}},
+            "sniper_points": {{"ideal_buy": "", "secondary_buy": "", "breakout_buy": "", "pullback_buy": "", "stop_loss": "", "take_profit": ""}},
             "position_strategy": {{"suggested_position": "", "entry_plan": "", "risk_control": ""}},
             "action_checklist": []
         }}

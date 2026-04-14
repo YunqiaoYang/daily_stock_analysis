@@ -26,7 +26,7 @@ from src.storage import get_db
 from data_provider import DataFetcherManager
 from data_provider.base import normalize_stock_code
 from data_provider.realtime_types import ChipDistribution
-from src.analyzer import GeminiAnalyzer, AnalysisResult, fill_chip_structure_if_needed, fill_price_position_if_needed
+from src.analyzer import GeminiAnalyzer, AnalysisResult, fill_chip_structure_if_needed, fill_price_position_if_needed, fill_enhanced_indicators_if_needed, fill_chan_theory_if_needed
 from src.data.stock_mapping import STOCK_NAME_MAP
 from src.notification import NotificationService, NotificationChannel
 from src.report_language import (
@@ -37,11 +37,15 @@ from src.report_language import (
 from src.search_service import SearchService
 from src.services.social_sentiment_service import SocialSentimentService
 from src.enums import ReportType
+from src.market_context import detect_market
 from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult, USStockMomentumAnalyzer, USMomentumResult
 from src.stock_logger import get_stock_logger
 from src.core.trading_calendar import get_market_for_stock, is_market_open
 from data_provider.us_index_mapping import is_us_stock_code
 from bot.models import BotMessage
+from src.stock_classifier import build_stock_profile, get_profile_description, StockProfile
+from src.chan_analyzer import ChanTheoryAnalyzer, ChanTheoryResult
+from src.analysis_config import get_stock_config, StockTypeConfig
 
 
 logger = logging.getLogger(__name__)
@@ -88,7 +92,9 @@ class StockAnalysisPipeline:
         # 不再单独创建 akshare_fetcher，统一使用 fetcher_manager 获取增强数据
         self.trend_analyzer = StockTrendAnalyzer()  # 技术分析器
         self.us_momentum_analyzer = USStockMomentumAnalyzer()  # 美股动量分析器
+        self.chan_analyzer = ChanTheoryAnalyzer()  # 缠论分析器
         self.analyzer = GeminiAnalyzer(config=self.config)
+        self.enable_chan_theory = getattr(self.config, 'enable_chan_theory', True)  # 启用缠论分析
         self.notifier = NotificationService(source_message=source_message)
         
         # 初始化搜索服务
@@ -102,6 +108,8 @@ class StockAnalysisPipeline:
             searxng_public_instances_enabled=self.config.searxng_public_instances_enabled,
             news_max_age_days=self.config.news_max_age_days,
             news_strategy_profile=getattr(self.config, "news_strategy_profile", "short"),
+            enable_relevance_filter=getattr(self.config, "enable_relevance_filter", True),
+            min_relevance_score=getattr(self.config, "min_relevance_score", 0.3),
         )
         self.stock_logger = get_stock_logger()
         self.news_cache_hours = getattr(self.config, 'news_cache_hours', 4)
@@ -155,8 +163,8 @@ class StockAnalysisPipeline:
         """
         stock_name = code
         try:
-            # 首先获取股票名称
-            stock_name = self.fetcher_manager.get_stock_name(code)
+            if not is_us_stock_code(code):
+                stock_name = self.fetcher_manager.get_stock_name(code) or code
 
             today = date.today()
             # 注意：这里用自然日 date.today() 做“断点续传”判断。
@@ -187,6 +195,88 @@ class StockAnalysisPipeline:
             error_msg = f"获取/保存数据失败: {str(e)}"
             logger.error(f"{stock_name}({code}) {error_msg}")
             return False, error_msg
+
+    @staticmethod
+    def _position_code_candidates(code: str) -> set[str]:
+        """Build comparable code candidates across raw and normalized formats."""
+        raw = str(code or "").strip().upper()
+        if not raw:
+            return set()
+
+        normalized = normalize_stock_code(raw).upper()
+        candidates = {raw, normalized}
+        if normalized.startswith("HK") and normalized[2:].isdigit():
+            candidates.add(normalized[2:])
+        if "." in raw:
+            base, _ = raw.rsplit(".", 1)
+            if base:
+                candidates.add(base)
+        return {candidate for candidate in candidates if candidate}
+
+    @staticmethod
+    def _market_bucket(market: str) -> str:
+        """Collapse SH/SZ into CN so portfolio weights are comparable."""
+        normalized = str(market or "").strip().upper()
+        return "CN" if normalized in ("SH", "SZ") else normalized
+
+    def _get_futu_position_snapshot(self, code: str) -> Optional[Any]:
+        """Find the matching Futu position snapshot for a stock code, if available."""
+        ctx = self.futu_positions_context if isinstance(self.futu_positions_context, dict) else None
+        if not ctx:
+            return None
+
+        snapshots = ctx.get('snapshots') or []
+        target_candidates = self._position_code_candidates(code)
+        if not target_candidates:
+            return None
+
+        for snapshot in snapshots:
+            snapshot_candidates = self._position_code_candidates(getattr(snapshot, 'code', ''))
+            simple_code = str(getattr(snapshot, 'simple_code', '')).strip().upper()
+            if simple_code:
+                snapshot_candidates.add(simple_code)
+            if target_candidates & snapshot_candidates:
+                return snapshot
+
+        return None
+
+    def _build_futu_chip_fallback(self, code: str) -> Optional[Dict[str, Any]]:
+        """Build a chip-like fallback block from Futu position data when chip distribution is unavailable."""
+        snapshot = self._get_futu_position_snapshot(code)
+        if snapshot is None:
+            return None
+
+        ctx = self.futu_positions_context if isinstance(self.futu_positions_context, dict) else {}
+        snapshots = ctx.get('snapshots') or []
+        bucket = self._market_bucket(getattr(snapshot, 'market', ''))
+        same_market_positions = [
+            pos for pos in snapshots
+            if self._market_bucket(getattr(pos, 'market', '')) == bucket
+        ]
+
+        total_market_value = sum(float(getattr(pos, 'market_val', 0.0) or 0.0) for pos in same_market_positions)
+        current_market_value = float(getattr(snapshot, 'market_val', 0.0) or 0.0)
+        cost_price = float(getattr(snapshot, 'cost_price', 0.0) or 0.0)
+        pl_ratio = float(getattr(snapshot, 'pl_ratio', 0.0) or 0.0)
+
+        if pl_ratio >= 10:
+            chip_health = '健康'
+        elif pl_ratio >= -5:
+            chip_health = '一般'
+        else:
+            chip_health = '警惕'
+
+        concentration_display = '持仓参考'
+        if total_market_value > 0:
+            concentration_display = f"仓位 {current_market_value / total_market_value * 100:.1f}%"
+
+        avg_cost_display = f"{cost_price:.2f}" if cost_price > 0 else 'N/A'
+        return {
+            'profit_ratio_display': f"持仓盈亏 {pl_ratio:+.2f}%",
+            'avg_cost_display': avg_cost_display,
+            'concentration_display': concentration_display,
+            'chip_health': chip_health,
+        }
     
     def analyze_stock(self, code: str, report_type: ReportType, query_id: str) -> Optional[AnalysisResult]:
         """
@@ -209,8 +299,7 @@ class StockAnalysisPipeline:
             AnalysisResult 或 None（如果分析失败）
         """
         try:
-            # 获取股票名称（优先从实时行情获取真实名称）
-            stock_name = self.fetcher_manager.get_stock_name(code)
+            stock_name = code
 
             # Step 1: 获取实时行情（量比、换手率等）- 使用统一入口，自动故障切换
             realtime_quote = None
@@ -230,6 +319,12 @@ class StockAnalysisPipeline:
                     logger.info(f"{stock_name}({code}) 实时行情获取失败或已禁用，将使用历史数据进行分析")
             except Exception as e:
                 logger.warning(f"{stock_name}({code}) 获取实时行情失败: {e}")
+
+            # 若实时行情没有带回名称，再做一次回退查询。
+            if not stock_name or stock_name == code:
+                fallback_name = self.fetcher_manager.get_stock_name(code)
+                if fallback_name:
+                    stock_name = fallback_name
 
             # 如果还是没有名称，使用代码作为名称
             if not stock_name:
@@ -290,6 +385,17 @@ class StockAnalysisPipeline:
             except Exception as e:
                 logger.debug(f"{stock_name}({code}) 基本面快照写入失败: {e}")
 
+            # Step 2.5: 股票画像与差异化配置（根据股票类型调整分析参数）
+            stock_profile: Optional[StockProfile] = None
+            stock_config: Optional[StockTypeConfig] = None
+            try:
+                stock_profile = build_stock_profile(code, fundamental_context)
+                stock_config = get_stock_config(stock_profile)
+                profile_desc = get_profile_description(stock_profile)
+                logger.info(f"{stock_name}({code}) 股票画像: {profile_desc}")
+            except Exception as e:
+                logger.warning(f"{stock_name}({code}) 股票画像构建失败: {e}")
+
             # Step 3: 趋势分析（基于交易理念）— 在 Agent 分支之前执行，供两条路径共用
             trend_result: Optional[TrendAnalysisResult] = None
             try:
@@ -315,6 +421,23 @@ class StockAnalysisPipeline:
             except Exception as e:
                 logger.warning(f"{stock_name}({code}) 趋势分析失败: {e}", exc_info=True)
 
+            # Step 3.5: 缠论分析（可选，基于市场结构识别中枢和背驰）
+            chan_result: Optional[ChanTheoryResult] = None
+            if self.enable_chan_theory and historical_bars:
+                try:
+                    chan_result = self.chan_analyzer.analyze(
+                        df, code, stock_config
+                    )
+                    logger.info(
+                        f"{stock_name}({code}) 缠论分析: "
+                        f"中枢={chan_result.hub_count}, "
+                        f"背驰={chan_result.divergence_count}, "
+                        f"趋势={chan_result.trend_status}, "
+                        f"位置={chan_result.current_position}"
+                    )
+                except Exception as e:
+                    logger.warning(f"{stock_name}({code}) 缠论分析失败: {e}", exc_info=True)
+
             if use_agent:
                 logger.info(f"{stock_name}({code}) 启用 Agent 模式进行分析")
                 return self._analyze_with_agent(
@@ -326,6 +449,8 @@ class StockAnalysisPipeline:
                     chip_data,
                     fundamental_context,
                     trend_result,
+                    chan_result,
+                    stock_profile,
                 )
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
@@ -430,12 +555,21 @@ class StockAnalysisPipeline:
                 result.change_pct = realtime_data.get('change_pct')
 
             # Step 7.6: chip_structure fallback (Issue #589)
-            if result and chip_data:
-                fill_chip_structure_if_needed(result, chip_data)
+            fallback_chip_data = chip_data or self._build_futu_chip_fallback(code)
+            if result and fallback_chip_data:
+                fill_chip_structure_if_needed(result, fallback_chip_data)
 
             # Step 7.7: price_position fallback
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
+
+            # Step 7.8: enhanced_indicators fallback (KDJ, Bollinger, ATR, broker_queue, weekly, sector)
+            if result:
+                fill_enhanced_indicators_if_needed(result, trend_result)
+
+            # Step 7.9: chan_theory fallback (缠论分析结果)
+            if result:
+                fill_chan_theory_if_needed(result, chan_result, stock_profile)
 
             # Step 8: 保存分析历史记录
             if result:
@@ -479,7 +613,7 @@ class StockAnalysisPipeline:
         context: Dict[str, Any],
         realtime_quote,
         chip_data: Optional[ChipDistribution],
-        trend_result: Optional[TrendAnalysisResult],
+        trend_result: Optional[TrendAnalysisResult | USMomentumResult],
         stock_name: str = "",
         fundamental_context: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
@@ -500,7 +634,7 @@ class StockAnalysisPipeline:
         """
         enhanced = context.copy()
         enhanced["report_language"] = normalize_report_language(getattr(self.config, "report_language", "zh"))
-        enhanced['market_mode'] = 'us' if is_us_stock_code(context.get('code', '')) else 'cn'
+        enhanced['market_mode'] = detect_market(context.get('code', ''))
         
         # 添加股票名称
         if stock_name:
@@ -544,7 +678,91 @@ class StockAnalysisPipeline:
             }
         
         # 添加趋势分析结果
-        if trend_result:
+        if isinstance(trend_result, USMomentumResult):
+            enhanced['market_mode'] = 'us'
+            enhanced['trend_analysis'] = {
+                'trend_status': trend_result.trend_status.value,
+                'ma_alignment': trend_result.ma_alignment,
+                'trend_strength': trend_result.trend_strength,
+                'ema8': trend_result.ema8,
+                'ema21': trend_result.ema21,
+                'sma50': trend_result.sma50,
+                'bias_ema8': trend_result.bias_ema8,
+                'bias_ema21': trend_result.bias_ema21,
+                'atr_14': trend_result.atr_14,
+                'atr_stop_loss': trend_result.atr_stop_loss,
+                'atr_ratio': trend_result.atr_ratio,
+                'vwap': trend_result.vwap,
+                'price_vs_vwap': trend_result.price_vs_vwap,
+                'volume_status': trend_result.volume_status.value,
+                'volume_ratio_10d': trend_result.volume_ratio_10d,
+                'volume_trend': trend_result.volume_trend,
+                'is_breakout': trend_result.is_breakout,
+                'breakout_level': trend_result.breakout_level,
+                'is_new_high': trend_result.is_new_high,
+                'consolidation_days': trend_result.consolidation_days,
+                'has_pinbar': trend_result.has_pinbar,
+                'has_engulfing': trend_result.has_engulfing,
+                'buy_mode': trend_result.buy_mode.value,
+                'buy_signal': trend_result.buy_signal.value,
+                'signal_score': trend_result.signal_score,
+                'signal_reasons': trend_result.signal_reasons,
+                'risk_factors': trend_result.risk_factors,
+                'rsi_14': trend_result.rsi_14,
+                'in_momentum_zone': trend_result.in_momentum_zone,
+            }
+        elif isinstance(trend_result, TrendAnalysisResult):
+            # P0/P1 新增指标数据
+            kdj_info = {}
+            if trend_result.kdj_k:
+                kdj_info = {
+                    'k': trend_result.kdj_k,
+                    'd': trend_result.kdj_d,
+                    'j': trend_result.kdj_j,
+                    'status': trend_result.kdj_status.value if trend_result.kdj_status else 'N/A',
+                    'signal': trend_result.kdj_signal or '',
+                }
+            bollinger_info = {}
+            if trend_result.bb_upper:
+                bollinger_info = {
+                    'upper': trend_result.bb_upper,
+                    'middle': trend_result.bb_middle,
+                    'lower': trend_result.bb_lower,
+                    'width': trend_result.bb_width,
+                    'position': trend_result.bb_position,
+                    'status': trend_result.bollinger_status.value if trend_result.bollinger_status else 'NORMAL',
+                    'signal': trend_result.bollinger_signal or '',
+                }
+            atr_info = {}
+            if trend_result.atr_14:
+                atr_info = {
+                    'atr': trend_result.atr_14,
+                    'ratio': trend_result.atr_ratio,
+                    'thresholds': trend_result.adaptive_thresholds or {},
+                }
+            broker_info = {}
+            if trend_result.broker_queue_signal:
+                broker_info = {
+                    'status': trend_result.broker_queue_signal,
+                    'imbalance': trend_result.broker_queue_imbalance,
+                    'broker_status': trend_result.broker_queue_status.value if trend_result.broker_queue_status else 'NEUTRAL',
+                }
+            weekly_info = {}
+            if trend_result.weekly_trend_confirmed is not None:
+                weekly_info = {
+                    'confirmed': trend_result.weekly_trend_confirmed,
+                    'status': trend_result.weekly_trend_signal or '',
+                    'trend': trend_result.weekly_trend_status.value if trend_result.weekly_trend_status else 'CONSOLIDATION',
+                    'strength': trend_result.weekly_trend_strength,
+                }
+            sector_info = {}
+            if trend_result.sector_name:
+                sector_info = {
+                    'name': trend_result.sector_name,
+                    'correlation': trend_result.sector_correlation,
+                    'strength': trend_result.relative_strength or '',
+                }
+
             enhanced['trend_analysis'] = {
                 'trend_status': trend_result.trend_status.value,
                 'ma_alignment': trend_result.ma_alignment,
@@ -557,11 +775,29 @@ class StockAnalysisPipeline:
                 'signal_score': trend_result.signal_score,
                 'signal_reasons': trend_result.signal_reasons,
                 'risk_factors': trend_result.risk_factors,
+                # P0/P1 新增指标
+                'kdj': kdj_info,
+                'bollinger': bollinger_info,
+                'atr': atr_info,
+                'broker_queue': broker_info,
+                'weekly': weekly_info,
+                'sector': sector_info,
+                # MACD/RSI 原始数据
+                'macd_dif': trend_result.macd_dif,
+                'macd_dea': trend_result.macd_dea,
+                'macd_bar': trend_result.macd_bar,
+                'macd_status': trend_result.macd_status.value if trend_result.macd_status else 'BULLISH',
+                'macd_signal': trend_result.macd_signal or '',
+                'rsi_6': trend_result.rsi_6,
+                'rsi_12': trend_result.rsi_12,
+                'rsi_24': trend_result.rsi_24,
+                'rsi_status': trend_result.rsi_status.value if trend_result.rsi_status else 'NEUTRAL',
+                'rsi_signal': trend_result.rsi_signal or '',
             }
 
         # Issue #234: Override today with realtime OHLC + trend MA for intraday analysis
         # Guard: trend_result.ma5 > 0 ensures MA calculation succeeded (data sufficient)
-        if realtime_quote and trend_result and trend_result.ma5 > 0:
+        if realtime_quote and isinstance(trend_result, TrendAnalysisResult) and trend_result.ma5 > 0:
             price = getattr(realtime_quote, 'price', None)
             if price is not None and price > 0:
                 yesterday_close = None
@@ -627,40 +863,6 @@ class StockAnalysisPipeline:
             context.get('code', ''), enhanced.get('stock_name', stock_name)
         )
 
-        if trend_result and isinstance(trend_result, USMomentumResult):
-            enhanced['market_mode'] = 'us'
-            enhanced['trend_analysis'] = {
-                'trend_status': trend_result.trend_status.value,
-                'ma_alignment': trend_result.ma_alignment,
-                'trend_strength': trend_result.trend_strength,
-                'ema8': trend_result.ema8,
-                'ema21': trend_result.ema21,
-                'sma50': trend_result.sma50,
-                'bias_ema8': trend_result.bias_ema8,
-                'bias_ema21': trend_result.bias_ema21,
-                'atr_14': trend_result.atr_14,
-                'atr_stop_loss': trend_result.atr_stop_loss,
-                'atr_ratio': trend_result.atr_ratio,
-                'vwap': trend_result.vwap,
-                'price_vs_vwap': trend_result.price_vs_vwap,
-                'volume_status': trend_result.volume_status.value,
-                'volume_ratio_10d': trend_result.volume_ratio_10d,
-                'volume_trend': trend_result.volume_trend,
-                'is_breakout': trend_result.is_breakout,
-                'breakout_level': trend_result.breakout_level,
-                'is_new_high': trend_result.is_new_high,
-                'consolidation_days': trend_result.consolidation_days,
-                'has_pinbar': trend_result.has_pinbar,
-                'has_engulfing': trend_result.has_engulfing,
-                'buy_mode': trend_result.buy_mode.value,
-                'buy_signal': trend_result.buy_signal.value,
-                'signal_score': trend_result.signal_score,
-                'signal_reasons': trend_result.signal_reasons,
-                'risk_factors': trend_result.risk_factors,
-                'rsi_14': trend_result.rsi_14,
-                'in_momentum_zone': trend_result.in_momentum_zone,
-            }
-
         if getattr(self, 'futu_positions_context', None):
             ctx = self.futu_positions_context
             if isinstance(ctx, dict):
@@ -680,6 +882,14 @@ class StockAnalysisPipeline:
                 enhanced['futu_positions_market'] = ref_market
                 if ctx.get('changes_markdown'):
                     enhanced['futu_position_changes'] = ctx['changes_markdown']
+                if ctx.get('recent_orders'):
+                    trade_history = tracker.format_recent_orders_markdown(
+                        ctx['recent_orders'],
+                        ref_market,
+                        stock_code=stock_code,
+                    )
+                    if trade_history:
+                        enhanced['futu_trade_history'] = trade_history
                 if ctx.get('trade_review_prompt'):
                     enhanced['futu_trade_review_prompt'] = ctx['trade_review_prompt']
             else:
@@ -749,15 +959,17 @@ class StockAnalysisPipeline:
         return enriched_context
 
     def _analyze_with_agent(
-        self, 
-        code: str, 
-        report_type: ReportType, 
+        self,
+        code: str,
+        report_type: ReportType,
         query_id: str,
         stock_name: str,
         realtime_quote: Any,
         chip_data: Optional[ChipDistribution],
         fundamental_context: Optional[Dict[str, Any]] = None,
         trend_result: Optional[TrendAnalysisResult] = None,
+        chan_result: Optional[ChanTheoryResult] = None,
+        stock_profile: Optional[StockProfile] = None,
     ) -> Optional[AnalysisResult]:
         """
         使用 Agent 模式分析单只股票。
@@ -784,6 +996,10 @@ class StockAnalysisPipeline:
                 initial_context["chip_distribution"] = self._safe_to_dict(chip_data)
             if trend_result:
                 initial_context["trend_result"] = self._safe_to_dict(trend_result)
+            if chan_result:
+                initial_context["chan_theory_result"] = chan_result.to_dict()
+            if stock_profile:
+                initial_context["stock_profile"] = stock_profile.to_dict()
 
             # Agent path: inject social sentiment as news_context so both
             # executor (_build_user_message) and orchestrator (ctx.set_data)
@@ -824,12 +1040,21 @@ class StockAnalysisPipeline:
                         missing,
                     )
             # chip_structure fallback (Issue #589), before save_analysis_history
-            if result and chip_data:
-                fill_chip_structure_if_needed(result, chip_data)
+            fallback_chip_data = chip_data or self._build_futu_chip_fallback(code)
+            if result and fallback_chip_data:
+                fill_chip_structure_if_needed(result, fallback_chip_data)
 
             # price_position fallback (same as non-agent path Step 7.7)
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
+
+            # enhanced_indicators fallback (same as non-agent path Step 7.8)
+            if result:
+                fill_enhanced_indicators_if_needed(result, trend_result)
+
+            # chan_theory fallback (same as non-agent path Step 7.9)
+            if result:
+                fill_chan_theory_if_needed(result, chan_result, stock_profile)
 
             resolved_stock_name = result.name if result and result.name else stock_name
 
@@ -1266,7 +1491,7 @@ class StockAnalysisPipeline:
         stock_codes: Optional[List[str]] = None,
         dry_run: bool = False,
         send_notification: bool = True,
-        futu_positions_context: Optional[str] = None,
+        futu_positions_context: Optional[Dict[str, Any] | str] = None,
         merge_notification: bool = False
     ) -> List[AnalysisResult]:
         """

@@ -74,11 +74,15 @@ _MARKET_GUIDELINES = {
     "hk": {
         "zh": (
             "- 本次分析对象为 **港股**（香港交易所上市股票）。\n"
-            "- 港股无涨跌停限制，支持 T+0 交易，需关注港币汇率、南北向资金流及联交所特有规则。"
+            "- 港股无涨跌停限制，支持 T+0 交易，需关注港币汇率、南向资金、隔夜跳空风险及联交所特有规则。\n"
+            "- 分析时不要套用 A 股的跌停承接、T+1 锁仓等叙事；止损与仓位建议要考虑港股高波动和流动性分层。\n"
+            "- 若标的是 ETF、杠杆/反向产品、牛熊证、认股证或其他结构化产品，不要把 PE/PB/公司财报当成核心依据，应优先分析跟踪标的、路径损耗、溢折价与成交活跃度。"
         ),
         "en": (
             "- This analysis covers a **Hong Kong stock** (listed on HKEX).\n"
-            "- HK stocks have no daily price limits, allow T+0 trading. Consider HKD FX, Southbound/Northbound flows, and HKEX-specific rules."
+            "- HK stocks have no daily price limits and allow T+0 trading. Consider HKD FX, Southbound flows, overnight gap risk, and HKEX-specific rules.\n"
+            "- Do not blindly reuse A-share narratives like daily-limit support or T+1 lock-in; position sizing and stops must reflect HK volatility and liquidity tiers.\n"
+            "- For ETFs, leveraged/inverse products, CBBCs, warrants, or other structured products, do not rely on PE/PB or issuer earnings as the core thesis. Focus on the tracked asset, decay, premium/discount, and trading liquidity instead."
         ),
     },
     "us": {

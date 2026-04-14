@@ -461,6 +461,7 @@ class Config:
     anthropic_api_keys: List[str] = field(default_factory=list)
     openai_api_keys: List[str] = field(default_factory=list)
     deepseek_api_keys: List[str] = field(default_factory=list)
+    minimax_llm_api_keys: List[str] = field(default_factory=list)  # MiniMax LLM API Keys (独立于搜索用 MINIMAX_API_KEYS)
 
     # Legacy single-key fields (kept for backward compatibility; gemini_api_keys[0] when set)
     gemini_api_key: Optional[str] = None
@@ -486,6 +487,12 @@ class Config:
     openai_vision_model: Optional[str] = None  # Deprecated: use VISION_MODEL instead
     openai_temperature: float = 0.7  # OpenAI 温度参数（0.0-2.0，默认0.7）
 
+    # MiniMax LLM API（OpenAI 兼容格式，独立于搜索 API）
+    minimax_llm_api_key: Optional[str] = None  # Legacy single-key（MINIMAX_LLM_API_KEY）
+    minimax_llm_base_url: Optional[str] = None  # 如: https://api.minimax.io/v1
+    minimax_llm_model: str = "MiniMax-M2.7"  # MiniMax LLM 模型
+    minimax_llm_temperature: float = 1.0  # MiniMax 推荐 1.0
+
     # === Vision 配置 ===
     # VISION_MODEL: litellm model string used for image understanding calls.
     # Fallback chain: VISION_MODEL → OPENAI_VISION_MODEL → gemini/gemini-2.0-flash
@@ -509,6 +516,8 @@ class Config:
     # === 新闻与分析筛选配置 ===
     news_max_age_days: int = 3   # 新闻最大时效（天）
     news_strategy_profile: str = "short"  # 新闻窗口策略档位：ultra_short/short/medium/long
+    enable_relevance_filter: bool = True  # 是否启用新闻相关性过滤（排除无关热门新闻）
+    min_relevance_score: float = 0.3  # 相关性过滤最低分数阈值
     bias_threshold: float = 5.0  # 乖离率阈值（%），超过此值提示不追高
 
     # === Agent 模式配置 ===
@@ -531,6 +540,12 @@ class Config:
     agent_event_monitor_enabled: bool = False  # Enable periodic event-driven alert checks in schedule mode
     agent_event_monitor_interval_minutes: int = 5  # Polling interval for event monitor background checks
     agent_event_alert_rules_json: str = ""  # JSON array of serialized EventMonitor rules
+
+    # === LLM优化与超短线策略配置 ===
+    ultra_short_term_enabled: bool = True  # 启用美股超短线分析
+    ultra_short_term_analysis_mode: str = "combined"  # 分析模式: intraday(纯技术) / combined(技术+情绪+新闻)
+    skip_decision_agent_threshold: int = 75  # 规则化评分达到此阈值时跳过DecisionAgent
+    enable_decision_skip: bool = True  # 启用决策跳过（当规则化分析足够时）
 
     # === 通知配置（可同时配置多个，全部推送）===
     
@@ -914,6 +929,14 @@ class Config:
             if _single_deepseek:
                 deepseek_api_keys = [_single_deepseek]
 
+        # MINIMAX_LLM_API_KEYS > MINIMAX_LLM_API_KEY
+        _minimax_llm_keys_raw = os.getenv('MINIMAX_LLM_API_KEYS', '')
+        minimax_llm_api_keys = [k.strip() for k in _minimax_llm_keys_raw.split(',') if k.strip()]
+        if not minimax_llm_api_keys:
+            _single_minimax_llm = os.getenv('MINIMAX_LLM_API_KEY', '').strip()
+            if _single_minimax_llm:
+                minimax_llm_api_keys = [_single_minimax_llm]
+
         # LITELLM_MODEL: explicit config takes precedence; else infer from available keys
         litellm_model = os.getenv('LITELLM_MODEL', '').strip()
         if not litellm_model:
@@ -926,6 +949,8 @@ class Config:
                 litellm_model = f'anthropic/{_anthropic_model_name}'
             elif deepseek_api_keys:
                 litellm_model = 'deepseek/deepseek-chat'
+            elif minimax_llm_api_keys:
+                litellm_model = 'minimax/MiniMax-M2.7'
             elif openai_api_keys:
                 # For openai-compatible models, add prefix only if not already prefixed
                 if '/' not in _openai_model_name:
@@ -1090,6 +1115,7 @@ class Config:
             anthropic_api_keys=anthropic_api_keys,
             openai_api_keys=openai_api_keys,
             deepseek_api_keys=deepseek_api_keys,
+            minimax_llm_api_keys=minimax_llm_api_keys,
             gemini_api_key=os.getenv('GEMINI_API_KEY'),
             gemini_model=os.getenv('GEMINI_MODEL', 'gemini-3-flash-preview'),
             gemini_model_fallback=os.getenv('GEMINI_MODEL_FALLBACK', 'gemini-2.5-flash'),
@@ -1114,6 +1140,11 @@ class Config:
             openai_model=os.getenv('OPENAI_MODEL', 'gpt-4o-mini'),
             openai_vision_model=os.getenv('OPENAI_VISION_MODEL') or None,
             openai_temperature=parse_env_float(os.getenv('OPENAI_TEMPERATURE'), 0.7, field_name='OPENAI_TEMPERATURE'),
+            # MiniMax LLM API
+            minimax_llm_api_key=os.getenv('MINIMAX_LLM_API_KEY') or None,
+            minimax_llm_base_url=os.getenv('MINIMAX_LLM_BASE_URL') or None,
+            minimax_llm_model=os.getenv('MINIMAX_LLM_MODEL', 'MiniMax-M2.7'),
+            minimax_llm_temperature=parse_env_float(os.getenv('MINIMAX_LLM_TEMPERATURE'), 1.0, field_name='MINIMAX_LLM_TEMPERATURE'),
             # Vision model: VISION_MODEL > OPENAI_VISION_MODEL (alias) > default
             vision_model=(
                 os.getenv('VISION_MODEL')
@@ -1134,6 +1165,8 @@ class Config:
             news_strategy_profile=cls._parse_news_strategy_profile(
                 os.getenv('NEWS_STRATEGY_PROFILE', 'short')
             ),
+            enable_relevance_filter=os.getenv('ENABLE_RELEVANCE_FILTER', 'true').lower() not in ('false', '0', 'no'),
+            min_relevance_score=parse_env_float(os.getenv('MIN_RELEVANCE_SCORE'), 0.3, field_name='MIN_RELEVANCE_SCORE', minimum=0.0, maximum=1.0),
             bias_threshold=parse_env_float(os.getenv('BIAS_THRESHOLD'), 5.0, field_name='BIAS_THRESHOLD', minimum=1.0),
             agent_litellm_model=agent_litellm_model,
             agent_mode=os.getenv('AGENT_MODE', 'false').lower() == 'true',
@@ -2136,6 +2169,8 @@ def get_api_keys_for_model(model: str, config: Config) -> List[str]:
         return [k for k in config.deepseek_api_keys if k and len(k) >= 8]
     if provider == "openai":
         return [k for k in config.openai_api_keys if k and len(k) >= 8]
+    if provider == "minimax":
+        return [k for k in config.minimax_llm_api_keys if k and len(k) >= 8]
     # Other LiteLLM-native providers – API key resolved from env vars
     return []
 
@@ -2149,6 +2184,10 @@ def extra_litellm_params(model: str, config: Config) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
     # deepseek/ provider: litellm auto-resolves api_base, no manual override needed
     if model.startswith("deepseek/"):
+        return params
+    if model.startswith("minimax/"):
+        if config.minimax_llm_base_url:
+            params["api_base"] = config.minimax_llm_base_url
         return params
     if model.startswith("openai/") or "/" not in model:
         if config.openai_base_url:

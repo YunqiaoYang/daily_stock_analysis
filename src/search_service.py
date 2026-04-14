@@ -12,7 +12,9 @@ A股自选股智能分析系统 - 搜索服务模块
 """
 
 import logging
+import os
 import re
+import subprocess
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -1041,6 +1043,155 @@ class MiniMaxSearchProvider(BaseSearchProvider):
             return '未知来源'
 
 
+class MCPWebSearchProvider(BaseSearchProvider):
+    """
+    MCP Web Search Provider - 通过 Claude Code MCP 工具执行 MiniMax web search
+
+    这个 Provider 通过 subprocess 调用 Claude CLI 来执行 MCP web_search 工具。
+    适用于已经配置了 mcp__MiniMax__web_search MCP 工具的环境。
+
+    注意：此 Provider 不使用传统 API Key，而是依赖 Claude Code MCP 工具配置。
+    """
+
+    def __init__(self):
+        super().__init__([], "MCPWebSearch")
+        self._check_claude_available()
+
+    def _check_claude_available(self) -> None:
+        """检查 Claude CLI 是否可用"""
+        import shutil
+        self._claude_path = shutil.which("claude")
+        self._mcp_available = self._claude_path is not None
+
+    @property
+    def is_available(self) -> bool:
+        """检查 MCP provider 是否可用"""
+        return self._mcp_available
+
+    def _do_search(self, query: str, api_key: str = None, max_results: int = 5, days: int = 7) -> SearchResponse:
+        """
+        通过 Claude Code MCP 工具执行 web search
+
+        Args:
+            query: 搜索查询
+            api_key: 不使用（保留参数兼容性）
+            max_results: 最大结果数
+            days: 时间范围（天数）
+
+        Returns:
+            SearchResponse 对象
+        """
+        if not self._mcp_available:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="Claude CLI 未安装或不在 PATH 中",
+            )
+
+        try:
+            import json
+
+            # 构建 MCP 工具调用命令
+            # 使用 claude -p 执行一次性任务并调用 MCP 工具
+            mcp_cmd = [
+                self._claude_path,
+                "-p",
+                "--output-format", "json",
+                "--mcp", "mcp__MiniMax__web_search",
+                "--",
+                f'{{"query": "{query}"}}'
+            ]
+
+            # 执行命令
+            result = subprocess.run(
+                mcp_cmd,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env={**os.environ, "NO_COLOR": "1"},
+            )
+
+            if result.returncode != 0:
+                logger.warning(f"[MCPWebSearch] Claude CLI 执行失败: {result.stderr}")
+                return SearchResponse(
+                    query=query,
+                    results=[],
+                    provider=self.name,
+                    success=False,
+                    error_message=f"MCP 调用失败: {result.stderr[:200]}",
+                )
+
+            # 解析 JSON 输出
+            try:
+                output = json.loads(result.stdout)
+            except json.JSONDecodeError:
+                logger.warning(f"[MCPWebSearch] JSON 解析失败: {result.stdout[:200]}")
+                return SearchResponse(
+                    query=query,
+                    results=[],
+                    provider=self.name,
+                    success=False,
+                    error_message="MCP 返回结果 JSON 解析失败",
+                )
+
+            # 提取搜索结果
+            # MiniMax MCP 返回格式: {"organic": [{"title": ..., "snippet": ..., "link": ..., "date": ...}]}
+            organic_results = output.get("organic", [])
+            search_results = []
+
+            for item in organic_results[:max_results]:
+                # 跳过无效结果
+                if not item.get("title"):
+                    continue
+
+                search_results.append(SearchResult(
+                    title=item.get("title", ""),
+                    snippet=item.get("snippet", ""),
+                    url=item.get("link", ""),
+                    source=self._extract_domain(item.get("link", "")),
+                    published_date=item.get("date"),
+                ))
+
+            return SearchResponse(
+                query=query,
+                results=search_results,
+                provider=self.name,
+                success=True,
+            )
+
+        except subprocess.TimeoutExpired:
+            logger.warning("[MCPWebSearch] 执行超时")
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="MCP 调用超时（30秒）",
+            )
+        except Exception as e:
+            logger.warning(f"[MCPWebSearch] 执行异常: {e}")
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=f"MCP 调用异常: {str(e)[:200]}",
+            )
+
+    @staticmethod
+    def _extract_domain(url: str) -> str:
+        """Extract domain from URL as source label."""
+        try:
+            from urllib.parse import urlparse
+            parsed = urlparse(url)
+            domain = parsed.netloc.replace('www.', '')
+            return domain or '未知来源'
+        except Exception:
+            return '未知来源'
+
+
 class BraveSearchProvider(BaseSearchProvider):
     """
     Brave Search 搜索引擎
@@ -1659,6 +1810,8 @@ class SearchService:
         searxng_public_instances_enabled: bool = True,
         news_max_age_days: int = 3,
         news_strategy_profile: str = "short",
+        enable_relevance_filter: bool = True,
+        min_relevance_score: float = 0.3,
     ):
         """
         初始化搜索服务
@@ -1673,6 +1826,8 @@ class SearchService:
             searxng_public_instances_enabled: 未配置自建实例时，是否自动使用公共 SearXNG 实例
             news_max_age_days: 新闻最大时效（天）
             news_strategy_profile: 新闻窗口策略档位（ultra_short/short/medium/long）
+            enable_relevance_filter: 是否启用相关性过滤（排除无关热门新闻）
+            min_relevance_score: 相关性过滤最低分数阈值
         """
         self._providers: List[BaseSearchProvider] = []
         self.news_max_age_days = max(1, news_max_age_days)
@@ -1690,6 +1845,15 @@ class SearchService:
         self.news_profile_days = NEWS_STRATEGY_WINDOWS.get(
             self.news_strategy_profile,
             NEWS_STRATEGY_WINDOWS["short"],
+        )
+
+        # 相关性过滤配置
+        self.enable_relevance_filter = enable_relevance_filter
+        self.min_relevance_score = min_relevance_score
+        logger.info(
+            "相关性过滤配置: enabled=%s, min_score=%.1f",
+            self.enable_relevance_filter,
+            self.min_relevance_score,
         )
 
         # 初始化搜索引擎（按优先级排序）
@@ -1729,6 +1893,12 @@ class SearchService:
                 logger.info("已配置 SearXNG 搜索，共 %s 个自建实例", len(searxng_base_urls))
             else:
                 logger.info("已启用 SearXNG 公共实例自动发现模式")
+
+        # 7. MCP Web Search（通过 Claude Code MCP 工具调用 MiniMax 搜索）
+        mcp_provider = MCPWebSearchProvider()
+        if mcp_provider.is_available:
+            self._providers.append(mcp_provider)
+            logger.info("已启用 MCP Web Search（Claude Code MCP 工具）")
 
         if not self._providers:
             logger.warning("未配置任何搜索能力，新闻搜索功能将不可用")
@@ -2114,7 +2284,94 @@ class SearchService:
             error_message=response.error_message,
             search_time=response.search_time,
         )
-    
+
+    def _filter_by_relevance(
+        self,
+        results: List[SearchResult],
+        stock_name: str,
+        stock_code: str,
+        min_score: float = 0.3
+    ) -> List[SearchResult]:
+        """
+        按语义相关性过滤搜索结果，排除无关热门新闻。
+
+        计分规则：
+        - 股票名称在标题中：+0.5
+        - 股票代码在标题/摘要中：+0.3
+        - 股票名称在摘要中：+0.2
+        - 排除关键词命中：-0.5
+
+        Args:
+            results: 搜索结果列表
+            stock_name: 股票名称
+            stock_code: 股票代码
+            min_score: 最低相关性分数阈值
+
+        Returns:
+            过滤后的搜索结果列表
+        """
+        if not results:
+            return results
+
+        # 标准化股票代码（去除HK前缀等）
+        normalized_code = stock_code.lower().replace('hk', '').replace('us', '').strip()
+
+        # 定义常见无关关键词（用于港股/美股搜索）
+        irrelevant_keywords = {
+            'hk', 'hk00709', 'hk00001', 'hk00700',
+            'catl', '宁德时代', 'ubs', '美联储', '降息', 'A股',
+            'index', 'market', 'nasdaq', 'dow jones',
+            'warren buffett', 'berkshire', 'fed', 'rate hike',
+        }
+
+        filtered: List[SearchResult] = []
+
+        for item in results:
+            title_lower = item.title.lower()
+            snippet_lower = item.snippet.lower()
+            code_lower = stock_code.lower()
+            name_lower = stock_name.lower()
+
+            score = 0.0
+
+            # 股票名称在标题中
+            if name_lower in title_lower:
+                score += 0.5
+
+            # 股票代码在标题或摘要中
+            if code_lower in title_lower or code_lower in snippet_lower:
+                score += 0.3
+            elif normalized_code in title_lower or normalized_code in snippet_lower:
+                score += 0.2
+
+            # 股票名称在摘要中
+            if name_lower in snippet_lower:
+                score += 0.2
+
+            # 排除无关关键词惩罚
+            for keyword in irrelevant_keywords:
+                if keyword in title_lower or keyword in snippet_lower:
+                    # 如果标题中有公司名称的特殊变体，但实际上是无关的
+                    if keyword == 'catl' and '商汤' in name_lower:
+                        score -= 0.5
+                    elif keyword == '宁德时代' and '商汤' in name_lower:
+                        score -= 0.5
+
+            if score >= min_score:
+                filtered.append(item)
+
+        if len(filtered) < len(results):
+            logger.info(
+                "[相关性过滤] stock=%s(%s), total=%s, kept=%s (min_score=%.1f)",
+                stock_name,
+                stock_code,
+                len(results),
+                len(filtered),
+                min_score,
+            )
+
+        return filtered
+
     def search_stock_news(
         self,
         stock_code: str,
@@ -2318,57 +2575,92 @@ class SearchService:
         is_index_etf = self.is_index_or_etf(stock_code, stock_name)
 
         if is_foreign:
+            # 港股/美股搜索query优化：使用市场前缀增强识别，添加排除关键词
+            # 判断是港股还是美股
+            is_hk = stock_code.lower().startswith('hk') or (
+                stock_code.isdigit() and len(stock_code) == 5
+            )
+            is_us = not is_hk and (
+                stock_code.replace('.', '').isalpha() or
+                '.' in stock_code
+            )
+
+            if is_hk:
+                # 港股：使用 HK:前缀，排除无关热门新闻
+                latest_news_query = f"HK:{stock_code} {stock_name} stock news -CATL -宁德时代 -UBS -美联储 -降息 -A股"
+                market_analysis_query = f"{stock_name} HK:{stock_code} analyst rating target price"
+                risk_check_query = (
+                    f"{stock_name} {stock_code} index performance tracking error"
+                    if is_index_etf else f"{stock_name} risk insider selling lawsuit litigation -CATL"
+                )
+                earnings_query = (
+                    f"{stock_name} {stock_code} index performance composition"
+                    if is_index_etf else f"{stock_name} earnings revenue profit growth forecast"
+                )
+                industry_query = (
+                    f"{stock_name} {stock_code} index sector allocation holdings"
+                    if is_index_etf else f"{stock_name} industry competitors market share"
+                )
+            else:
+                # 美股：使用股票代码格式，添加引号避免匹配其他公司
+                latest_news_query = f'"{stock_name}" {stock_code} stock news -market -index -Warren Buffett -Fed -rate'
+                market_analysis_query = f'"{stock_name}" analyst rating target price report'
+                risk_check_query = (
+                    f"{stock_name} {stock_code} index performance outlook tracking error"
+                    if is_index_etf else f'"{stock_name}" risk insider selling lawsuit litigation'
+                )
+                earnings_query = (
+                    f"{stock_name} {stock_code} index performance composition outlook"
+                    if is_index_etf else f'"{stock_name}" earnings revenue profit growth forecast'
+                )
+                industry_query = (
+                    f"{stock_name} {stock_code} index sector allocation holdings"
+                    if is_index_etf else f'"{stock_name}" industry competitors market share outlook'
+                )
+
             search_dimensions = [
                 {
                     'name': 'latest_news',
-                    'query': f"{stock_name} {stock_code} latest news events",
+                    'query': latest_news_query,
                     'desc': '最新消息',
                     'tavily_topic': 'news',
                     'strict_freshness': True,
                 },
                 {
                     'name': 'market_analysis',
-                    'query': f"{stock_name} analyst rating target price report",
+                    'query': market_analysis_query,
                     'desc': '机构分析',
                     'tavily_topic': None,
                     'strict_freshness': False,
                 },
                 {
                     'name': 'risk_check',
-                    'query': (
-                        f"{stock_name} {stock_code} index performance outlook tracking error"
-                        if is_index_etf else f"{stock_name} risk insider selling lawsuit litigation"
-                    ),
+                    'query': risk_check_query,
                     'desc': '风险排查',
                     'tavily_topic': None if is_index_etf else 'news',
                     'strict_freshness': not is_index_etf,
                 },
                 {
                     'name': 'earnings',
-                    'query': (
-                        f"{stock_name} {stock_code} index performance composition outlook"
-                        if is_index_etf else f"{stock_name} earnings revenue profit growth forecast"
-                    ),
+                    'query': earnings_query,
                     'desc': '业绩预期',
                     'tavily_topic': None,
                     'strict_freshness': False,
                 },
                 {
                     'name': 'industry',
-                    'query': (
-                        f"{stock_name} {stock_code} index sector allocation holdings"
-                        if is_index_etf else f"{stock_name} industry competitors market share outlook"
-                    ),
+                    'query': industry_query,
                     'desc': '行业分析',
                     'tavily_topic': None,
                     'strict_freshness': False,
                 },
             ]
         else:
+            # A股搜索query优化：去除"重大"等宽泛词，添加市场前缀增强识别
             search_dimensions = [
                 {
                     'name': 'latest_news',
-                    'query': f"{stock_name} {stock_code} 最新 新闻 重大 事件",
+                    'query': f"{stock_name} ({stock_code}) 新闻 公告 动态",
                     'desc': '最新消息',
                     'tavily_topic': 'news',
                     'strict_freshness': True,
@@ -2472,6 +2764,26 @@ class SearchService:
                     response,
                     max_results=target_per_dimension,
                 )
+
+            # 应用相关性过滤（排除无关热门新闻）
+            if self.enable_relevance_filter and filtered_response.success and filtered_response.results:
+                relevance_filtered = self._filter_by_relevance(
+                    filtered_response.results,
+                    stock_name=stock_name,
+                    stock_code=stock_code,
+                    min_score=self.min_relevance_score,
+                )
+                # 如果相关性过滤后还有结果，使用过滤后的结果
+                if relevance_filtered:
+                    filtered_response = SearchResponse(
+                        query=filtered_response.query,
+                        results=relevance_filtered,
+                        provider=filtered_response.provider,
+                        success=filtered_response.success,
+                        error_message=filtered_response.error_message,
+                        search_time=filtered_response.search_time,
+                    )
+
             results[dim['name']] = filtered_response
             search_count += 1
             
@@ -2767,6 +3079,8 @@ def get_search_service() -> SearchService:
                     searxng_public_instances_enabled=config.searxng_public_instances_enabled,
                     news_max_age_days=config.news_max_age_days,
                     news_strategy_profile=getattr(config, "news_strategy_profile", "short"),
+                    enable_relevance_filter=getattr(config, "enable_relevance_filter", True),
+                    min_relevance_score=getattr(config, "min_relevance_score", 0.3),
                 )
     
     return _search_service

@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
 
+- [新功能] 分析器配置化 — 新增 `src/analysis_config.py` 模块和 `strategies/analysis_config.yaml` 配置文件，支持评分权重、信号阈值、技术指标参数的自定义配置，提供 `aggressive`（激进）、`conservative`（保守）、`default`（均衡）三种评分风格。
+- [新功能] ATR 自适应阈值 — 基于 ATR 波动率动态调整买入信号阈值，高波动市场自动扩大 HOLD 区间，低波动市场收窄阈值，减少假信号。
+- [新功能] 多 timeframe 分析 — `StockTrendAnalyzer.analyze()` 新增 `weekly_df` 参数，支持周线趋势确认，只有周线趋势向好时日线买入信号才更可靠。
+- [新功能] KDJ 随机指标 — 新增 KDJ（9,3,3）计算和分析逻辑，支持金叉、死叉、超买、超卖信号判断。
+- [新功能] 布林带（Bollinger Bands）— 新增布林带（20日周期，2倍标准差）计算和分析，支持突破上轨、跌破下轨、收窄突破在即等信号。
+- [新功能] 经纪队列整合 — 新增 `_analyze_broker_queue()` 方法，接入富途 `get_broker_queue()` 数据，分析机构买卖动向并纳入评分。
+- [新功能] 板块相关性分析 — 新增 `_analyze_sector_correlation()` 方法，计算个股相对板块的强弱，支持相对强弱评分。
+- [改进] 评分系统重构 — `_generate_signal()` 方法全面重构，使用配置化权重，新增 KDJ、布林带、经纪队列、周线确认、板块相关性等评分维度。
 - [修复] 🐳 **Docker WebUI 运行时优先复用预构建静态资源** — `prepare_webui_frontend_assets()` 现在会先检查镜像内已有的 `static/index.html` 是否可直接复用；当容器运行时不包含 `apps/dsa-web` 源码目录且未安装 `npm` 时，也不会误报“未找到前端项目，无法自动构建”，从而恢复 Docker 部署后的 WebUI 打开能力。
 - [修复] 市场复盘生成链路将 LLM `max_tokens` 从 `2048` 提升到 `8192`，降低长复盘输出因 `MAX_TOKENS` 提前截断导致内容未完成的概率。
 - [改进] 🏷️ **Web 设置页新增版本信息卡片** — `apps/dsa-web` 现在会在构建时注入前端包版本与构建时间，系统设置页新增只读“版本信息”区块，展示 `WebUI 版本 / 构建标识 / 构建时间`；当 `package.json` 仍为占位版本 `0.0.0` 时，会自动回退为构建标识，方便 Docker 重建后快速确认当前静态资源是否已经生效。
@@ -19,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [测试] 🧪 **补充前端变更验证命令** — 对应前端资源变更同步执行 `cd apps/dsa-web && npm ci && npm run lint && npm run build`，作为版本信息展示与 Docker 重建生效验证的最小验证闭环记录。
 - [修复] 内置定时调度器现在会在运行中感知 WebUI 保存后的 `SCHEDULE_TIME` 变化，并在下一轮检查时重绑 daily job，避免 `python main.py --serve --schedule` 仍固定按启动时的 `18:00` 触发；`.env.example` 也同步删除了重复的定时任务配置示例。
 - [修复] 🪟 **Windows Release 渠道编辑器保留 MiniMax 模型前缀** — 渠道模式下填写 `minimax/<模型名>` 时，后端归一化与 Web 设置页运行时模型列表都会保留该值原样，不再误改写成 `openai/minimax/<模型名>`，从而恢复 MiniMax 模型在 Win 客户端里的保存、选择与使用。
+- [改进] 富途持仓增强分析现在会额外注入近期历史成交摘要，AI 在生成单股建议时会同时参考当前持仓、最近加减仓节奏与同市场真实执行记录。
+- [改进] LLM 调用方式升级为 CoT（Chain of Thought）两阶段分析 — 第一阶段引导模型进行深度推理分析（趋势结构、动量解读、量价协同、支撑压力、筹码结构、基本面、风险识别、综合判断），第二阶段才输出结构化 JSON；相比直接填表式输出，能生成更深入、更有逻辑性的分析结论。
+- [改进] 港股分析 prompt 现已按 HK 模式单独约束，新增港元计价、无涨跌停/T+0/隔夜跳空/南向资金等港股特性提示，并避免把 A 股跌停/T+1 叙事或传统 PE 逻辑硬套到港股 ETF、杠杆与结构化产品上。
 
 ## [3.11.0] - 2026-03-27
 

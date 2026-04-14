@@ -1,0 +1,527 @@
+# -*- coding: utf-8 -*-
+"""
+===================================
+分析器配置化模块 - 支持评分权重、阈值、指标参数配置
+===================================
+
+功能：
+1. 评分权重配置化 - 支持不同策略风格（激进/保守/默认）
+2. 自适应阈值 - 基于 ATR 动态调整信号阈值
+3. 指标参数配置 - MACD/RSI/KDJ/布林带参数可调
+4. 差异化配置 - 针对不同股票类型（新股/蓝筹/成长股等）
+"""
+
+import os
+import yaml
+import logging
+from pathlib import Path
+from typing import Dict, Any, List, Optional, Tuple
+from dataclasses import dataclass, field
+from enum import Enum
+
+logger = logging.getLogger(__name__)
+
+# 前向引用避免循环导入
+from src.stock_classifier import Market, MarketCap, StockFundamental, ListingAge, StockProfile
+
+
+class ScoringProfile(Enum):
+    """评分配置档位"""
+    AGGRESSIVE = "aggressive"  # 激进型 - 趋势权重低，动量权重高
+    CONSERVATIVE = "conservative"  # 保守型 - 趋势权重高，风控权重高
+    DEFAULT = "default"  # 默认 - 均衡配置
+
+
+@dataclass
+class ScoringWeights:
+    """评分权重配置"""
+    # A股评分权重（总分100）
+    trend: int = 30           # 趋势
+    bias: int = 20           # 乖离率
+    volume: int = 15         # 量能
+    support: int = 10        # 支撑
+    macd: int = 15           # MACD
+    rsi: int = 10            # RSI
+
+    # 美股评分权重
+    ema_trend: int = 25      # EMA趋势
+    momentum: int = 20        # 动量RSI
+    us_volume: int = 15       # 量能
+    vwap: int = 10           # VWAP
+    breakout: int = 15        # 突破
+    us_macd: int = 10        # MACD
+    candle: int = 5          # K线形态
+
+    # 新增指标权重
+    kdj: int = 10            # KDJ指标
+    bollinger: int = 10      # 布林带
+    broker_queue: int = 10   # 经纪队列
+    sector: int = 10         # 板块相关性
+
+
+@dataclass
+class ThresholdConfig:
+    """信号阈值配置"""
+    # 基础阈值（用于计算自适应阈值）
+    base_strong_buy: int = 75
+    base_buy: int = 60
+    base_hold: int = 45
+    base_wait: int = 30
+
+    # ATR调整系数
+    atr_adjustment_factor: float = 0.15  # 高波动时阈值调整系数
+    atr_high_threshold: float = 2.0       # 高波动ATR比率阈值
+
+    # 乖离率阈值
+    bias_low: float = 3.0       # 最佳买入区间（<3%）
+    bias_medium: float = 5.0     # 可接受区间（<5%）
+    bias_high: float = 7.0      # 偏高警戒（>7%）
+
+    # 量能阈值
+    volume_shrink: float = 0.7   # 缩量阈值
+    volume_heavy: float = 1.5    # 放量阈值
+
+
+@dataclass
+class IndicatorParams:
+    """技术指标参数配置"""
+    # MA参数
+    ma_fast: int = 5
+    ma_mid: int = 10
+    ma_slow: int = 20
+    ma_long: int = 60
+
+    # MACD参数
+    macd_fast: int = 12
+    macd_slow: int = 26
+    macd_signal: int = 9
+
+    # RSI参数
+    rsi_short: int = 6
+    rsi_mid: int = 12
+    rsi_long: int = 24
+
+    # KDJ参数（新增）
+    kdj_n: int = 9       # RSV周期
+    kdj_m1: int = 3       # K周期
+    kdj_m2: int = 3       # D周期
+
+    # 布林带参数（新增）
+    bb_period: int = 20
+    bb_std: float = 2.0
+
+    # ATR参数
+    atr_period: int = 14
+
+
+@dataclass
+class StockTypeConfig:
+    """
+    针对不同股票类型的差异化配置
+
+    根据股票类型（市值、上市时间、波动性等）自动调整：
+    - MA周期：波动大的股票使用更短的周期
+    - ATR止损倍数：高波动股票使用更大的止损空间
+    - 乖离率阈值：高波动股票接受更大的乖离
+    - 量能阈值：高波动股票需要更大量的确认
+    """
+    # MA周期配置
+    ma_fast: int = 5           # 快速均线
+    ma_mid: int = 10          # 中速均线
+    ma_slow: int = 20         # 慢速均线
+    ma_long: int = 60         # 长期均线
+
+    # EMA周期（用于美股）
+    ema_fast: int = 8
+    ema_mid: int = 21
+    ema_slow: int = 50
+    ema_long: int = 200
+
+    # ATR止损配置
+    atr_stop_loss_mult: float = 2.0  # ATR止损倍数
+    atr_period: int = 14           # ATR周期
+
+    # 乖离率阈值（%）
+    bias_low: float = 3.0     # 最佳买入区间
+    bias_medium: float = 5.0  # 可接受区间
+    bias_high: float = 7.0    # 偏高警戒
+
+    # 量能阈值
+    volume_shrink: float = 0.7   # 缩量阈值
+    volume_heavy: float = 1.5     # 放量阈值
+
+    # RSI参数
+    rsi_short_period: int = 6
+    rsi_long_period: int = 24
+    rsi_overbought: float = 70
+    rsi_oversold: float = 30
+
+    # KDJ参数
+    kdj_overbought: float = 80
+    kdj_oversold: float = 20
+
+    # 布林带参数
+    bb_period: int = 20
+    bb_std_mult: float = 2.0
+
+    # 缠论参数
+    min_pen_size: float = 0.03  # 最小笔幅度（3%）
+    fractal_confirm_bars: int = 3  # 分型确认K线数
+
+
+# 差异化配置预设
+# key: (market, market_cap, fundamental, listing_age)
+# 实际使用时按匹配度查找
+STOCK_TYPE_CONFIGS: Dict[Tuple[str, str, str, str], StockTypeConfig] = {
+    # === 港股新股：高波动，缩短MA周期 ===
+    ("hk", "small", "speculative", "new"): StockTypeConfig(
+        ma_fast=3, ma_mid=5, ma_slow=10, ma_long=30,
+        atr_stop_loss_mult=2.5,
+        bias_low=5.0, bias_medium=8.0, bias_high=12.0,
+        volume_shrink=0.5, volume_heavy=2.0,
+        rsi_overbought=80, rsi_oversold=20,
+        kdj_overbought=85, kdj_oversold=15,
+        bb_period=10, bb_std_mult=2.5,
+        min_pen_size=0.05,  # 新股波动大，需要更大的笔幅度
+    ),
+    ("hk", "mid", "speculative", "new"): StockTypeConfig(
+        ma_fast=3, ma_mid=5, ma_slow=10, ma_long=30,
+        atr_stop_loss_mult=2.5,
+        bias_low=5.0, bias_medium=8.0, bias_high=12.0,
+        volume_shrink=0.5, volume_heavy=2.0,
+        rsi_overbought=80, rsi_oversold=20,
+        min_pen_size=0.05,
+    ),
+    ("hk", "small", "cyclic", "new"): StockTypeConfig(
+        ma_fast=3, ma_mid=5, ma_slow=10, ma_long=30,
+        atr_stop_loss_mult=2.5,
+        bias_low=5.0, bias_medium=8.0, bias_high=12.0,
+        volume_shrink=0.5, volume_heavy=2.0,
+    ),
+
+    # === 港股成熟股票：标准配置 ===
+    ("hk", "large", "blue_chip", "mature"): StockTypeConfig(
+        ma_fast=5, ma_mid=10, ma_slow=20, ma_long=60,
+        atr_stop_loss_mult=1.5,
+        bias_low=3.0, bias_medium=5.0, bias_high=7.0,
+    ),
+    ("hk", "large", "value", "mature"): StockTypeConfig(
+        ma_fast=5, ma_mid=10, ma_slow=20, ma_long=60,
+        atr_stop_loss_mult=1.5,
+        bias_low=3.0, bias_medium=5.0, bias_high=7.0,
+    ),
+
+    # === A股大盘蓝筹：稳定，标准参数 ===
+    ("cn_a", "large", "blue_chip", "mature"): StockTypeConfig(
+        ma_fast=5, ma_mid=10, ma_slow=20, ma_long=60,
+        atr_stop_loss_mult=1.5,
+        bias_low=3.0, bias_medium=5.0, bias_high=7.0,
+    ),
+
+    # === A股大盘价值：稳定，低PE ===
+    ("cn_a", "large", "value", "mature"): StockTypeConfig(
+        ma_fast=5, ma_mid=10, ma_slow=20, ma_long=60,
+        atr_stop_loss_mult=1.5,
+        bias_low=3.0, bias_medium=5.0, bias_high=7.0,
+    ),
+
+    # === A股小盘成长：高波动，缩短周期 ===
+    ("cn_a", "small", "growth", "mature"): StockTypeConfig(
+        ma_fast=3, ma_mid=5, ma_slow=10, ma_long=30,
+        atr_stop_loss_mult=2.5,
+        bias_low=5.0, bias_medium=8.0, bias_high=10.0,
+        volume_shrink=0.6, volume_heavy=2.0,
+        rsi_overbought=80, rsi_oversold=20,
+        kdj_overbought=85, kdj_oversold=15,
+    ),
+
+    # === A股新股/次新股 ===
+    ("cn_a", "small", "speculative", "new"): StockTypeConfig(
+        ma_fast=3, ma_mid=5, ma_slow=10, ma_long=30,
+        atr_stop_loss_mult=2.5,
+        bias_low=5.0, bias_medium=8.0, bias_high=12.0,
+        volume_shrink=0.5, volume_heavy=2.0,
+        min_pen_size=0.05,
+    ),
+    ("cn_a", "mid", "speculative", "sub_new"): StockTypeConfig(
+        ma_fast=3, ma_mid=5, ma_slow=10, ma_long=30,
+        atr_stop_loss_mult=2.0,
+        bias_low=4.0, bias_medium=6.0, bias_high=10.0,
+        volume_shrink=0.6, volume_heavy=1.8,
+    ),
+
+    # === 美股：EMA系统 ===
+    ("us", "large", "blue_chip", "mature"): StockTypeConfig(
+        ema_fast=8, ema_mid=21, ema_slow=50, ema_long=200,
+        atr_stop_loss_mult=2.0,
+        bias_low=3.0, bias_medium=5.0, bias_high=7.0,
+        rsi_overbought=70, rsi_oversold=30,
+    ),
+    ("us", "mid", "growth", "mature"): StockTypeConfig(
+        ema_fast=8, ema_mid=21, ema_slow=50, ema_long=200,
+        atr_stop_loss_mult=2.0,
+        bias_low=4.0, bias_medium=6.0, bias_high=8.0,
+        volume_shrink=0.7, volume_heavy=1.5,
+    ),
+    ("us", "small", "speculative", "new"): StockTypeConfig(
+        ema_fast=5, ema_mid=13, ema_slow=34, ema_long=144,
+        atr_stop_loss_mult=3.0,
+        bias_low=5.0, bias_medium=8.0, bias_high=12.0,
+        volume_shrink=0.5, volume_heavy=2.5,
+        min_pen_size=0.05,
+    ),
+}
+
+
+@dataclass
+class AnalysisConfig:
+    """分析器完整配置"""
+    scoring_profile: ScoringProfile = ScoringProfile.DEFAULT
+    weights: ScoringWeights = field(default_factory=ScoringWeights)
+    thresholds: ThresholdConfig = field(default_factory=ThresholdConfig)
+    indicators: IndicatorParams = field(default_factory=IndicatorParams)
+
+    # 多 timeframe 配置
+    enable_weekly_confirm: bool = True   # 启用周线确认
+    weekly_trend_weight: int = 20         # 周线趋势权重
+
+    # 经纪队列配置
+    enable_broker_queue: bool = True       # 启用经纪队列分析
+    broker_queue_weight: int = 10          # 经纪队列权重
+
+    # 板块相关性配置
+    enable_sector_correlation: bool = True  # 启用板块相关性
+    sector_weight: int = 10                  # 板块权重
+
+
+# 默认配置
+DEFAULT_CONFIG = AnalysisConfig()
+
+
+def _load_profile_weights(profile: ScoringProfile) -> ScoringWeights:
+    """加载指定档位的评分权重"""
+    weights = ScoringWeights()
+
+    if profile == ScoringProfile.AGGRESSIVE:
+        # 激进型：降低趋势权重，提高动量和突破权重
+        weights.trend = 20
+        weights.bias = 15
+        weights.volume = 20
+        weights.support = 5
+        weights.macd = 15
+        weights.rsi = 15
+        weights.ema_trend = 15
+        weights.momentum = 25
+        weights.vwap = 10
+        weights.breakout = 20
+
+    elif profile == ScoringProfile.CONSERVATIVE:
+        # 保守型：提高趋势和支撑权重
+        weights.trend = 40
+        weights.bias = 15
+        weights.volume = 15
+        weights.support = 15
+        weights.macd = 10
+        weights.rsi = 5
+        weights.ema_trend = 30
+        weights.momentum = 15
+        weights.vwap = 15
+        weights.breakout = 10
+
+    return weights
+
+
+def load_config_from_yaml(config_path: Optional[str] = None) -> AnalysisConfig:
+    """
+    从 YAML 文件加载分析配置
+
+    Args:
+        config_path: 配置文件路径，默认使用 strategies/analysis_config.yaml
+
+    Returns:
+        AnalysisConfig 实例
+    """
+    if config_path is None:
+        # 默认路径
+        base_path = Path(__file__).parent.parent
+        config_path = base_path / "strategies" / "analysis_config.yaml"
+
+    if not os.path.exists(config_path):
+        logger.info(f"配置文件不存在，使用默认配置: {config_path}")
+        return DEFAULT_CONFIG
+
+    try:
+        with open(config_path, 'r', encoding='utf-8') as f:
+            yaml_config = yaml.safe_load(f)
+
+        if not yaml_config:
+            return DEFAULT_CONFIG
+
+        config = AnalysisConfig()
+
+        # 解析评分档位
+        profile_str = yaml_config.get('scoring_profile', 'default')
+        try:
+            config.scoring_profile = ScoringProfile(profile_str)
+        except ValueError:
+            logger.warning(f"未知的评分档位: {profile_str}，使用默认档位")
+            config.scoring_profile = ScoringProfile.DEFAULT
+
+        # 解析权重
+        if 'weights' in yaml_config:
+            w = yaml_config['weights']
+            weights = _load_profile_weights(config.scoring_profile)
+            for key in ['trend', 'bias', 'volume', 'support', 'macd', 'rsi',
+                       'ema_trend', 'momentum', 'us_volume', 'vwap', 'breakout', 'us_macd', 'candle',
+                       'kdj', 'bollinger', 'broker_queue', 'sector']:
+                if key in w:
+                    setattr(weights, key, int(w[key]))
+            config.weights = weights
+
+        # 解析阈值
+        if 'thresholds' in yaml_config:
+            t = yaml_config['thresholds']
+            thresholds = ThresholdConfig()
+            for key in ['base_strong_buy', 'base_buy', 'base_hold', 'base_wait',
+                       'atr_adjustment_factor', 'atr_high_threshold',
+                       'bias_low', 'bias_medium', 'bias_high',
+                       'volume_shrink', 'volume_heavy']:
+                if key in t:
+                    setattr(thresholds, key, float(t[key]))
+            config.thresholds = thresholds
+
+        # 解析指标参数
+        if 'indicators' in yaml_config:
+            ind = yaml_config['indicators']
+            indicators = IndicatorParams()
+            for key in ['ma_fast', 'ma_mid', 'ma_slow', 'ma_long',
+                       'macd_fast', 'macd_slow', 'macd_signal',
+                       'rsi_short', 'rsi_mid', 'rsi_long',
+                       'kdj_n', 'kdj_m1', 'kdj_m2',
+                       'bb_period', 'bb_std', 'atr_period']:
+                if key in ind:
+                    setattr(indicators, key, int(ind[key]) if isinstance(ind[key], int) else float(ind[key]))
+            config.indicators = indicators
+
+        # 解析功能开关
+        if 'features' in yaml_config:
+            f = yaml_config['features']
+            config.enable_weekly_confirm = f.get('enable_weekly_confirm', True)
+            config.weekly_trend_weight = int(f.get('weekly_trend_weight', 20))
+            config.enable_broker_queue = f.get('enable_broker_queue', True)
+            config.broker_queue_weight = int(f.get('broker_queue_weight', 10))
+            config.enable_sector_correlation = f.get('enable_sector_correlation', True)
+            config.sector_weight = int(f.get('sector_weight', 10))
+
+        logger.info(f"成功加载分析配置: profile={config.scoring_profile.value}")
+        return config
+
+    except Exception as e:
+        logger.error(f"加载分析配置失败: {e}，使用默认配置")
+        return DEFAULT_CONFIG
+
+
+# 全局配置实例
+_analysis_config: Optional[AnalysisConfig] = None
+
+
+def get_analysis_config() -> AnalysisConfig:
+    """获取分析配置单例"""
+    global _analysis_config
+    if _analysis_config is None:
+        _analysis_config = load_config_from_yaml()
+    return _analysis_config
+
+
+def reload_analysis_config(config_path: Optional[str] = None) -> AnalysisConfig:
+    """重新加载分析配置"""
+    global _analysis_config
+    _analysis_config = load_config_from_yaml(config_path)
+    return _analysis_config
+
+
+def get_stock_config(profile: StockProfile) -> StockTypeConfig:
+    """
+    根据股票画像获取对应的差异化配置
+
+    匹配策略：
+    1. 精确匹配：(market, market_cap, fundamental, listing_age)
+    2. 降级匹配：按 (market, market_cap, fundamental, mature) -> (market, market_cap, fundamental, *)
+    3. 市场默认：按 (market, *) 查找
+    4. 全局默认：返回 StockTypeConfig()
+
+    Args:
+        profile: 股票画像
+
+    Returns:
+        StockTypeConfig 差异化配置
+    """
+    # 1. 精确匹配
+    key = (
+        profile.market.value,
+        profile.market_cap.value,
+        profile.fundamental.value,
+        profile.listing_age.value,
+    )
+    if key in STOCK_TYPE_CONFIGS:
+        logger.debug(f"精确匹配股票配置: {key}")
+        return STOCK_TYPE_CONFIGS[key]
+
+    # 2. 降级匹配：忽略上市时间
+    fallback_keys = [
+        (profile.market.value, profile.market_cap.value, profile.fundamental.value, "mature"),
+        (profile.market.value, profile.market_cap.value, "*", profile.listing_age.value),
+        (profile.market.value, profile.market_cap.value, profile.fundamental.value, "*"),
+    ]
+    for fallback_key in fallback_keys:
+        if fallback_key in STOCK_TYPE_CONFIGS:
+            logger.debug(f"降级匹配股票配置: {fallback_key}")
+            return STOCK_TYPE_CONFIGS[fallback_key]
+
+    # 3. 市场级别默认配置
+    market_defaults = {
+        Market.CN_A: STOCK_TYPE_CONFIGS.get(("cn_a", "mid", "cyclic", "mature")),
+        Market.HK: STOCK_TYPE_CONFIGS.get(("hk", "mid", "cyclic", "mature")),
+        Market.US: STOCK_TYPE_CONFIGS.get(("us", "mid", "growth", "mature")),
+    }
+    default_config = market_defaults.get(profile.market)
+    if default_config:
+        logger.debug(f"市场默认配置: {profile.market.value}")
+        return default_config
+
+    # 4. 全局默认
+    logger.debug("使用全局默认配置")
+    return StockTypeConfig()
+
+
+def merge_stock_config(base: StockTypeConfig, overrides: Dict[str, Any]) -> StockTypeConfig:
+    """
+    合并配置覆盖项
+
+    Args:
+        base: 基础配置
+        overrides: 覆盖项字典
+
+    Returns:
+        StockTypeConfig 合并后的配置
+    """
+    config = StockTypeConfig()
+    # 复制基础配置
+    for key in ["ma_fast", "ma_mid", "ma_slow", "ma_long",
+                "ema_fast", "ema_mid", "ema_slow", "ema_long",
+                "atr_stop_loss_mult", "atr_period",
+                "bias_low", "bias_medium", "bias_high",
+                "volume_shrink", "volume_heavy",
+                "rsi_short_period", "rsi_long_period", "rsi_overbought", "rsi_oversold",
+                "kdj_overbought", "kdj_oversold",
+                "bb_period", "bb_std_mult",
+                "min_pen_size", "fractal_confirm_bars"]:
+        if hasattr(base, key):
+            setattr(config, key, getattr(base, key))
+
+    # 应用覆盖项
+    for key, value in overrides.items():
+        if hasattr(config, key):
+            setattr(config, key, value)
+
+    return config

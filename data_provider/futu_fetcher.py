@@ -63,10 +63,10 @@ class FutuPosition:
     stock_name: str              # 股票名称
     qty: float                   # 持仓数量
     can_sell_qty: float          # 可卖数量
-    cost_price: float            # 成本价
+    cost_price: float            # 成本价（优先使用平均成本价口径）
     market_val: float            # 市值
-    pl_ratio: float              # 盈亏比例（百分比）
-    pl_val: float                # 盈亏金额
+    pl_ratio: float              # 盈亏比例（优先使用平均成本价口径）
+    pl_val: float                # 未实现盈亏金额
     today_pl_val: float          # 今日盈亏
     current_price: float         # 当前价格
     position_side: str           # 持仓方向（LONG/SHORT）
@@ -334,6 +334,17 @@ class FutuDataFetcher:
         # 需要先解锁
         if not self._unlocked and not self.unlock_trade():
             return []
+
+        def _pick_float(row, *keys: str) -> float:
+            for key in keys:
+                value = row.get(key)
+                if value is None or value == '':
+                    continue
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    continue
+            return 0.0
         
         try:
             # 指定 acc_id 查询持仓，避免 "No one available account"
@@ -350,14 +361,14 @@ class FutuDataFetcher:
                 pos = FutuPosition(
                     code=row.get('code', ''),
                     stock_name=row.get('stock_name', ''),
-                    qty=float(row.get('qty', 0)),
-                    can_sell_qty=float(row.get('can_sell_qty', 0)),
-                    cost_price=float(row.get('cost_price', 0)),
-                    market_val=float(row.get('market_val', 0)),
-                    pl_ratio=float(row.get('pl_ratio', 0)),
-                    pl_val=float(row.get('pl_val', 0)),
-                    today_pl_val=float(row.get('today_pl_val', 0)),
-                    current_price=float(row.get('nominal_price', 0)),
+                    qty=_pick_float(row, 'qty'),
+                    can_sell_qty=_pick_float(row, 'can_sell_qty'),
+                    cost_price=_pick_float(row, 'average_cost', 'cost_price', 'diluted_cost'),
+                    market_val=_pick_float(row, 'market_val'),
+                    pl_ratio=_pick_float(row, 'pl_ratio_avg_cost', 'pl_ratio'),
+                    pl_val=_pick_float(row, 'unrealized_pl', 'pl_val'),
+                    today_pl_val=_pick_float(row, 'today_pl_val'),
+                    current_price=_pick_float(row, 'nominal_price'),
                     position_side=row.get('position_side', 'LONG')
                 )
                 positions.append(pos)

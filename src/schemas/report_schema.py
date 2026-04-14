@@ -14,14 +14,20 @@ from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class PositionAdvice(BaseModel):
+class ReportBlockModel(BaseModel):
+    """Base schema that preserves market-specific extra fields."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class PositionAdvice(ReportBlockModel):
     """Position advice for no-position vs has-position."""
 
     no_position: Optional[str] = None
     has_position: Optional[str] = None
 
 
-class CoreConclusion(BaseModel):
+class CoreConclusion(ReportBlockModel):
     """Core conclusion block."""
 
     one_sentence: Optional[str] = None
@@ -30,7 +36,7 @@ class CoreConclusion(BaseModel):
     position_advice: Optional[PositionAdvice] = None
 
 
-class TrendStatus(BaseModel):
+class TrendStatus(ReportBlockModel):
     """Trend status."""
 
     ma_alignment: Optional[str] = None
@@ -38,8 +44,8 @@ class TrendStatus(BaseModel):
     trend_score: Optional[Union[int, float, str]] = None
 
 
-class PricePosition(BaseModel):
-    """Price position (may contain N/A strings)."""
+class CNPricePosition(ReportBlockModel):
+    """A-share style price position block."""
 
     current_price: Optional[Union[int, float, str]] = None
     ma5: Optional[Union[int, float, str]] = None
@@ -51,7 +57,22 @@ class PricePosition(BaseModel):
     resistance_level: Optional[Union[int, float, str]] = None
 
 
-class VolumeAnalysis(BaseModel):
+class USPricePosition(ReportBlockModel):
+    """US momentum style price position block."""
+
+    current_price: Optional[Union[int, float, str]] = None
+    ema8: Optional[Union[int, float, str]] = None
+    ema21: Optional[Union[int, float, str]] = None
+    sma50: Optional[Union[int, float, str]] = None
+    bias_ema8: Optional[Union[int, float, str]] = None
+    bias_ema21: Optional[Union[int, float, str]] = None
+    vwap: Optional[Union[int, float, str]] = None
+    price_vs_vwap: Optional[str] = None
+    support_level: Optional[Union[int, float, str]] = None
+    resistance_level: Optional[Union[int, float, str]] = None
+
+
+class VolumeAnalysis(ReportBlockModel):
     """Volume analysis."""
 
     volume_ratio: Optional[Union[int, float, str]] = None
@@ -60,7 +81,7 @@ class VolumeAnalysis(BaseModel):
     volume_meaning: Optional[str] = None
 
 
-class ChipStructure(BaseModel):
+class ChipStructure(ReportBlockModel):
     """Chip structure."""
 
     profit_ratio: Optional[Union[int, float, str]] = None
@@ -69,16 +90,18 @@ class ChipStructure(BaseModel):
     chip_health: Optional[str] = None
 
 
-class DataPerspective(BaseModel):
+class DataPerspective(ReportBlockModel):
     """Data perspective block."""
 
     trend_status: Optional[TrendStatus] = None
-    price_position: Optional[PricePosition] = None
+    price_position: Optional[Union[CNPricePosition, USPricePosition]] = None
     volume_analysis: Optional[VolumeAnalysis] = None
     chip_structure: Optional[ChipStructure] = None
+    enhanced_indicators: Optional[Dict[str, Any]] = None
+    chan_theory: Optional[Dict[str, Any]] = None  # 缠论分析结果
 
 
-class Intelligence(BaseModel):
+class Intelligence(ReportBlockModel):
     """Intelligence block."""
 
     latest_news: Optional[str] = None
@@ -88,8 +111,8 @@ class Intelligence(BaseModel):
     sentiment_summary: Optional[str] = None
 
 
-class SniperPoints(BaseModel):
-    """Sniper points (ideal_buy, stop_loss, etc.)."""
+class SniperPoints(ReportBlockModel):
+    """A-share style sniper points."""
 
     ideal_buy: Optional[Union[str, int, float]] = None
     secondary_buy: Optional[Union[str, int, float]] = None
@@ -97,7 +120,18 @@ class SniperPoints(BaseModel):
     take_profit: Optional[Union[str, int, float]] = None
 
 
-class PositionStrategy(BaseModel):
+class USSniperPoints(ReportBlockModel):
+    """US momentum style sniper points."""
+
+    breakout_buy: Optional[Union[str, int, float]] = None
+    pullback_buy: Optional[Union[str, int, float]] = None
+    ideal_buy: Optional[Union[str, int, float]] = None
+    secondary_buy: Optional[Union[str, int, float]] = None
+    stop_loss: Optional[Union[str, int, float]] = None
+    take_profit: Optional[Union[str, int, float]] = None
+
+
+class PositionStrategy(ReportBlockModel):
     """Position strategy."""
 
     suggested_position: Optional[str] = None
@@ -105,15 +139,15 @@ class PositionStrategy(BaseModel):
     risk_control: Optional[str] = None
 
 
-class BattlePlan(BaseModel):
+class BattlePlan(ReportBlockModel):
     """Battle plan block."""
 
-    sniper_points: Optional[SniperPoints] = None
+    sniper_points: Optional[Union[SniperPoints, USSniperPoints]] = None
     position_strategy: Optional[PositionStrategy] = None
     action_checklist: Optional[List[str]] = None
 
 
-class Dashboard(BaseModel):
+class Dashboard(ReportBlockModel):
     """Dashboard block."""
 
     core_conclusion: Optional[CoreConclusion] = None
@@ -160,3 +194,8 @@ class AnalysisReportSchema(BaseModel):
 
     search_performed: Optional[bool] = None
     data_sources: Optional[str] = None
+
+    # 缠论分析结果（算法识别）
+    chan_theory_result: Optional[Dict[str, Any]] = None
+    # 股票画像（用于差异化配置）
+    stock_profile: Optional[Dict[str, Any]] = None

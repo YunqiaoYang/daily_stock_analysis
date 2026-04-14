@@ -806,6 +806,9 @@ class DataFetcherManager:
           3. BaostockFetcher (Priority 3)
           4. YfinanceFetcher (Priority 4)
         """
+        from src.config import get_config
+
+        config = get_config()
         from .efinance_fetcher import EfinanceFetcher
         from .akshare_fetcher import AkshareFetcher
         from .tushare_fetcher import TushareFetcher
@@ -1380,11 +1383,26 @@ class DataFetcherManager:
         # Normalize code (strip SH/SZ prefix etc.)
         stock_code = normalize_stock_code(stock_code)
         static_name = STOCK_NAME_MAP.get(stock_code)
+        market = _market_tag(stock_code)
 
         # 1. 先检查缓存
         cached_name = self._get_cached_stock_name(stock_code)
         if cached_name is not None:
             return cached_name
+
+        if is_meaningful_stock_name(static_name, stock_code):
+            return self._cache_stock_name(stock_code, static_name) or static_name
+
+        # 美股名称统一走实时行情/Yfinance，避免落到不支持美股的 A 股数据源上造成长时间超时。
+        if market == "us":
+            quote = self.get_realtime_quote(raw_stock_code or stock_code)
+            if quote and hasattr(quote, 'name') and is_meaningful_stock_name(getattr(quote, 'name', ''), stock_code):
+                name = quote.name
+                self._cache_stock_name(stock_code, name)
+                logger.info(f"[股票名称] 从美股实时行情获取: {stock_code} -> {name}")
+                return name
+            logger.warning(f"[股票名称] 美股 {stock_code} 无法从实时行情获取名称")
+            return ""
         
         # 2. 尝试从实时行情中获取（最快，可按需禁用）
         if allow_realtime:
@@ -1394,9 +1412,6 @@ class DataFetcherManager:
                 self._cache_stock_name(stock_code, name)
                 logger.info(f"[股票名称] 从实时行情获取: {stock_code} -> {name}")
                 return name
-
-        if is_meaningful_stock_name(static_name, stock_code):
-            return self._cache_stock_name(stock_code, static_name) or static_name
 
         # 3. 依次尝试各个数据源
         for fetcher in self._get_fetchers_snapshot():
@@ -1452,6 +1467,13 @@ class DataFetcherManager:
         if not stock_codes:
             return
         stock_codes = [normalize_stock_code(c) for c in stock_codes]
+        non_us_codes = [code for code in stock_codes if _market_tag(code) != "us"]
+        skipped_us_count = len(stock_codes) - len(non_us_codes)
+        if skipped_us_count > 0:
+            logger.info(f"[股票名称] 跳过 {skipped_us_count} 只美股名称预取，将在实时行情阶段获取名称")
+        if not non_us_codes:
+            return
+        stock_codes = non_us_codes
         if use_bulk:
             self.batch_get_stock_names(stock_codes)
             return

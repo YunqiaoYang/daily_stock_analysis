@@ -751,8 +751,10 @@ class NotificationService(
         if not value or value == 'N/A':
             return value
         prefixes = ['理想买入点：', '次优买入点：', '止损位：', '目标位：',
+                     '突破买点：', '回踩买点：',
                      '理想买入点:', '次优买入点:', '止损位:', '目标位:',
-                     'Ideal Entry:', 'Secondary Entry:', 'Stop Loss:', 'Target:']
+                     '突破买点:', '回踩买点:',
+                     'Ideal Entry:', 'Secondary Entry:', 'Breakout Entry:', 'Pullback Entry:', 'Stop Loss:', 'Target:']
         for prefix in prefixes:
             if value.startswith(prefix):
                 return value[len(prefix):]
@@ -764,6 +766,28 @@ class NotificationService(
         return any(key in price_data for key in ('ema8', 'ema21', 'vwap')) or any(
             key in sniper for key in ('breakout_buy', 'pullback_buy')
         )
+
+    @staticmethod
+    def _get_action_point_labels(is_us_style: bool, report_language: str) -> Tuple[str, str]:
+        """Return display labels for entry points by market style."""
+        if is_us_style:
+            return (
+                ('Breakout Entry', 'Pullback Entry')
+                if report_language == 'en'
+                else ('突破买点', '回踩买点')
+            )
+        return (
+            ('Ideal Entry', 'Secondary Entry')
+            if report_language == 'en'
+            else ('理想买入点', '次优买入点')
+        )
+
+    @staticmethod
+    def _get_structure_label(is_us_style: bool, report_language: str) -> str:
+        """Return trend structure label by market style."""
+        if is_us_style:
+            return 'Trend Structure' if report_language == 'en' else '趋势结构'
+        return 'MA Alignment' if report_language == 'en' else '均线排列'
 
     @staticmethod
     def _get_sniper_value(sniper: Dict[str, Any], primary: str, fallback: str) -> Any:
@@ -941,6 +965,7 @@ class NotificationService(
                     price_data = data_persp.get('price_position', {})
                     vol_data = data_persp.get('volume_analysis', {})
                     chip_data = data_persp.get('chip_structure', {})
+                    is_us_style = self._is_us_style_dashboard(price_data, {})
                     
                     report_lines.extend([
                         f"### 📊 {labels['data_perspective_heading']}",
@@ -953,8 +978,9 @@ class NotificationService(
                             if trend_data.get('is_bullish', False)
                             else f"❌ {labels['no_label']}"
                         )
+                        structure_label = self._get_structure_label(is_us_style, report_language)
                         report_lines.extend([
-                            f"**{labels['ma_alignment_label']}**: {trend_data.get('ma_alignment', 'N/A')} | "
+                            f"**{structure_label}**: {trend_data.get('ma_alignment', 'N/A')} | "
                             f"{labels['bullish_alignment_label']}: {is_bullish} | "
                             f"{labels['trend_strength_label']}: {trend_data.get('trend_score', 'N/A')}/100",
                             "",
@@ -1017,6 +1043,7 @@ class NotificationService(
                     sniper = battle.get('sniper_points', {})
                     if sniper:
                         is_us_style = self._is_us_style_dashboard(price_data, sniper)
+                        primary_label, secondary_label = self._get_action_point_labels(is_us_style, report_language)
                         ideal_buy = self._get_sniper_value(sniper, 'breakout_buy', 'ideal_buy') if is_us_style else self._get_sniper_value(sniper, 'ideal_buy', 'breakout_buy')
                         secondary_buy = self._get_sniper_value(sniper, 'pullback_buy', 'secondary_buy') if is_us_style else self._get_sniper_value(sniper, 'secondary_buy', 'pullback_buy')
                         report_lines.extend([
@@ -1024,8 +1051,8 @@ class NotificationService(
                             "",
                             f"| {labels['action_points_heading']} | {labels['current_price_label']} |",
                             "|---------|------|",
-                            f"| 🎯 {labels['ideal_buy_label']} | {self._clean_sniper_value(ideal_buy)} |",
-                            f"| 🔵 {labels['secondary_buy_label']} | {self._clean_sniper_value(secondary_buy)} |",
+                            f"| 🎯 {primary_label} | {self._clean_sniper_value(ideal_buy)} |",
+                            f"| 🔵 {secondary_label} | {self._clean_sniper_value(secondary_buy)} |",
                             f"| 🛑 {labels['stop_loss_label']} | {self._clean_sniper_value(sniper.get('stop_loss', 'N/A'))} |",
                             f"| 🎊 {labels['take_profit_label']} | {self._clean_sniper_value(sniper.get('take_profit', 'N/A'))} |",
                             "",
@@ -1213,12 +1240,13 @@ class NotificationService(
                 sniper = battle.get('sniper_points', {}) if battle else {}
                 if sniper:
                     is_us_style = self._is_us_style_dashboard({}, sniper)
+                    primary_label, _ = self._get_action_point_labels(is_us_style, report_language)
                     ideal_buy = str(self._get_sniper_value(sniper, 'breakout_buy', 'ideal_buy') if is_us_style else self._get_sniper_value(sniper, 'ideal_buy', 'breakout_buy'))
                     stop_loss = str(sniper.get('stop_loss', ''))
                     take_profit = str(sniper.get('take_profit', ''))
                     points = []
                     if ideal_buy:
-                        points.append(f"🎯{labels['ideal_buy_label']}:{ideal_buy[:15]}")
+                        points.append(f"🎯{primary_label}:{ideal_buy[:15]}")
                     if stop_loss:
                         points.append(f"🛑{labels['stop_loss_label']}:{stop_loss[:15]}")
                     if take_profit:
@@ -1482,13 +1510,14 @@ class NotificationService(
         # 狙击点位
         sniper = battle.get('sniper_points', {}) if battle else {}
         if sniper:
+            is_us_style = self._is_us_style_dashboard({}, sniper)
+            primary_label, _, = self._get_action_point_labels(is_us_style, report_language)
             lines.extend([
                 f"### 🎯 {labels['action_points_heading']}",
                 "",
-                f"| {labels['ideal_buy_label']} | {labels['stop_loss_label']} | {labels['take_profit_label']} |",
+                f"| {primary_label} | {labels['stop_loss_label']} | {labels['take_profit_label']} |",
                 "|------|------|------|",
             ])
-            is_us_style = self._is_us_style_dashboard({}, sniper)
             ideal_buy = self._get_sniper_value(sniper, 'breakout_buy', 'ideal_buy') if is_us_style else self._get_sniper_value(sniper, 'ideal_buy', 'breakout_buy')
             stop_loss = sniper.get('stop_loss', '-')
             take_profit = sniper.get('take_profit', '-')
@@ -1741,7 +1770,7 @@ class NotificationService(
         from pathlib import Path
         
         if filename is None:
-            date_str = datetime.now().strftime('%Y%m%d')
+            date_str = datetime.now().strftime('%Y%m%d_%H%M')
             filename = f"report_{date_str}.md"
         
         # 确保 reports 目录存在（使用项目根目录下的 reports）

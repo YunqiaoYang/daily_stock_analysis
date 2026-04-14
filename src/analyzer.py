@@ -20,6 +20,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import litellm
 from json_repair import repair_json
 from litellm import Router
+from data_provider.us_index_mapping import is_us_stock_code
 
 from src.agent.llm_adapter import get_thinking_extra_body
 from src.agent.skills.defaults import CORE_TRADING_SKILL_POLICY_ZH
@@ -44,7 +45,7 @@ from src.report_language import (
     normalize_report_language,
 )
 from src.schemas.report_schema import AnalysisReportSchema
-from src.market_context import get_market_role, get_market_guidelines
+from src.market_context import detect_market, get_market_role, get_market_guidelines
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,25 @@ def _safe_float(v: Any, default: float = 0.0) -> float:
         return default
 
 
+def _safe_optional_float(v: Any) -> Optional[float]:
+    """Safely convert to float; return None when value is absent or invalid."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            converted = float(v)
+        except (ValueError, TypeError):
+            return None
+        return None if math.isnan(converted) else converted
+    text = str(v).strip()
+    if not text or text.lower() in ("n/a", "na", "未知", "unknown"):
+        return None
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
 def _derive_chip_health(profit_ratio: float, concentration_90: float, language: str = "zh") -> str:
     """Derive chip_health from profit_ratio and concentration_90."""
     if profit_ratio >= 0.9:
@@ -165,16 +185,29 @@ def _build_chip_structure_from_data(chip_data: Any, language: str = "zh") -> Dic
         pr = _safe_float(chip_data.profit_ratio)
         ac = chip_data.avg_cost
         c90 = _safe_float(chip_data.concentration_90)
+        chip_health = _derive_chip_health(pr, c90, language=language)
+        profit_ratio_display = f"{pr:.1%}"
+        concentration_display = f"{c90:.2%}"
     else:
         d = chip_data if isinstance(chip_data, dict) else {}
-        pr = _safe_float(d.get("profit_ratio"))
+        pr = _safe_optional_float(d.get("profit_ratio"))
         ac = d.get("avg_cost")
-        c90 = _safe_float(d.get("concentration_90"))
-    chip_health = _derive_chip_health(pr, c90, language=language)
+        if ac is None:
+            ac = d.get("avg_cost_display")
+        c90 = _safe_optional_float(d.get("concentration_90"))
+        if c90 is None:
+            c90 = _safe_optional_float(d.get("concentration"))
+        chip_health = d.get("chip_health") or _derive_chip_health(pr or 0.0, c90 or 0.0, language=language)
+        profit_ratio_display = d.get("profit_ratio_display")
+        if not profit_ratio_display:
+            profit_ratio_display = f"{pr:.1%}" if pr is not None else "N/A"
+        concentration_display = d.get("concentration_display")
+        if not concentration_display:
+            concentration_display = f"{c90:.2%}" if c90 is not None else "N/A"
     return {
-        "profit_ratio": f"{pr:.1%}",
+        "profit_ratio": profit_ratio_display,
         "avg_cost": ac if (ac is not None and _safe_float(ac) != 0.0) else "N/A",
-        "concentration": f"{c90:.2%}",
+        "concentration": concentration_display,
         "chip_health": chip_health,
     }
 
@@ -208,6 +241,7 @@ def fill_chip_structure_if_needed(result: "AnalysisResult", chip_data: Any) -> N
 
 
 _PRICE_POS_KEYS = ("ma5", "ma10", "ma20", "bias_ma5", "bias_status", "current_price", "support_level", "resistance_level")
+_US_PRICE_POS_KEYS = ("ema8", "ema21", "sma50", "bias_ema8", "bias_ema21", "vwap", "price_vs_vwap")
 
 
 def fill_price_position_if_needed(
@@ -236,6 +270,13 @@ def fill_price_position_if_needed(
             computed["ma20"] = tr.get("ma20")
             computed["bias_ma5"] = tr.get("bias_ma5")
             computed["current_price"] = tr.get("current_price")
+            computed["ema8"] = tr.get("ema8")
+            computed["ema21"] = tr.get("ema21")
+            computed["sma50"] = tr.get("sma50")
+            computed["bias_ema8"] = tr.get("bias_ema8")
+            computed["bias_ema21"] = tr.get("bias_ema21")
+            computed["vwap"] = tr.get("vwap")
+            computed["price_vs_vwap"] = tr.get("price_vs_vwap")
             support_levels = tr.get("support_levels") or []
             resistance_levels = tr.get("resistance_levels") or []
             if support_levels:
@@ -254,11 +295,175 @@ def fill_price_position_if_needed(
             if _is_value_placeholder(pp.get(k)) and not _is_value_placeholder(computed.get(k)):
                 pp[k] = computed[k]
                 filled = True
+        for k in _US_PRICE_POS_KEYS:
+            if _is_value_placeholder(pp.get(k)) and not _is_value_placeholder(computed.get(k)):
+                pp[k] = computed[k]
+                filled = True
         if filled:
             dp["price_position"] = pp
             logger.info("[price_position] Filled placeholder fields from computed data")
     except Exception as e:
         logger.warning("[price_position] Fill failed, skipping: %s", e)
+
+
+def fill_enhanced_indicators_if_needed(
+    result: "AnalysisResult",
+    trend_result: Any = None,
+) -> None:
+    """Fill enhanced_indicators (KDJ, Bollinger, ATR, broker_queue, weekly, sector) from trend_result (in-place)."""
+    if not result:
+        return
+    try:
+        if not result.dashboard:
+            result.dashboard = {}
+        dash = result.dashboard
+        dp = dash.get("data_perspective") or {}
+        dash["data_perspective"] = dp
+        ei = dp.get("enhanced_indicators") or {}
+
+        if trend_result:
+            tr = trend_result if isinstance(trend_result, dict) else (
+                trend_result.__dict__ if hasattr(trend_result, "__dict__") else {}
+            )
+            # KDJ
+            if tr.get("kdj_k") is not None:
+                ei["kdj"] = {
+                    "k": tr.get("kdj_k"),
+                    "d": tr.get("kdj_d"),
+                    "j": tr.get("kdj_j"),
+                    "status": tr.get("kdj_signal") or tr.get("kdj_status", ""),
+                }
+            # Bollinger
+            if tr.get("bb_upper") is not None:
+                ei["bollinger"] = {
+                    "upper": tr.get("bb_upper"),
+                    "middle": tr.get("bb_middle"),
+                    "lower": tr.get("bb_lower"),
+                    "width": tr.get("bb_width"),
+                    "position": tr.get("bb_position"),
+                    "status": tr.get("bollinger_signal") or tr.get("bollinger_status", ""),
+                }
+            # ATR
+            if tr.get("atr_14") is not None:
+                ei["atr"] = {
+                    "atr": tr.get("atr_14"),
+                    "ratio": tr.get("atr_ratio"),
+                    "thresholds": tr.get("adaptive_thresholds") or {},
+                }
+            # Broker queue
+            if tr.get("broker_queue_signal") is not None:
+                ei["broker_queue"] = {
+                    "status": tr.get("broker_queue_signal"),
+                    "imbalance": tr.get("broker_queue_imbalance"),
+                }
+            # Weekly confirm
+            if tr.get("weekly_trend_confirmed") is not None:
+                ei["weekly"] = {
+                    "confirmed": tr.get("weekly_trend_confirmed"),
+                    "status": tr.get("weekly_trend_signal") or tr.get("weekly_trend_status", ""),
+                    "strength": tr.get("weekly_trend_strength"),
+                }
+            # Sector
+            if tr.get("sector_name"):
+                ei["sector"] = {
+                    "name": tr.get("sector_name"),
+                    "correlation": tr.get("sector_correlation"),
+                    "strength": tr.get("relative_strength"),
+                }
+            # MACD/RSI
+            if tr.get("macd_dif") is not None:
+                ei["macd_rsi"] = {
+                    "dif": tr.get("macd_dif"),
+                    "dea": tr.get("macd_dea"),
+                    "bar": tr.get("macd_bar"),
+                    "macd_status": tr.get("macd_signal") or tr.get("macd_status", ""),
+                    "rsi_6": tr.get("rsi_6"),
+                    "rsi_12": tr.get("rsi_12"),
+                    "rsi_24": tr.get("rsi_24"),
+                    "rsi_status": tr.get("rsi_signal") or tr.get("rsi_status", ""),
+                }
+
+        if ei:
+            dp["enhanced_indicators"] = ei
+            logger.info("[enhanced_indicators] Filled from computed data")
+    except Exception as e:
+        logger.warning("[enhanced_indicators] Fill failed, skipping: %s", e)
+
+
+def fill_chan_theory_if_needed(
+    result: "AnalysisResult",
+    chan_result: Any = None,
+    stock_profile: Any = None,
+) -> None:
+    """Fill chan_theory_result and stock_profile from computed data (in-place)."""
+    if not result:
+        return
+    try:
+        if chan_result:
+            # chan_result 可能是 ChanTheoryResult 对象或字典
+            if hasattr(chan_result, "to_dict"):
+                chan_dict = chan_result.to_dict()
+            elif isinstance(chan_result, dict):
+                chan_dict = chan_result
+            else:
+                chan_dict = {}
+            result.chan_theory_result = chan_dict
+            logger.info("[chan_theory] Filled from computed data")
+
+            # 同时填充到 dashboard 的 data_perspective 中
+            if not result.dashboard:
+                result.dashboard = {}
+            dash = result.dashboard
+            dp = dash.get("data_perspective") or {}
+            dash["data_perspective"] = dp
+            dp["chan_theory"] = chan_dict
+
+        if stock_profile:
+            # stock_profile 可能是 StockProfile 对象或字典
+            if hasattr(stock_profile, "to_dict"):
+                profile_dict = stock_profile.to_dict()
+            elif isinstance(stock_profile, dict):
+                profile_dict = stock_profile
+            else:
+                profile_dict = {}
+            result.stock_profile = profile_dict
+            logger.info("[stock_profile] Filled from computed data")
+    except Exception as e:
+        logger.warning("[chan_theory] Fill failed, skipping: %s", e)
+
+
+def normalize_dashboard_by_market(dashboard: Any, stock_code: str) -> Any:
+    """Normalize structured dashboard fields so US outputs stop falling back to A-share keys."""
+    if not isinstance(dashboard, dict) or not is_us_stock_code(stock_code):
+        return dashboard
+
+    normalized = dict(dashboard)
+    data_perspective = normalized.get("data_perspective")
+    if isinstance(data_perspective, dict):
+        data_perspective = dict(data_perspective)
+        price_position = data_perspective.get("price_position")
+        if isinstance(price_position, dict):
+            price_position = dict(price_position)
+            if any(key in price_position for key in _US_PRICE_POS_KEYS):
+                for legacy_key in ("ma5", "ma10", "ma20", "bias_ma5", "bias_status"):
+                    price_position.pop(legacy_key, None)
+            data_perspective["price_position"] = price_position
+        normalized["data_perspective"] = data_perspective
+
+    battle_plan = normalized.get("battle_plan")
+    if isinstance(battle_plan, dict):
+        battle_plan = dict(battle_plan)
+        sniper_points = battle_plan.get("sniper_points")
+        if isinstance(sniper_points, dict):
+            sniper_points = dict(sniper_points)
+            if not sniper_points.get("breakout_buy") and sniper_points.get("ideal_buy"):
+                sniper_points["breakout_buy"] = sniper_points["ideal_buy"]
+            if not sniper_points.get("pullback_buy") and sniper_points.get("secondary_buy"):
+                sniper_points["pullback_buy"] = sniper_points["secondary_buy"]
+            battle_plan["sniper_points"] = sniper_points
+        normalized["battle_plan"] = battle_plan
+
+    return normalized
 
 
 def get_stock_name_multi_source(
@@ -511,9 +716,47 @@ class GeminiAnalyzer:
 
 """ + CORE_TRADING_SKILL_POLICY_ZH + """
 
-## 输出格式：决策仪表盘 JSON
+## 第一阶段：深度分析推理
 
-请严格按照以下 JSON 格式输出，这是一个完整的【决策仪表盘】：
+在进行深度分析时，请先进行推理分析，不要急于给出结论。请从以下维度展开思考：
+
+### 1. 趋势结构分析
+- 当前价格与均线的位置关系如何？是否形成多头或空头排列？
+- 均线之间的间距是在扩大还是在收缩？这说明什么？
+- 趋势的强度和角度如何？是否处于加速还是减速阶段？
+
+### 2. 动量指标解读
+- MACD：DIF与DEA的关系如何？柱状图是在收缩还是扩张？这表明动能在积累还是衰减？
+- RSI：当前处于超买、超卖还是中性区域？是否有背离信号？
+- 多个动量指标是否相互印证？
+
+### 3. 量价协同分析
+- 成交量与价格走势是否配合？放量上涨/缩量下跌各说明什么？
+- 今日成交量与近期均量对比如何？是异常放量还是正常波动？
+
+### 4. 支撑压力定位
+- 关键支撑位在哪里？（MA5/MA10/MA20）
+- 向上向下的空间多大？风险回报比如何？
+- 如果你是空仓，你会希望在哪个位置买入？
+
+### 5. 筹码结构解读
+- 获利筹码比例如何？筹码是在集中还是分散？
+- 当前位置的筹码分布对多方还是空方有利？
+
+### 6. 综合判断
+- 基于以上分析，多空双方谁更占优势？
+- 核心逻辑是什么？有哪些关键催化剂？
+- 如果要给出一个操作建议，核心理由是什么？
+
+**请在下方写出你的深度分析推理过程（至少150字），这将帮助你得出更准确的结论。**
+
+---
+
+## 第二阶段：结构化输出
+
+基于上述深度分析，现在请生成结构化的【决策仪表盘】JSON。
+
+请严格按照以下 JSON 格式输出，确保所有数据与你的分析推理一致：
 
 ```json
 {
@@ -566,11 +809,11 @@ class GeminiAnalyzer:
         },
 
         "intelligence": {
-            "latest_news": "【最新消息】近期重要新闻摘要",
-            "risk_alerts": ["风险点1：具体描述", "风险点2：具体描述"],
-            "positive_catalysts": ["利好1：具体描述", "利好2：具体描述"],
-            "earnings_outlook": "业绩预期分析（基于年报预告、业绩快报等）",
-            "sentiment_summary": "舆情情绪一句话总结"
+            "latest_news": "【详细新闻】列出最近3-5条重要新闻，包括：1)具体内容摘要，2)发布时间，3)对股价的潜在影响",
+            "risk_alerts": ["风险点1：具体描述（包含触发条件和可能影响）", "风险点2：具体描述"],
+            "positive_catalysts": ["利好1：具体描述（包含预期时间窗口和影响程度）", "利好2：具体描述"],
+            "earnings_outlook": "业绩预期分析：1)最近财报关键数据（营收、净利润、EPS等），2)分析师预期，3)业绩展望",
+            "sentiment_summary": "舆情分析：1)市场情绪详细描述，2)机构动向，3)散户情绪，4)关键意见领袖观点"
         },
 
         "battle_plan": {
@@ -661,9 +904,60 @@ class GeminiAnalyzer:
 {default_skill_policy_section}
 {skills_section}
 
-## 输出格式：决策仪表盘 JSON
+## 第一阶段：深度分析推理
 
-请严格按照以下 JSON 格式输出，这是一个完整的【决策仪表盘】：
+在进行深度分析时，请先进行推理分析，不要急于给出结论。请从以下维度展开思考：
+
+### 1. 趋势结构分析
+- 当前价格与均线的位置关系如何？是否形成多头或空头排列？
+- 均线之间的间距是在扩大还是在收缩？这说明什么？
+- 趋势的强度和角度如何？是否处于加速还是减速阶段？
+
+### 2. 动量指标解读
+- MACD：DIF与DEA的关系如何？柱状图是在收缩还是扩张？这表明动能在积累还是衰减？
+- RSI：当前处于超买、超卖还是中性区域？是否有背离信号？
+- KDJ：是否出现金叉、死叉或钝化？
+- 多个动量指标是否相互印证？
+
+### 3. 量价协同分析
+- 成交量与价格走势是否配合？放量上涨/缩量下跌各说明什么？
+- 今日成交量与近期均量对比如何？是异常放量还是正常波动？
+- 是否有主力介入的迹象？还是散户主导的行情？
+
+### 4. 支撑压力定位
+- 关键支撑位在哪里？（MA5/MA10/MA20 或 EMA8/EMA21）
+- 向上向下的空间多大？风险回报比如何？
+- 如果你是空仓，你会希望在哪个位置买入？如果已经持仓，会在哪个位置考虑离场？
+
+### 5. 筹码结构解读
+- 获利筹码比例如何？筹码是在集中还是分散？
+- 当前位置的筹码分布对多方还是空方有利？
+- 主力资金的持仓成本大概在什么位置？
+
+### 6. 基本面与消息面
+- 有无重大利好或利空因素？
+- 行业和板块的整体表现如何？该股是强于还是弱于板块？
+- 市场整体情绪如何？是乐观还是谨慎？
+
+### 7. 风险识别
+- 存在哪些潜在风险？是系统性风险还是个股风险？
+- 可能的不利情景是什么？触发条件是什么？
+- 如果行情向不利方向发展，有什么信号可以提前预警？
+
+### 8. 综合判断
+- 基于以上分析，多空双方谁更占优势？
+- 核心逻辑是什么？有哪些关键催化剂？
+- 如果要给出一个操作建议，核心理由是什么？
+
+**请在下方写出你的深度分析推理过程（至少200字），这将帮助你得出更准确的结论。**
+
+---
+
+## 第二阶段：结构化输出
+
+基于上述深度分析，现在请生成结构化的【决策仪表盘】JSON。
+
+请严格按照以下 JSON 格式输出，确保所有数据与你的分析推理一致：
 
 ```json
 {
@@ -716,11 +1010,11 @@ class GeminiAnalyzer:
         },
 
         "intelligence": {
-            "latest_news": "【最新消息】近期重要新闻摘要",
-            "risk_alerts": ["风险点1：具体描述", "风险点2：具体描述"],
-            "positive_catalysts": ["利好1：具体描述", "利好2：具体描述"],
-            "earnings_outlook": "业绩预期分析（基于年报预告、业绩快报等）",
-            "sentiment_summary": "舆情情绪一句话总结"
+            "latest_news": "【详细新闻】列出最近3-5条重要新闻，包括：1)具体内容摘要，2)发布时间，3)对股价的潜在影响",
+            "risk_alerts": ["风险点1：具体描述（包含触发条件和可能影响）", "风险点2：具体描述"],
+            "positive_catalysts": ["利好1：具体描述（包含预期时间窗口和影响程度）", "利好2：具体描述"],
+            "earnings_outlook": "业绩预期分析：1)最近财报关键数据（营收、净利润、EPS等），2)分析师预期，3)业绩展望",
+            "sentiment_summary": "舆情分析：1)市场情绪详细描述，2)机构动向，3)散户情绪，4)关键意见领袖观点"
         },
 
         "battle_plan": {
@@ -902,6 +1196,10 @@ class GeminiAnalyzer:
                 .replace("{default_skill_policy_section}", default_skill_policy_section)
                 .replace("{skills_section}", skills_section)
             )
+        if is_us_stock_code(stock_code):
+            base_prompt += self._build_us_output_override_prompt()
+        elif detect_market(stock_code) == "hk":
+            base_prompt += self._build_hk_output_override_prompt()
         if lang == "en":
             return base_prompt + """
 
@@ -920,6 +1218,161 @@ class GeminiAnalyzer:
 - 所有 JSON 键名保持不变。
 - `decision_type` 必须保持为 `buy|hold|sell`。
 - 所有面向用户的人类可读文本值必须使用中文。
+"""
+
+    @staticmethod
+    def _build_us_output_override_prompt() -> str:
+        """Return the US-only dashboard schema override used to replace A-share defaults."""
+        return """
+
+## 美股专用输出模板（最高优先级）
+
+以下模板 **完全覆盖** 前文任何 A 股默认字段定义。
+本次如果分析对象是美股，必须忽略前文出现的 MA5 / MA10 / MA20 / ideal_buy / secondary_buy 默认含义，改用下面这套美股动量结构：
+
+```json
+{
+    "stock_name": "股票名称",
+    "sentiment_score": 0-100整数,
+    "trend_prediction": "强烈看多/看多/震荡/看空/强烈看空",
+    "operation_advice": "买入/加仓/持有/减仓/卖出/观望",
+    "decision_type": "buy/hold/sell",
+    "confidence_level": "高/中/低",
+
+    "dashboard": {
+        "core_conclusion": {
+            "one_sentence": "一句话核心结论（直接说明突破/回踩/失效条件）",
+            "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
+            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "position_advice": {
+                "no_position": "空仓者建议：优先写等待突破或等待回踩 EMA21/VWAP 的条件",
+                "has_position": "持仓者建议：优先写 EMA21 / VWAP / ATR 止损的持仓纪律"
+            }
+        },
+        "data_perspective": {
+            "trend_status": {
+                "ma_alignment": "趋势结构描述，例如 Price>EMA8>EMA21>SMA50 或 Price<EMA21<VWAP",
+                "is_bullish": true,
+                "trend_score": 0-100
+            },
+            "price_position": {
+                "current_price": 当前价格,
+                "ema8": EMA8数值,
+                "ema21": EMA21数值,
+                "sma50": SMA50数值,
+                "bias_ema8": 价格相对EMA8的偏离百分比,
+                "bias_ema21": 价格相对EMA21的偏离百分比,
+                "vwap": VWAP数值,
+                "price_vs_vwap": "位于VWAP上方/位于VWAP下方/贴近VWAP",
+                "support_level": 支撑位价格,
+                "resistance_level": 压力位价格
+            },
+            "volume_analysis": {
+                "volume_ratio": 量比数值,
+                "volume_status": "放量/缩量/平量",
+                "turnover_rate": 换手率百分比,
+                "volume_meaning": "量能含义解读，重点说明突破确认或缩量回踩"
+            },
+            "chip_structure": {
+                "profit_ratio": 获利比例,
+                "avg_cost": 平均成本,
+                "concentration": 筹码集中度,
+                "chip_health": "健康/一般/警惕"
+            }
+        },
+        "intelligence": {
+            "latest_news": "【最新消息】近3日重要新闻摘要",
+            "risk_alerts": ["风险点1：具体描述", "风险点2：具体描述"],
+            "positive_catalysts": ["利好1：具体描述", "利好2：具体描述"],
+            "earnings_outlook": "业绩预期或财报交易点",
+            "sentiment_summary": "舆情情绪一句话总结"
+        },
+        "battle_plan": {
+            "sniper_points": {
+                "breakout_buy": "突破买点：XX（放量站上前高/阻力位后执行）",
+                "pullback_buy": "回踩买点：XX（回踩 EMA8/EMA21/VWAP 不破后执行）",
+                "stop_loss": "止损位：XX（EMA21 失守或 ATR 失效位）",
+                "take_profit": "目标位：XX（前高/整数关口/风险回报比目标）",
+                "ideal_buy": "可选兼容字段，与 breakout_buy 含义一致",
+                "secondary_buy": "可选兼容字段，与 pullback_buy 含义一致"
+            },
+            "position_strategy": {
+                "suggested_position": "建议仓位：X成",
+                "entry_plan": "说明是突破追随还是回踩吸纳",
+                "risk_control": "必须优先引用 EMA21、VWAP、ATR 失效条件"
+            },
+            "action_checklist": [
+                "✅/⚠️/❌ 检查项1：是否满足 Price>EMA8>EMA21 或至少站稳 EMA21",
+                "✅/⚠️/❌ 检查项2：是否位于 VWAP 上方且位置不过度偏离",
+                "✅/⚠️/❌ 检查项3：量能是否支持突破或回踩承接",
+                "✅/⚠️/❌ 检查项4：ATR 风险与仓位是否匹配",
+                "✅/⚠️/❌ 检查项5：是否存在财报/消息/板块冲突风险",
+                "✅/⚠️/❌ 检查项6：买点、止损、目标位是否都基于美股动量框架"
+            ]
+        }
+    }
+}
+```
+
+## 美股评分标准（覆盖前文默认评分）
+
+### 强烈买入（80-100分）：
+- ✅ Price > EMA8 > EMA21，且最好高于 SMA50
+- ✅ 位于 VWAP 上方，量价支持突破或强势整理
+- ✅ RSI 位于健康动量区间，ATR 风险可控
+- ✅ 消息面/财报/题材对趋势有正向催化
+
+### 买入或持有（60-79分）：
+- ✅ 趋势偏强，但可能处于突破前夕或回踩确认阶段
+- ✅ 允许存在单项待确认条件，但必须给出触发条件
+- ✅ 需要明确写出突破买点或回踩买点
+
+### 观望（40-59分）：
+- ⚠️ 价格围绕 EMA21 / VWAP 反复拉扯，方向不清晰
+- ⚠️ 量能、消息面、风险回报有明显分歧
+- ⚠️ 更适合等待确认而非立即参与
+
+### 减仓或卖出（0-39分）：
+- ❌ 跌破 EMA21 / VWAP 且趋势转弱
+- ❌ 反弹无量、仅是下跌趋势中的技术性抽吸
+- ❌ 风险事件或财报不确定性显著高于收益预期
+
+## 美股输出强约束
+
+- 不得把 EMA8 / EMA21 / SMA50 重写成 MA5 / MA10 / MA20。
+- 不得把 breakout_buy / pullback_buy 描述成“MA5 支撑位”“MA10 支撑位”。
+- `one_sentence`、`position_advice`、`entry_plan`、`risk_control` 必须使用 EMA21 / VWAP / ATR / breakout / pullback 语言。
+- 如果数据缺失，明确写“数据缺失，无法判断”，不要用 A 股模板脑补均线叙事。
+"""
+
+    @staticmethod
+    def _build_hk_output_override_prompt() -> str:
+        """Return the HK-only prompt constraints used to suppress A-share-only narratives."""
+        return """
+
+## 港股专用分析约束（最高优先级）
+
+- 以下港股规则 **完全覆盖** 前文默认技能基线里不适合港股的部分，包括 A 股式 5% 机械乖离阈值、跌停/T+1 叙事，以及对结构化产品强行使用 PE/PB 的做法。
+- 本次如果分析对象是港股，必须优先按港股交易特性写结论，不要套用 A 股默认叙事。
+- 不要使用“涨停板/跌停板承接”“T+1 次日兑现”“封板强弱”这类 A 股专属表达。
+- 止损与仓位建议必须考虑港股 **无涨跌停、支持 T+0、隔夜跳空风险更高、流动性分层明显** 的特点。
+- 解释波动时，应优先结合 **振幅、换手率、量能变化、南向资金/市场情绪、港币计价**，不要只用单一 MA 乖离率机械下结论。
+- 若标的名称或属性显示为 **ETF / 杠杆 / 反向 / 每日倍数 / 牛熊证 / 认股证 / 窝轮 / Warrant / CBBC**，则：
+    - 不要强行输出 PE / PB / 公司财报驱动结论。
+    - 风险分析应优先关注跟踪标的方向、路径损耗、溢折价、成交活跃度与跳空风险。
+    - `earnings_outlook` 可明确写“该产品以跟踪标的表现为主，传统公司财报口径参考意义有限”。
+- 对中小盘港股、壳股风格或题材股，不要把“缩量回调”直接等同于安全上车信号，必须结合流动性与上影线/冲高回落风险。
+- `battle_plan` 中的买入点、止损位、目标位仍沿用现有字段，但文字说明必须体现港股高波动与无涨跌停的风险缓冲。
+
+## 港股评分与检查项覆盖规则
+
+- 对港股普通股：MA5 乖离率超过 5% 只能视为 **风险警报**，不能机械等同于绝对禁止；必须结合振幅、换手率、量能、消息催化和流动性综合判断。
+- 对高波动小盘港股：若出现缩量暴涨、冲高回落、长上影或盘口稀薄，应优先定义为流动性博弈风险，而不是简单套用 A 股“强势趋势股放宽追价”。
+- 对 ETF、杠杆/反向、每日倍数、牛熊证、认股证、窝轮等结构化产品：
+    - `action_checklist` 第 6 项不得再写成“PE估值合理”，应改写为“估值框架适用性”或明确写“结构化产品不适用传统 PE 估值”。
+    - `fundamental_analysis`、`earnings_outlook`、`company_highlights` 应优先分析跟踪标的、发行结构、损耗、溢折价与流动性。
+    - 若建议持仓，必须强调短线纪律、隔夜风险和不宜长期死扛。
+- 对港股普通个股：可使用财报与估值，但必须同时体现港股市场的流动性分层、南向资金、事件驱动和跳空风险。
 """
 
     def _has_channel_config(self, config: Config) -> bool:
@@ -1053,6 +1506,12 @@ class GeminiAnalyzer:
                 elif self._router and model == config.litellm_model and not use_channel_router:
                     # Legacy path: Router only for primary model multi-key
                     response = self._router.completion(**call_kwargs)
+                elif model.startswith("minimax/") or model.startswith("Minimax"):
+                    # MiniMax direct API call (bypasses litellm for better compatibility)
+                    response = self._call_minimax(
+                        model, call_kwargs["messages"], temperature,
+                        max_tokens, config,
+                    )
                 else:
                     # Legacy/direct-env path: direct call (also handles direct-env
                     # providers like groq/ or bedrock/ that are not in the Router
@@ -1080,6 +1539,93 @@ class GeminiAnalyzer:
                 continue
 
         raise Exception(f"All LLM models failed (tried {len(models_to_try)} model(s)). Last error: {last_error}")
+
+    def _call_minimax(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        temperature: float,
+        max_tokens: int,
+        config: Config,
+    ):
+        """Call MiniMax API directly (bypasses litellm for better compatibility).
+
+        Uses OpenAI-compatible API format with MiniMax specific base URL.
+        """
+        import requests
+
+        # Determine base URL and API key
+        api_key = config.minimax_llm_api_key
+        if not api_key:
+            keys = get_api_keys_for_model(model, config)
+            api_key = keys[0] if keys else ""
+
+        base_url = config.minimax_llm_base_url
+        if not base_url:
+            # Default MiniMax API endpoints
+            base_url = "https://api.minimax.io/v1"
+
+        # Build endpoint
+        endpoint = f"{base_url.rstrip('/')}/chat/completions"
+
+        # Extract model name (remove provider prefix if present)
+        model_name = model.split("/")[-1] if "/" in model else model
+        if model_name.startswith("Minimax"):
+            model_name = config.minimax_llm_model
+
+        # Convert messages to MiniMax format
+        minimax_messages = []
+        for msg in messages:
+            minimax_messages.append({
+                "role": msg["role"],
+                "content": msg["content"],
+            })
+
+        # Build request payload
+        payload: Dict[str, Any] = {
+            "model": model_name,
+            "messages": minimax_messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+
+        # Make request
+        headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        }
+
+        response = requests.post(
+            endpoint,
+            json=payload,
+            headers=headers,
+            timeout=120,
+        )
+
+        if response.status_code != 200:
+            raise Exception(f"MiniMax API error: {response.status_code} - {response.text}")
+
+        data = response.json()
+
+        # Parse response (OpenAI-compatible format)
+        if "choices" not in data or not data["choices"]:
+            raise ValueError("MiniMax returned empty response")
+
+        content = data["choices"][0]["message"]["content"]
+
+        # Build mock response object for compatibility
+        class MiniMaxResponse:
+            def __init__(self, content: str, data: dict):
+                self.choices = [type("obj", (object,), {
+                    "message": type("obj", (object,), {"content": content})(),
+                })()]
+                self.usage = type("obj", (object,), {
+                    "prompt_tokens": data.get("usage", {}).get("prompt_tokens", 0) if isinstance(data.get("usage"), dict) else 0,
+                    "completion_tokens": data.get("usage", {}).get("completion_tokens", 0) if isinstance(data.get("usage"), dict) else 0,
+                    "total_tokens": data.get("usage", {}).get("total_tokens", 0) if isinstance(data.get("usage"), dict) else 0,
+                })()
+
+        return MiniMaxResponse(content, data)
 
     def generate_text(
         self,
@@ -1299,7 +1845,12 @@ class GeminiAnalyzer:
         """
         code = context.get('code', 'Unknown')
         report_language = normalize_report_language(report_language)
-        market_mode = str(context.get('market_mode', 'cn')).lower()
+        detected_market = detect_market(code)
+        market_mode = str(context.get('market_mode', detected_market)).lower()
+        if detected_market == 'hk':
+            market_mode = 'hk'
+        elif detected_market == 'us':
+            market_mode = 'us'
         _, _, use_legacy_default_prompt = self._get_skill_prompt_sections()
         
         # 优先使用上下文中的股票名称（从 realtime_quote 获取）
@@ -1308,8 +1859,23 @@ class GeminiAnalyzer:
             stock_name = STOCK_NAME_MAP.get(code, f'股票{code}')
             
         today = context.get('today', {})
+        trend_snapshot = context.get('trend_analysis', {}) if isinstance(context.get('trend_analysis'), dict) else {}
         unknown_text = get_unknown_text(report_language)
         no_data_text = get_no_data_text(report_language)
+        if report_language == "en":
+            if market_mode == 'us':
+                price_unit = "USD"
+            elif market_mode == 'hk':
+                price_unit = "HKD"
+            else:
+                price_unit = "CNY"
+        else:
+            if market_mode == 'us':
+                price_unit = "美元"
+            elif market_mode == 'hk':
+                price_unit = "港元"
+            else:
+                price_unit = "元"
         
         # ========== 构建决策仪表盘格式的输入 ==========
         prompt = f"""# 决策仪表盘分析请求
@@ -1328,13 +1894,30 @@ class GeminiAnalyzer:
 ### 今日行情
 | 指标 | 数值 |
 |------|------|
-| 收盘价 | {today.get('close', 'N/A')} 元 |
-| 开盘价 | {today.get('open', 'N/A')} 元 |
-| 最高价 | {today.get('high', 'N/A')} 元 |
-| 最低价 | {today.get('low', 'N/A')} 元 |
+| 收盘价 | {today.get('close', 'N/A')} {price_unit} |
+| 开盘价 | {today.get('open', 'N/A')} {price_unit} |
+| 最高价 | {today.get('high', 'N/A')} {price_unit} |
+| 最低价 | {today.get('low', 'N/A')} {price_unit} |
 | 涨跌幅 | {today.get('pct_chg', 'N/A')}% |
 | 成交量 | {self._format_volume(today.get('volume'))} |
 | 成交额 | {self._format_amount(today.get('amount'))} |
+"""
+        if market_mode == 'us':
+            prompt += f"""
+
+### 美股趋势与动量系统（关键判断指标）
+| 指标 | 数值 | 说明 |
+|------|------|------|
+| EMA8 | {trend_snapshot.get('ema8', no_data_text)} | 超短线生命线 |
+| EMA21 | {trend_snapshot.get('ema21', no_data_text)} | 趋势分界线 |
+| SMA50 | {trend_snapshot.get('sma50', no_data_text)} | 中期趋势参考 |
+| VWAP | {trend_snapshot.get('vwap', no_data_text)} | 机构日内成本线 |
+| RSI(14) | {trend_snapshot.get('rsi_14', no_data_text)} | 动量温度计 |
+| ATR(14) | {trend_snapshot.get('atr_14', no_data_text)} | 波动与止损参考 |
+| 趋势结构 | {trend_snapshot.get('ma_alignment', context.get('ma_status', unknown_text))} | 突破/回踩/失效判断基线 |
+"""
+        else:
+            prompt += f"""
 
 ### 均线系统（关键判断指标）
 | 均线 | 数值 | 说明 |
@@ -1352,7 +1935,7 @@ class GeminiAnalyzer:
 ### 实时行情增强数据
 | 指标 | 数值 | 解读 |
 |------|------|------|
-| 当前价格 | {rt.get('price', 'N/A')} 元 | |
+| 当前价格 | {rt.get('price', 'N/A')} {price_unit} | |
 | **量比** | **{rt.get('volume_ratio', 'N/A')}** | {rt.get('volume_ratio_desc', '')} |
 | **换手率** | **{rt.get('turnover_rate', 'N/A')}%** | |
 | 市盈率(动态) | {rt.get('pe_ratio', 'N/A')} | |
@@ -1360,6 +1943,15 @@ class GeminiAnalyzer:
 | 总市值 | {self._format_amount(rt.get('total_mv'))} | |
 | 流通市值 | {self._format_amount(rt.get('circ_mv'))} | |
 | 60日涨跌幅 | {rt.get('change_60d', 'N/A')}% | 中期表现 |
+"""
+            if market_mode == 'hk':
+                prompt += """
+
+### 港股市场特征（必须纳入判断）
+- 港股 **无涨跌停限制**，盘中急拉急杀与隔夜跳空都更常见，止损和仓位不能按 A 股思路机械设置。
+- 港股支持 **T+0 交易**，持仓建议可讨论盘中减仓/回补，但必须提醒高波动与流动性风险。
+- 请结合 **换手率、振幅、量价配合、港币计价、南向资金/市场情绪** 判断走势质量，而不是只看 MA 位置。
+- 若标的属于 ETF、杠杆/反向、每日倍数产品、牛熊证或认股证，请重点分析跟踪标的、损耗与流动性，不要强行使用 PE/PB 逻辑。
 """
 
         # 添加财报与分红（价值投资口径）
@@ -1425,7 +2017,45 @@ class GeminiAnalyzer:
         # 添加趋势分析结果（仅隐式内建 bull_trend 默认回退保留旧口径）
         if 'trend_analysis' in context:
             trend = context['trend_analysis']
-            if use_legacy_default_prompt:
+            if market_mode == 'us':
+                bias_ema8 = trend.get('bias_ema8', 0)
+                bias_warning = (
+                    "🚨 偏离 EMA8 过大，需谨慎评估追高风险"
+                    if isinstance(bias_ema8, (int, float)) and bias_ema8 > 5
+                    else "✅ 位置相对可控"
+                )
+                prompt += f"""
+### 美股技术与结构分析（独立动量框架）
+| 指标 | 数值 | 说明 |
+|------|------|------|
+| 趋势状态 | {trend.get('trend_status', unknown_text)} | |
+| 趋势结构 | {trend.get('ma_alignment', unknown_text)} | 优先根据 Price / EMA8 / EMA21 / SMA50 判断 |
+| 趋势强度 | {trend.get('trend_strength', 0)}/100 | |
+| **价格位置(EMA8)** | **{trend.get('bias_ema8', 0):+.2f}%** | {bias_warning} |
+| 价格位置(EMA21) | {trend.get('bias_ema21', 0):+.2f}% | 中短线趋势确认 |
+| 价格相对VWAP | {trend.get('price_vs_vwap', unknown_text)} | 判断机构承接 |
+| RSI(14) | {trend.get('rsi_14', no_data_text)} | 60-80 为高动量区 |
+| ATR(14) | {trend.get('atr_14', no_data_text)} | 波动与止损参考 |
+| ATR止损位 | {trend.get('atr_stop_loss', no_data_text)} | 当前价格 - 2 x ATR |
+| 买入模式 | {trend.get('buy_mode', unknown_text)} | breakout / pullback / no-signal |
+| 量能状态 | {trend.get('volume_status', unknown_text)} | {trend.get('volume_trend', '')} |
+| 系统信号 | {trend.get('buy_signal', unknown_text)} | |
+| 系统评分 | {trend.get('signal_score', 0)}/100 | |
+
+#### 系统分析理由
+**支持因素**：
+{chr(10).join('- ' + r for r in trend.get('signal_reasons', ['无'])) if trend.get('signal_reasons') else '- 无'}
+
+**风险因素**：
+{chr(10).join('- ' + r for r in trend.get('risk_factors', ['无'])) if trend.get('risk_factors') else '- 无'}
+
+### 美股输出约束
+- 不要把 EMA8 / EMA21 / SMA50 写成 MA5 / MA10 / MA20。
+- `dashboard.data_perspective.price_position` 必须优先输出 `ema8`、`ema21`、`sma50`、`bias_ema8`、`bias_ema21`、`vwap`、`price_vs_vwap`。
+- `dashboard.battle_plan.sniper_points` 如为突破买点请输出 `breakout_buy`，如为回踩买点请输出 `pullback_buy`；可同时保留 `ideal_buy` / `secondary_buy` 作为兼容字段。
+- 风控与仓位说明优先引用 EMA21、VWAP、ATR 止损位，不要再用 MA5/MA10/MA20 语言描述美股。
+"""
+            elif use_legacy_default_prompt:
                 bias_warning = "🚨 超过5%，严禁追高！" if trend.get('bias_ma5', 0) > 5 else "✅ 安全范围"
                 prompt += f"""
 ### 趋势分析预判（基于交易理念）
@@ -1448,17 +2078,24 @@ class GeminiAnalyzer:
 {chr(10).join('- ' + r for r in trend.get('risk_factors', ['无'])) if trend.get('risk_factors') else '- 无'}
 """
             else:
-                bias_warning = (
-                    "🚨 偏离较大，需谨慎评估追高风险"
-                    if trend.get('bias_ma5', 0) > 5
-                    else "✅ 位置相对可控"
-                )
+                if market_mode == 'hk':
+                    bias_warning = (
+                        "🚨 偏离明显偏大，需结合振幅、换手率与流动性评估追高风险"
+                        if trend.get('bias_ma5', 0) > 6
+                        else "✅ 位置尚可，但仍需结合港股高波动特性判断"
+                    )
+                else:
+                    bias_warning = (
+                        "🚨 偏离较大，需谨慎评估追高风险"
+                        if trend.get('bias_ma5', 0) > 5
+                        else "✅ 位置相对可控"
+                    )
                 prompt += f"""
-### 技术与结构分析（供激活技能判断参考）
+### {'港股技术与结构分析（供激活技能判断参考）' if market_mode == 'hk' else '技术与结构分析（供激活技能判断参考）'}
 | 指标 | 数值 | 说明 |
 |------|------|------|
 | 趋势状态 | {trend.get('trend_status', unknown_text)} | |
-| 均线排列 | {trend.get('ma_alignment', unknown_text)} | 结合激活技能判断结构强弱 |
+| 均线排列 | {trend.get('ma_alignment', unknown_text)} | {'结合振幅、流动性与资金情绪判断结构强弱' if market_mode == 'hk' else '结合激活技能判断结构强弱'} |
 | 趋势强度 | {trend.get('trend_strength', 0)}/100 | |
 | **价格位置(MA5)** | **{trend.get('bias_ma5', 0):+.2f}%** | {bias_warning} |
 | 价格位置(MA10) | {trend.get('bias_ma10', 0):+.2f}% | |
@@ -1473,21 +2110,14 @@ class GeminiAnalyzer:
 **风险因素**：
 {chr(10).join('- ' + r for r in trend.get('risk_factors', ['无'])) if trend.get('risk_factors') else '- 无'}
 """
+                if market_mode == 'hk':
+                    prompt += """
 
-            if market_mode == 'us':
-                prompt += f"""
-### 美股动量补充指标
-| 指标 | 数值 | 说明 |
-|------|------|------|
-| EMA8 | {trend.get('ema8', no_data_text)} | 超短线生命线 |
-| EMA21 | {trend.get('ema21', no_data_text)} | 趋势分界线 |
-| SMA50 | {trend.get('sma50', no_data_text)} | 中期趋势参考 |
-| VWAP | {trend.get('vwap', no_data_text)} | 机构成交成本线 |
-| RSI(14) | {trend.get('rsi_14', no_data_text)} | 60-80 为高动量区 |
-| ATR(14) | {trend.get('atr_14', no_data_text)} | 波动与止损参考 |
-| ATR止损位 | {trend.get('atr_stop_loss', no_data_text)} | 当前价格 - 2 x ATR |
-| 买入模式 | {trend.get('buy_mode', unknown_text)} | 动量突破 / 浅回调 |
-| 价格相对VWAP | {trend.get('price_vs_vwap', unknown_text)} | 判断机构承接 |
+### 港股输出约束
+- 不要写“跌停承接”“封板强度”“T+1 次日兑现”之类 A 股专属语句。
+- 对港股个股，请优先说明是否存在冲高回落、长上影、流动性不足或隔夜跳空风险。
+- 对港股 ETF/杠杆/反向/每日倍数产品，不要把 PE 估值或公司财报当成核心判断依据。
+- 若建议持有或买入，必须明确写出更适合港股的触发条件、减仓条件和止损缓冲。
 """
         
         # 添加昨日对比数据
@@ -1559,12 +2189,15 @@ class GeminiAnalyzer:
 
 ### 持仓增强分析要求
 - 请结合持仓成本、浮盈浮亏、仓位权重，给出空仓者与持仓者的差异化建议。
+- 请结合近期历史成交记录，识别该标的加减仓节奏、止盈止损执行偏差，避免只基于当前静态持仓下判断。
 - 如存在持仓变动记录，请同步给出交易复盘结论。
 - 若为美股，请优先使用 EMA8 / EMA21 / VWAP / ATR 体系说明风控与止盈止损。
 """
 
             if context.get('futu_position_changes'):
                 prompt += f"\n{context['futu_position_changes']}\n"
+            if context.get('futu_trade_history'):
+                prompt += f"\n{context['futu_trade_history']}\n"
             if context.get('futu_trade_review_prompt'):
                 prompt += context['futu_trade_review_prompt']
 
@@ -1599,7 +2232,29 @@ class GeminiAnalyzer:
 正确的股票名称格式为“股票名称（股票代码）”，例如“贵州茅台（600519）”。
 如果上方显示的股票名称为"股票{code}"或不正确，请在分析开头**明确输出该股票的正确中文全称**。
 """
-        if use_legacy_default_prompt:
+        if market_mode == 'us':
+            prompt += f"""
+
+### 重点关注（必须明确回答）：
+1. ❓ 当前是否满足 Price>EMA8>EMA21，或至少站稳 EMA21 并保持上升结构？
+2. ❓ 当前价格相对 VWAP 的位置如何，是否属于机构承接区还是被动反弹区？
+3. ❓ 是突破型机会还是回踩型机会？分别对应的 `breakout_buy` / `pullback_buy` 是什么？
+4. ❓ ATR 风险是否与建议仓位匹配，止损位是否基于 EMA21 / ATR 失效条件？
+5. ❓ 量能、消息面、财报预期是否支持当前动量结论，而不是单纯超跌反弹？
+6. ❓ 若看多，必须明确写出突破确认条件；若看空，必须明确写出失效与减仓条件。
+"""
+        elif market_mode == 'hk':
+            prompt += f"""
+
+### 重点关注（必须明确回答）：
+1. ❓ 当前上涨/下跌是否具备港股市场下的真实承接，还是仅由低流动性、高振幅或情绪驱动放大？
+2. ❓ 当前价位相对 MA5 / MA10 / MA20 的偏离是否已经过大？判断时必须结合振幅、换手率和冲高回落风险，而不是机械套用 A 股阈值。
+3. ❓ 若为港股普通个股，南向资金/情绪催化/消息面是否支持趋势延续；若为 ETF/杠杆/反向产品，是否应改为分析跟踪标的、损耗与流动性？
+4. ❓ 无涨跌停与隔夜跳空条件下，止损位、减仓位和建议仓位是否足够保守？
+5. ❓ 持仓者是否适合盘中分批止盈/减仓，空仓者是否应等待回踩确认而非追涨？
+6. ❓ 若结论成立，必须写清楚港股场景下的确认信号、失效信号与风险缓冲。
+"""
+        elif use_legacy_default_prompt:
             prompt += f"""
 
 ### 重点关注（必须明确回答）：
@@ -1618,7 +2273,7 @@ class GeminiAnalyzer:
 3. ❓ 量能、波动与筹码结构是否支持当前结论？
 4. ❓ 消息面有无重大利空或与技能结论冲突的信息？
 5. ❓ 若结论成立，具体触发条件、止损位、观察点分别是什么？
-6. ❓ 若为美股，是否满足 Price>EMA8>EMA21、位于 VWAP 上方且 RSI 处于动量区间？
+6. ❓ 当前结构最关键的确认信号与失效信号分别是什么？
 """
         prompt += f"""
 
@@ -1853,7 +2508,7 @@ class GeminiAnalyzer:
                     )
 
                 # 提取 dashboard 数据
-                dashboard = data.get('dashboard', None)
+                dashboard = normalize_dashboard_by_market(data.get('dashboard', None), code)
 
                 # 优先使用 AI 返回的股票名称（如果原名称无效或包含代码）
                 ai_stock_name = data.get('stock_name')

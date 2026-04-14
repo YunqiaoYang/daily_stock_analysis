@@ -20,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 
+from data_provider.base import normalize_stock_code
+
 logger = logging.getLogger(__name__)
 
 # 市场 → 货币映射
@@ -582,6 +584,189 @@ class PositionTracker:
                     f"现价 {sym}{c.new_price:.2f} | "
                     f"盈亏 {c.old_pl_ratio:+.2f}% → {c.new_pl_ratio:+.2f}%"
                 )
+
+        return "\n".join(lines)
+
+    @staticmethod
+    def _code_candidates(code: str) -> set[str]:
+        """构建可比对的代码候选集合，兼容市场前缀与港股补零格式。"""
+        raw = str(code or "").strip().upper()
+        if not raw:
+            return set()
+
+        candidates = {raw}
+        normalized = normalize_stock_code(raw).upper()
+        candidates.add(normalized)
+
+        if "." in raw:
+            market, simple = raw.split(".", 1)
+            candidates.add(simple)
+            if market == "HK" and simple.isdigit():
+                candidates.add(simple.zfill(5))
+                candidates.add(simple.lstrip("0") or "0")
+                candidates.add(f"HK{simple.zfill(5)}")
+            elif simple.isdigit():
+                candidates.add(simple.lstrip("0") or "0")
+
+        if normalized.startswith("HK") and normalized[2:].isdigit():
+            hk_digits = normalized[2:].zfill(5)
+            candidates.add(hk_digits)
+            candidates.add(hk_digits.lstrip("0") or "0")
+
+        if raw.isdigit():
+            candidates.add(raw.lstrip("0") or "0")
+
+        return {candidate for candidate in candidates if candidate}
+
+    @staticmethod
+    def _parse_order_timestamp(value: str) -> datetime:
+        """解析订单时间，失败时返回最小时间用于排序兜底。"""
+        text = str(value or "").strip()
+        if not text:
+            return datetime.min
+
+        normalized = text.replace("T", " ")
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S"):
+            try:
+                return datetime.strptime(normalized, fmt)
+            except ValueError:
+                continue
+
+        return datetime.min
+
+    def _order_matches_market(self, order_code: str, target_market: str) -> bool:
+        """判断订单是否属于目标持仓参考市场。"""
+        market = self.classify_market(order_code)
+        if market in ("SH", "SZ"):
+            market = "CN"
+        target = str(target_market or "").upper()
+        if target == "HK":
+            return market in ("HK", "CN")
+        return market == target
+
+    @staticmethod
+    def _order_side_label(trd_side: str) -> str:
+        """将富途交易方向转成更直观的中文标签。"""
+        side = str(trd_side or "").upper()
+        if "BUY" in side:
+            return "买入"
+        if "SELL" in side:
+            return "卖出"
+        return side or "未知方向"
+
+    def format_recent_orders_markdown(
+        self,
+        orders: List[Any],
+        target_market: str,
+        stock_code: str = "",
+        max_stock_orders: int = 6,
+        max_market_orders: int = 12,
+    ) -> str:
+        """格式化近期历史成交，供 AI 结合当前技术面进行交易行为分析。"""
+        if not orders:
+            return ""
+
+        market_orders = []
+        related_orders = []
+        target_candidates = self._code_candidates(stock_code) if stock_code else set()
+
+        for order in orders:
+            dealt_qty = float(getattr(order, "dealt_qty", 0.0) or 0.0)
+            if dealt_qty <= 0:
+                continue
+
+            order_code = str(getattr(order, "code", "") or "")
+            if not self._order_matches_market(order_code, target_market):
+                continue
+
+            market_orders.append(order)
+            if target_candidates and (self._code_candidates(order_code) & target_candidates):
+                related_orders.append(order)
+
+        if not market_orders:
+            return ""
+
+        market_orders.sort(
+            key=lambda item: self._parse_order_timestamp(
+                getattr(item, "updated_time", "") or getattr(item, "create_time", "")
+            ),
+            reverse=True,
+        )
+        related_orders.sort(
+            key=lambda item: self._parse_order_timestamp(
+                getattr(item, "updated_time", "") or getattr(item, "create_time", "")
+            ),
+            reverse=True,
+        )
+
+        market_label = "美股" if str(target_market).upper() == "US" else "港股/A股"
+        buy_count = sum(1 for order in market_orders if "BUY" in str(getattr(order, "trd_side", "")).upper())
+        sell_count = sum(1 for order in market_orders if "SELL" in str(getattr(order, "trd_side", "")).upper())
+        latest_time = getattr(market_orders[0], "updated_time", "") or getattr(market_orders[0], "create_time", "")
+
+        seen_symbols = []
+        for order in market_orders:
+            symbol = f"{getattr(order, 'stock_name', '')}({getattr(order, 'code', '')})".strip()
+            if symbol and symbol not in seen_symbols:
+                seen_symbols.append(symbol)
+            if len(seen_symbols) >= 5:
+                break
+
+        lines = [
+            "## 📚 历史交易记录参考\n",
+            "> 以下为近期真实成交记录，请结合当前技术位判断你的执行节奏、加减仓习惯与风控偏差。\n",
+        ]
+
+        if stock_code:
+            lines.append("### 🎯 当前标的近期成交\n")
+            if related_orders:
+                for order in related_orders[:max_stock_orders]:
+                    order_market = self.classify_market(str(getattr(order, "code", "") or ""))
+                    if order_market in ("SH", "SZ"):
+                        order_market = "CN"
+                    currency = MARKET_CURRENCY.get(order_market, MARKET_CURRENCY.get(str(target_market).upper(), "USD"))
+                    symbol = CURRENCY_SYMBOL.get(currency, "")
+                    timestamp = getattr(order, "updated_time", "") or getattr(order, "create_time", "") or "未知时间"
+                    dealt_price = float(getattr(order, "dealt_avg_price", 0.0) or getattr(order, "price", 0.0) or 0.0)
+                    lines.append(
+                        f"- {timestamp} | {self._order_side_label(getattr(order, 'trd_side', ''))} "
+                        f"**{getattr(order, 'stock_name', '') or getattr(order, 'code', '')}**({getattr(order, 'code', '')}) | "
+                        f"成交 {float(getattr(order, 'dealt_qty', 0.0) or 0.0):.0f} 股 | "
+                        f"均价 {symbol}{dealt_price:.2f} | 状态 {getattr(order, 'order_status', '') or 'UNKNOWN'}"
+                    )
+            else:
+                lines.append("- 最近未检索到当前标的的已成交历史订单。")
+            lines.append("")
+
+        lines.extend([
+            "### 🧭 同市场近期执行概览\n",
+            f"- 参考市场：{market_label}",
+            f"- 已成交订单：{len(market_orders)} 笔（展示最近 {min(len(market_orders), max_market_orders)} 笔）",
+            f"- 方向分布：买入 {buy_count} 笔 / 卖出 {sell_count} 笔",
+        ])
+        if seen_symbols:
+            lines.append(f"- 涉及标的：{', '.join(seen_symbols)}")
+        if latest_time:
+            lines.append(f"- 最近成交时间：{latest_time}")
+
+        lines.append("")
+        lines.append("### 🕒 同市场最近成交明细\n")
+        for order in market_orders[:max_market_orders]:
+            order_code = str(getattr(order, "code", "") or "")
+            order_market = self.classify_market(order_code)
+            if order_market in ("SH", "SZ"):
+                order_market = "CN"
+            currency = MARKET_CURRENCY.get(order_market, MARKET_CURRENCY.get(str(target_market).upper(), "USD"))
+            symbol = CURRENCY_SYMBOL.get(currency, "")
+            timestamp = getattr(order, "updated_time", "") or getattr(order, "create_time", "") or "未知时间"
+            dealt_price = float(getattr(order, "dealt_avg_price", 0.0) or getattr(order, "price", 0.0) or 0.0)
+            dealt_qty = float(getattr(order, "dealt_qty", 0.0) or 0.0)
+            lines.append(
+                f"- {timestamp} | {self._order_side_label(getattr(order, 'trd_side', ''))} "
+                f"**{getattr(order, 'stock_name', '') or order_code}**({order_code}) | "
+                f"成交 {dealt_qty:.0f} 股 | 均价 {symbol}{dealt_price:.2f} | "
+                f"状态 {getattr(order, 'order_status', '') or 'UNKNOWN'}"
+            )
 
         return "\n".join(lines)
 

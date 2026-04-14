@@ -1,0 +1,148 @@
+# 分析器配置文件
+# 路径: strategies/analysis_config.yaml
+
+# 评分档位: aggressive(激进) / conservative(保守) / default(均衡)
+scoring_profile: aggressive
+
+# ============================================================
+# 评分权重配置（A 股 + 美股）
+# 总分 100 分，权重总和应接近 100
+# ============================================================
+weights:
+  # A 股权重
+  trend: 30           # 趋势（多头排列）
+  bias: 20            # 乖离率（偏离均线）
+  volume: 15          # 量能（缩量/放量）
+  support: 10          # 支撑（均线支撑）
+  macd: 15            # MACD 指标
+  rsi: 10             # RSI 指标
+
+  # 美股权重
+  ema_trend: 25       # EMA 趋势
+  momentum: 20         # RSI 动量区间
+  us_volume: 15        # 量能
+  vwap: 10            # VWAP 位置
+  breakout: 15        # 突破信号
+  us_macd: 10         # MACD
+  candle: 5            # K 线形态
+
+  # 增强指标权重（可选项）
+  kdj: 10             # KDJ 随机指标
+  bollinger: 10       # 布林带
+  broker_queue: 10     # 经纪队列
+  sector: 10           # 板块相关性
+
+# ============================================================
+# 信号阈值配置
+# ============================================================
+thresholds:
+  # 基础信号阈值（用于计算自适应阈值）
+  base_strong_buy: 75   # 强烈买入
+  base_buy: 60          # 买入
+  base_hold: 45         # 持有
+  base_wait: 30         # 观望
+
+  # ATR 自适应调整参数
+  atr_adjustment_factor: 0.15   # 高波动时阈值调整系数
+  atr_high_threshold: 2.0       # 高波动 ATR 比率阈值
+
+  # 乖离率阈值（%）
+  bias_low: 3.0         # 最佳买入区间
+  bias_medium: 5.0      # 可接受区间
+  bias_high: 7.0        # 偏高警戒
+
+  # 量能阈值
+  volume_shrink: 0.7   # 缩量（<0.7 倍均量）
+  volume_heavy: 1.5     # 放量（>1.5 倍均量）
+
+# ============================================================
+# 技术指标参数配置
+# ============================================================
+indicators:
+  # 均线周期
+  ma_fast: 5            # 快速均线
+  ma_mid: 10            # 中速均线
+  ma_slow: 20           # 慢速均线
+  ma_long: 60           # 长期均线
+
+  # MACD 参数
+  macd_fast: 12         # 快线周期
+  macd_slow: 26         # 慢线周期
+  macd_signal: 9         # 信号线周期
+
+  # RSI 参数
+  rsi_short: 6           # 短期 RSI
+  rsi_mid: 12           # 中期 RSI
+  rsi_long: 24          # 长期 RSI
+
+  # KDJ 参数（随机指标）
+  kdj_n: 9              # RSV 周期
+  kdj_m1: 3             # K 周期
+  kdj_m2: 3             # D 周期
+
+  # 布林带参数
+  bb_period: 20         # 周期
+  bb_std: 2.0           # 标准差倍数
+
+  # ATR 参数
+  atr_period: 14        # ATR 周期
+
+# ============================================================
+# 功能开关
+# ============================================================
+features:
+  # 多时间框架
+  enable_weekly_confirm: true       # 启用周线确认
+  weekly_trend_weight: 20           # 周线趋势权重加成
+
+  # 经纪队列（需要富途 OpenD）
+  enable_broker_queue: true          # 启用经纪队列分析
+  broker_queue_weight: 10           # 经纪队列权重
+
+  # 板块相关性
+  enable_sector_correlation: true   # 启用板块强弱分析
+  sector_weight: 10                  # 板块权重
+
+# ============================================================
+# 美股超短线策略配置 (US Ultra-Short-Term Strategy)
+# ============================================================
+ultra_short_term:
+  # 启用超短线分析
+  enabled: true
+
+  # 分析模式: "intraday"(纯技术) / "combined"(技术+情绪+新闻)
+  analysis_mode: "combined"
+
+  # VIX 情绪阈值
+  vix_low_threshold: 15        # 低恐慌，适合动量交易
+  vix_high_threshold: 25      # 高恐慌，降低仓位
+  vix_extreme_threshold: 30   # 极端恐慌，避免做多
+
+  # 缺口检测
+  gap_detection_enabled: true
+  gap_threshold_pct: 1.0       # 最小缺口报告阈值(%)
+
+  # 日内信号参数
+  ema_fast_period: 5           # 5分钟快线 EMA 周期
+  ema_slow_period: 13         # 5分钟慢线 EMA 周期
+
+  # 突破确认参数
+  breakout_volume_ratio: 1.5   # 突破需 > 1.5x 均量确认
+
+  # 决策跳过阈值
+  skip_decision_agent_threshold: 75  # 评分>=此值时跳过 DecisionAgent
+
+# ============================================================
+# LLM 优化配置
+# ============================================================
+llm_optimization:
+  # 启用决策跳过（规则化分析足够时跳过 DecisionAgent）
+  enable_decision_skip: true
+
+  # 评分阈值
+  # 美股: 动量评分 >= 75 + 强势多头 -> 跳过
+  # 美股: 动量评分 >= 60 + 无高风险 -> 跳过
+  # A/HK: 评分 >= 80 + 明确信号 + 无高风险 -> 跳过
+
+  # 强卖出信号直接跳过（无需 LLM 综合）
+  strong_sell_threshold: 30
