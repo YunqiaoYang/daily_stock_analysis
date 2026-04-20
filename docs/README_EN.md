@@ -229,6 +229,9 @@ python main.py
 # Scheduled mode (runs daily at 18:00)
 python main.py --schedule
 
+# Background price monitor only (requires recent analysis results)
+python main.py --price-monitor-only
+
 # Analyze specific stocks
 python main.py --stocks AAPL,TSLA,GOOGL
 
@@ -260,6 +263,8 @@ python main.py --market-review
   TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz
   TELEGRAM_CHAT_ID=123456789
   ```
+
+The background price monitor reuses the same Telegram configuration. No extra Telegram-specific settings are required.
 
 ### 2. Discord
 

@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { historyApi } from '../../api/history';
+import { systemConfigApi } from '../../api/systemConfig';
 import { useStockPoolStore } from '../../stores';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import HomePage from '../HomePage';
@@ -24,6 +25,61 @@ vi.mock('../../api/history', () => ({
     deleteRecords: vi.fn(),
     getNews: vi.fn().mockResolvedValue({ total: 0, items: [] }),
     getMarkdown: vi.fn().mockResolvedValue('# report'),
+    getReportFiles: vi.fn().mockResolvedValue({ total: 0, items: [] }),
+    getReportFileContent: vi.fn(),
+  },
+}));
+
+vi.mock('../../api/systemConfig', () => ({
+  systemConfigApi: {
+    getConfig: vi.fn().mockResolvedValue({
+      configVersion: 'v1',
+      maskToken: '******',
+      items: [
+        {
+          key: 'STOCK_LIST',
+          value: '600519,AAPL,00700.HK',
+          rawValueExists: true,
+          isMasked: false,
+        },
+      ],
+    }),
+    getPriceMonitorStatus: vi.fn().mockResolvedValue({
+      enabled: true,
+      scheduleEnabled: true,
+      runtimeActive: true,
+      runtimeMode: 'price_monitor_only',
+      intervalSeconds: 60,
+      maxAnalysisAgeHours: 24,
+      monitoredStocks: ['AAPL', '00700.HK'],
+      usesStockListFallback: false,
+      ruleSource: 'runtime',
+      ruleCount: 2,
+      activeRuleCount: 1,
+      triggeredRuleCount: 1,
+      lastRefreshAt: '2026-04-20T23:30:00Z',
+      lastCheckAt: '2026-04-20T23:30:00Z',
+      lastTriggeredAt: '2026-04-20T23:30:00Z',
+      lastTriggeredCount: 1,
+      lastError: '',
+      message: 'ok',
+      rules: [
+        {
+          stockCode: 'AAPL',
+          pointKey: 'take_profit',
+          pointLabel: '止盈位',
+          signalType: 'take_profit',
+          direction: 'above',
+          directionLabel: '向上触发',
+          price: 210,
+          status: 'triggered',
+          description: '已命中止盈位',
+          analysisTime: '2026-04-20T23:00:00Z',
+          referencePrice: 211,
+          queryId: 'q-1',
+        },
+      ],
+    }),
   },
 }));
 
@@ -73,6 +129,7 @@ describe('HomePage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     navigateMock.mockReset();
+    localStorage.clear();
     useStockPoolStore.getState().resetDashboardState();
   });
 
@@ -103,6 +160,9 @@ describe('HomePage', () => {
     expect(dashboard.querySelector('.flex-1.flex.min-h-0.overflow-hidden')).toBeTruthy();
     expect(screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL')).toBeInTheDocument();
     expect(await screen.findByText('趋势维持强势')).toBeInTheDocument();
+    expect(await screen.findByText('股票列表')).toBeInTheDocument();
+    expect(await screen.findByText('可立刻操作')).toBeInTheDocument();
+    expect(await screen.findByText('Markdown 文件')).toBeInTheDocument();
     expect(
       screen.getByRole('button', {
         name: getReportText(normalizeReportLanguage(historyReport.meta.reportLanguage)).fullReport,
@@ -273,5 +333,38 @@ describe('HomePage', () => {
 
     expect(await screen.findByText('分析任务')).toBeInTheDocument();
     expect(screen.getByText('正在抓取最新行情')).toBeInTheDocument();
+  });
+
+  it('loads home workspace side panels for stock lists, monitor signals, and report files', async () => {
+    vi.mocked(historyApi.getList).mockResolvedValue({
+      total: 0,
+      page: 1,
+      limit: 20,
+      items: [],
+    });
+    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
+      total: 1,
+      items: [
+        {
+          filename: 'report_20260420_2325.md',
+          title: '分析报告 20260420 2325',
+          fileSize: 1024,
+          updatedAt: '2026-04-20T23:25:00Z',
+          preview: '完整日报内容',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <HomePage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('自选股')).toBeInTheDocument();
+    expect(await screen.findByText('AAPL')).toBeInTheDocument();
+    expect(await screen.findByText('report_20260420_2325.md')).toBeInTheDocument();
+    expect(systemConfigApi.getConfig).toHaveBeenCalledTimes(1);
+    expect(systemConfigApi.getPriceMonitorStatus).toHaveBeenCalledTimes(1);
   });
 });

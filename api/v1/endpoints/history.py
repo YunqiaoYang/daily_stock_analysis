@@ -7,10 +7,14 @@
 职责：
 1. 提供 GET /api/v1/history 历史列表查询接口
 2. 提供 GET /api/v1/history/{query_id} 历史详情查询接口
+3. 兼容旧版 WebUI 使用的 GET /api/v1/history/detail/{id} 历史详情别名
 """
 
 import logging
-from typing import Optional
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Optional, List
 
 from fastapi import APIRouter, HTTPException, Query, Depends, Body
 
@@ -18,6 +22,9 @@ from api.deps import get_database_manager
 from api.v1.schemas.history import (
     HistoryListResponse,
     HistoryItem,
+    ReportFileItem,
+    ReportFileListResponse,
+    ReportFileContentResponse,
     DeleteHistoryRequest,
     DeleteHistoryResponse,
     NewsIntelItem,
@@ -50,6 +57,44 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _parse_stock_codes_param(stock_codes: Optional[str]) -> List[str]:
+    if not stock_codes:
+        return []
+    return list(dict.fromkeys(
+        item.strip()
+        for item in stock_codes.split(",")
+        if item and item.strip()
+    ))
+
+
+def _get_reports_directory() -> Path:
+    return Path.cwd() / "reports"
+
+
+def _build_report_file_title(filename: str) -> str:
+    stem = Path(filename).stem
+    compact = stem.replace("_", " ").strip()
+    normalized = re.sub(r"\s+", " ", compact)
+    if normalized.startswith("report "):
+        return normalized.replace("report ", "分析报告 ", 1)
+    if normalized.startswith("market review "):
+        return normalized.replace("market review ", "市场复盘 ", 1)
+    return normalized or filename
+
+
+def _build_report_file_item(file_path: Path) -> ReportFileItem:
+    content = file_path.read_text(encoding="utf-8", errors="ignore")
+    preview = re.sub(r"\s+", " ", content).strip()[:240] or None
+    stat = file_path.stat()
+    return ReportFileItem(
+        filename=file_path.name,
+        title=_build_report_file_title(file_path.name),
+        file_size=int(stat.st_size),
+        updated_at=datetime.fromtimestamp(stat.st_mtime).isoformat(),
+        preview=preview,
+    )
+
+
 @router.get(
     "",
     response_model=HistoryListResponse,
@@ -62,6 +107,7 @@ router = APIRouter()
 )
 def get_history_list(
     stock_code: Optional[str] = Query(None, description="股票代码筛选"),
+    stock_codes: Optional[str] = Query(None, description="股票代码列表筛选，逗号分隔"),
     start_date: Optional[str] = Query(None, description="开始日期 (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="结束日期 (YYYY-MM-DD)"),
     page: int = Query(1, ge=1, description="页码（从 1 开始）"),
@@ -90,6 +136,7 @@ def get_history_list(
         # 使用 def 而非 async def，FastAPI 自动在线程池中执行
         result = service.get_history_list(
             stock_code=stock_code,
+            stock_codes=_parse_stock_codes_param(stock_codes),
             start_date=start_date,
             end_date=end_date,
             page=page,
@@ -125,6 +172,99 @@ def get_history_list(
             detail={
                 "error": "internal_error",
                 "message": f"查询历史列表失败: {str(e)}"
+            }
+        )
+
+
+@router.get(
+    "/report-files",
+    response_model=ReportFileListResponse,
+    responses={
+        200: {"description": "报告文件列表"},
+        500: {"description": "服务器错误", "model": ErrorResponse},
+    },
+    summary="获取报告 Markdown 文件列表",
+    description="读取 reports 目录下的 Markdown 报告文件，供前端直接浏览完整报告文件。"
+)
+def get_report_files(
+    limit: int = Query(20, ge=1, le=100, description="返回文件数量"),
+) -> ReportFileListResponse:
+    try:
+        reports_dir = _get_reports_directory()
+        if not reports_dir.exists():
+            return ReportFileListResponse(total=0, items=[])
+
+        files = sorted(
+            [
+                path for path in reports_dir.iterdir()
+                if path.is_file() and path.suffix.lower() == ".md"
+            ],
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        )
+        selected = files[:limit]
+        items = [_build_report_file_item(file_path) for file_path in selected]
+        return ReportFileListResponse(total=len(files), items=items)
+    except Exception as e:
+        logger.error(f"读取报告文件列表失败: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": "internal_error",
+                "message": f"读取报告文件列表失败: {str(e)}"
+            }
+        )
+
+
+@router.get(
+    "/report-files/{filename}",
+    response_model=ReportFileContentResponse,
+    responses={
+        200: {"description": "报告文件内容"},
+        404: {"description": "文件不存在", "model": ErrorResponse},
+        500: {"description": "服务器错误", "model": ErrorResponse},
+    },
+    summary="读取单个 Markdown 报告文件",
+    description="按文件名读取 reports 目录中的 Markdown 报告内容。"
+)
+def get_report_file_content(filename: str) -> ReportFileContentResponse:
+    try:
+        safe_name = Path(filename).name
+        if safe_name != filename or not safe_name.lower().endswith(".md"):
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "error": "not_found",
+                    "message": f"未找到报告文件: {filename}"
+                }
+            )
+
+        file_path = _get_reports_directory() / safe_name
+        if not file_path.exists() or not file_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "error": "not_found",
+                    "message": f"未找到报告文件: {filename}"
+                }
+            )
+
+        stat = file_path.stat()
+        return ReportFileContentResponse(
+            filename=safe_name,
+            title=_build_report_file_title(safe_name),
+            updated_at=datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            content=file_path.read_text(encoding="utf-8", errors="ignore"),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"读取报告文件失败: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": "internal_error",
+                "message": f"读取报告文件失败: {str(e)}"
             }
         )
 
@@ -335,6 +475,25 @@ def get_history_detail(
                 "message": f"查询历史详情失败: {str(e)}"
             }
         )
+
+
+@router.get(
+    "/detail/{record_id}",
+    response_model=AnalysisReport,
+    responses={
+        200: {"description": "报告详情"},
+        404: {"description": "报告不存在", "model": ErrorResponse},
+        500: {"description": "服务器错误", "model": ErrorResponse},
+    },
+    summary="获取历史报告详情（兼容旧路径）",
+    description="兼容旧版 WebUI 的历史详情路径，内部复用当前 /api/v1/history/{record_id} 逻辑"
+)
+def get_history_detail_legacy(
+    record_id: str,
+    db_manager: DatabaseManager = Depends(get_database_manager)
+) -> AnalysisReport:
+    """Backward-compatible alias for older Web bundles that still call /detail/{record_id}."""
+    return get_history_detail(record_id=record_id, db_manager=db_manager)
 
 
 @router.get(

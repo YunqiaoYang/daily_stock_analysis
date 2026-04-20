@@ -23,7 +23,7 @@ A股自选股智能分析系统 - 主调度程序
 """
 import os
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from dotenv import dotenv_values
 from src.config import setup_env
@@ -182,6 +182,12 @@ def parse_arguments() -> argparse.Namespace:
         '--schedule',
         action='store_true',
         help='启用定时任务模式，每日定时执行'
+    )
+
+    parser.add_argument(
+        '--price-monitor-only',
+        action='store_true',
+        help='仅运行后台价格监控任务，不执行每日分析'
     )
 
     parser.add_argument(
@@ -724,6 +730,55 @@ def _build_schedule_time_provider(default_schedule_time: str):
     return _provider
 
 
+def _build_price_monitor_background_task(
+    config: Config,
+    *,
+    runtime_mode: str = "schedule",
+) -> Optional[Dict[str, Any]]:
+    """Build one background polling task for price-signal monitoring."""
+    if not getattr(config, "price_monitor_enabled", False):
+        return None
+
+    from src.agent.events import run_event_monitor_once
+    from src.services.price_monitor_service import (
+        build_price_signal_monitor,
+        mark_price_monitor_cycle_failed,
+        mark_price_monitor_cycle_finished,
+        mark_price_monitor_cycle_started,
+        register_price_monitor_runtime,
+        refresh_price_signal_monitor,
+    )
+
+    monitor = build_price_signal_monitor(config=config)
+    if monitor is None:
+        return None
+
+    interval_seconds = max(30, int(getattr(config, "price_monitor_interval_seconds", 60) or 60))
+    register_price_monitor_runtime(monitor, interval_seconds=interval_seconds, runtime_mode=runtime_mode)
+    if not getattr(monitor, "rules", []):
+        logger.info("PriceMonitor 已启用，但当前没有可用点位；后台轮询会等待后续分析结果。")
+
+    def price_monitor_task() -> None:
+        mark_price_monitor_cycle_started()
+        try:
+            runtime_config = _reload_runtime_config()
+            rule_count = refresh_price_signal_monitor(monitor, config=runtime_config)
+            triggered = run_event_monitor_once(monitor)
+            mark_price_monitor_cycle_finished(rule_count=rule_count, triggered_count=len(triggered))
+            if triggered:
+                logger.info("[PriceMonitor] 本轮触发 %d 条提醒（有效规则=%d）", len(triggered), rule_count)
+        except Exception as exc:
+            mark_price_monitor_cycle_failed(str(exc))
+            raise
+
+    return {
+        "task": price_monitor_task,
+        "interval_seconds": interval_seconds,
+        "run_immediately": True,
+        "name": "price_monitor",
+    }
+
+
 def main() -> int:
     """
     主入口函数
@@ -880,7 +935,27 @@ def main() -> int:
             )
             return 0
 
-        # 模式2: 定时任务模式
+        # 模式2: 仅后台价格监控
+        if getattr(args, 'price_monitor_only', False):
+            logger.info("模式: 仅后台价格监控")
+            background_task = _build_price_monitor_background_task(config, runtime_mode="price_monitor_only")
+            if background_task is None:
+                logger.error("价格监控未启用或初始化失败，请先设置 PRICE_MONITOR_ENABLED=true。")
+                return 1
+
+            from src.scheduler import Scheduler
+
+            scheduler = Scheduler(schedule_time=config.schedule_time)
+            scheduler.add_background_task(
+                task=background_task["task"],
+                interval_seconds=background_task["interval_seconds"],
+                run_immediately=background_task.get("run_immediately", False),
+                name=background_task.get("name"),
+            )
+            scheduler.run()
+            return 0
+
+        # 模式3: 定时任务模式
         if args.schedule or config.schedule_enabled:
             logger.info("模式: 定时任务")
             logger.info(f"每日执行时间: {config.schedule_time}")
@@ -903,6 +978,10 @@ def main() -> int:
                 run_full_analysis(runtime_config, args, scheduled_stock_codes)
 
             background_tasks = []
+            price_monitor_task = _build_price_monitor_background_task(config, runtime_mode="schedule")
+            if price_monitor_task is not None:
+                background_tasks.append(price_monitor_task)
+
             if getattr(config, 'agent_event_monitor_enabled', False):
                 from src.agent.events import build_event_monitor_from_config, run_event_monitor_once
 
@@ -933,7 +1012,7 @@ def main() -> int:
             )
             return 0
 
-        # 模式3: 正常单次运行
+        # 模式4: 正常单次运行
         if config.run_immediately:
             run_full_analysis(config, args, stock_codes)
         else:

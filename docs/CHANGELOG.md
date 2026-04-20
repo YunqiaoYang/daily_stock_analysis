@@ -32,6 +32,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] 港股分析 prompt 现已按 HK 模式单独约束，新增港元计价、无涨跌停/T+0/隔夜跳空/南向资金等港股特性提示，并避免把 A 股跌停/T+1 叙事或传统 PE 逻辑硬套到港股 ETF、杠杆与结构化产品上。
 - [改进] 决策仪表盘日报现已补充“标的信息”和“作战计划解释”区块，除核心结论与点位外，还会展示股票名称/代码/市场，并解释买点、止损位、目标位与仓位建议的设置原因，降低半结构化输出和占位内容对阅读的影响。
 - [修复] `python main.py --futu` 现在会优先复用本地股票映射与富途持仓名称兜底港股显示名，减少 `HK03317（代码03317）` 这类占位名；同时在未配置自建 SearXNG 时默认禁用公共实例，降低 429 噪声并缩短分析等待时间。
+- [新功能] 新增基于最近分析结果点位的后台价格监控，可在 `python main.py --schedule` 或 `python main.py --price-monitor-only` 模式下持续轮询港股/美股价格，并复用既有 Telegram / 飞书 / 企业微信等通知渠道发送买入、止盈、止损信号。
+- [改进] `EventMonitor` 新增同轮行情缓存与规则热同步，避免同一股票多阈值重复抓取报价，并在新的分析批次到来时自动重建可触发规则状态。
+- [改进] Web 设置页新增“价格监控”专用卡片，可直接编辑监控配置，并查看当前进程的后台监控状态、最近轮询时间和当前规则预览。
+- [修复] 历史详情接口补回 `/api/v1/history/detail/{id}` 兼容别名，避免旧版 Web 静态资源仍请求旧路径时持续返回 404。
+- [文档] 新增 `docs/price-monitor-runbook.md`，补充前端与后台价格监控的启动方式、首跑分析行为和 `--no-run-immediately` 的使用说明。
+- [文档] `.env.example`、`README.md`、`docs/README_EN.md`、`docs/full-guide.md`、`docs/full-guide_EN.md` 同步补充后台价格监控的配置项、运行命令与通知复用说明。
+- [测试] 新增价格监控规则生成、调度模式接线与规则热同步的回归测试，覆盖 `--price-monitor-only` 与 `--schedule` 模式下的后台任务注册行为。
+- [新功能] Web 首页工作台支持按 `全部 / A股 / 港股 / 美股 / 自选股 / 监控中` 与前端本地自定义列表切换历史视图，并新增可直接浏览 `reports/*.md` 的 Markdown 报告文件面板。
+- [改进] 历史接口 `GET /api/v1/history` 新增 `stock_codes` 多代码筛选，后端同时补充 `GET /api/v1/history/report-files` 与 `GET /api/v1/history/report-files/{filename}` 供前端直接读取 `reports/` 目录中的 Markdown 报告。
+- [改进] Web 首页新增“可立刻操作”栏目，联动价格监控状态接口并优先展示已触发或接近触发的买点、止盈、止损项目，可直接跳转到对应股票的最新历史报告。
+- [测试] 新增分析历史多代码筛选与 Markdown 报告文件接口的后端回归测试，并补充首页工作台所需的前端 mock 覆盖。
 
 ## [3.11.0] - 2026-03-27
 

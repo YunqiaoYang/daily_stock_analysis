@@ -7,6 +7,7 @@ import SettingsPage from '../SettingsPage';
 const {
   exportDesktopEnv,
   importDesktopEnv,
+  getPriceMonitorStatus,
   load,
   clearToast,
   setActiveCategory,
@@ -22,6 +23,7 @@ const {
 } = vi.hoisted(() => ({
   exportDesktopEnv: vi.fn(),
   importDesktopEnv: vi.fn(),
+  getPriceMonitorStatus: vi.fn(),
   load: vi.fn(),
   clearToast: vi.fn(),
   setActiveCategory: vi.fn(),
@@ -53,6 +55,7 @@ vi.mock('../../api/systemConfig', () => ({
   systemConfigApi: {
     exportDesktopEnv: (...args: unknown[]) => exportDesktopEnv(...args),
     importDesktopEnv: (...args: unknown[]) => importDesktopEnv(...args),
+    getPriceMonitorStatus: (...args: unknown[]) => getPriceMonitorStatus(...args),
   },
 }));
 
@@ -83,6 +86,25 @@ vi.mock('../../components/settings', () => ({
     >
       save llm channels
     </button>
+  ),
+  PriceMonitorPanel: ({
+    items,
+    status,
+    isLoading,
+    error,
+  }: {
+    items: Array<{ key: string }>;
+    status: { message?: string } | null;
+    isLoading?: boolean;
+    error?: { message?: string } | null;
+  }) => (
+    <div>
+      <div>price monitor panel</div>
+      {isLoading ? <div>price monitor loading</div> : null}
+      {status?.message ? <div>{status.message}</div> : null}
+      {error?.message ? <div>{error.message}</div> : null}
+      {items.map((item) => <div key={item.key}>{item.key}</div>)}
+    </div>
   ),
   SettingsAlert: ({ title, message }: { title: string; message: string }) => (
     <div>
@@ -301,6 +323,27 @@ describe('SettingsPage', () => {
       updatedKeys: ['STOCK_LIST'],
       warnings: [],
     });
+    getPriceMonitorStatus.mockResolvedValue({
+      enabled: true,
+      scheduleEnabled: true,
+      runtimeActive: true,
+      runtimeMode: 'schedule',
+      intervalSeconds: 60,
+      maxAnalysisAgeHours: 24,
+      monitoredStocks: ['AAPL'],
+      usesStockListFallback: false,
+      ruleSource: 'runtime',
+      ruleCount: 1,
+      activeRuleCount: 1,
+      triggeredRuleCount: 0,
+      lastRefreshAt: '2026-04-20T10:00:00Z',
+      lastCheckAt: '2026-04-20T10:00:00Z',
+      lastTriggeredAt: '',
+      lastTriggeredCount: 0,
+      lastError: '',
+      message: '当前进程正在运行后台价格监控。',
+      rules: [],
+    });
     useAuthMock.mockReturnValue({
       authEnabled: true,
       passwordChangeable: true,
@@ -329,6 +372,61 @@ describe('SettingsPage', () => {
     expect(screen.getByText('3.11.0')).toBeInTheDocument();
     expect(screen.getByText('build-20260329-021530Z')).toBeInTheDocument();
     expect(screen.getByText('2026-03-29T02:15:30.000Z')).toBeInTheDocument();
+  });
+
+  it('renders price monitor section and loads monitor status', async () => {
+    useSystemConfigMock.mockReturnValue(buildSystemConfigState({
+      itemsByCategory: {
+        ...buildSystemConfigState().itemsByCategory,
+        system: [
+          {
+            key: 'PRICE_MONITOR_ENABLED',
+            value: 'true',
+            rawValueExists: true,
+            isMasked: false,
+            schema: {
+              key: 'PRICE_MONITOR_ENABLED',
+              category: 'system',
+              dataType: 'boolean',
+              uiControl: 'switch',
+              isSensitive: false,
+              isRequired: false,
+              isEditable: true,
+              options: [],
+              validation: {},
+              displayOrder: 2,
+            },
+          },
+          {
+            key: 'PRICE_MONITOR_INTERVAL_SECONDS',
+            value: '60',
+            rawValueExists: true,
+            isMasked: false,
+            schema: {
+              key: 'PRICE_MONITOR_INTERVAL_SECONDS',
+              category: 'system',
+              dataType: 'integer',
+              uiControl: 'number',
+              isSensitive: false,
+              isRequired: false,
+              isEditable: true,
+              options: [],
+              validation: {},
+              displayOrder: 3,
+            },
+          },
+        ],
+      },
+    }));
+
+    render(<SettingsPage />);
+
+    expect(await screen.findByRole('heading', { name: '价格监控' })).toBeInTheDocument();
+    expect(await screen.findByText('price monitor panel')).toBeInTheDocument();
+    expect(await screen.findByText('当前进程正在运行后台价格监控。')).toBeInTheDocument();
+    expect(screen.getByText('PRICE_MONITOR_ENABLED')).toBeInTheDocument();
+    expect(screen.getByText('PRICE_MONITOR_INTERVAL_SECONDS')).toBeInTheDocument();
+    expect(getPriceMonitorStatus).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to build identifier when package version is still placeholder', () => {

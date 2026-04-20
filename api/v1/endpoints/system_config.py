@@ -13,6 +13,7 @@ from api.v1.schemas.common import ErrorResponse
 from api.v1.schemas.system_config import (
     ExportSystemConfigResponse,
     ImportSystemConfigRequest,
+    PriceMonitorStatusResponse,
     SystemConfigConflictResponse,
     SystemConfigResponse,
     SystemConfigSchemaResponse,
@@ -74,6 +75,34 @@ def get_system_config(
             detail={
                 "error": "internal_error",
                 "message": "Failed to load system configuration",
+            },
+        )
+
+
+@router.get(
+    "/config/price-monitor/status",
+    response_model=PriceMonitorStatusResponse,
+    responses={
+        200: {"description": "Price monitor status loaded"},
+        500: {"description": "Internal server error", "model": ErrorResponse},
+    },
+    summary="Get price monitor status",
+    description="Return price monitor config, runtime mode, and current rule preview for frontend display.",
+)
+def get_price_monitor_status(
+    service: SystemConfigService = Depends(get_system_config_service),
+) -> PriceMonitorStatusResponse:
+    """Return price-monitor status for the settings page."""
+    try:
+        payload = service.get_price_monitor_status()
+        return PriceMonitorStatusResponse.model_validate(payload)
+    except Exception as exc:
+        logger.error("Failed to load price monitor status: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": "internal_error",
+                "message": "Failed to load price monitor status",
             },
         )
 

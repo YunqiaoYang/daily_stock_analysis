@@ -143,6 +143,54 @@ class EventMonitor:
         self.rules.append(rule)
         logger.info("[EventMonitor] Added alert: %s", rule.description)
 
+    @staticmethod
+    def _rule_signature(rule: AlertRule) -> str:
+        """Return a stable signature for deduping/runtime state reuse."""
+        metadata = rule.metadata or {}
+        metadata_parts = [
+            f"{key}={metadata[key]}"
+            for key in sorted(metadata)
+            if key in {"point_key", "signal_type", "source", "stock_code", "query_id"}
+        ]
+
+        if isinstance(rule, PriceAlert):
+            core = [
+                rule.alert_type.value,
+                rule.stock_code.upper(),
+                rule.direction.lower(),
+                f"{float(rule.price):.6f}",
+            ]
+        elif isinstance(rule, VolumeAlert):
+            core = [
+                rule.alert_type.value,
+                rule.stock_code.upper(),
+                f"{float(rule.multiplier):.6f}",
+            ]
+        else:
+            core = [rule.alert_type.value, rule.stock_code.upper()]
+
+        if metadata_parts:
+            core.extend(metadata_parts)
+        return "|".join(core)
+
+    def sync_rules(self, rules: List[AlertRule]) -> None:
+        """Replace current rules while preserving state for matching signatures."""
+        existing_by_signature = {
+            self._rule_signature(rule): rule
+            for rule in self.rules
+        }
+        synced_rules: List[AlertRule] = []
+        for rule in rules:
+            _ensure_runtime_supported_alert_type(rule.alert_type)
+            signature = self._rule_signature(rule)
+            existing = existing_by_signature.get(signature)
+            if existing is not None:
+                rule.status = existing.status
+                rule.created_at = existing.created_at
+                rule.triggered_at = existing.triggered_at
+            synced_rules.append(rule)
+        self.rules = synced_rules
+
     def remove_expired(self) -> int:
         """Remove alerts that have expired based on TTL.
 
@@ -173,13 +221,19 @@ class EventMonitor:
         """
         self.remove_expired()
         triggered: List[TriggeredAlert] = []
+        quote_cache: Dict[str, Any] = {}
+        daily_cache: Dict[str, Any] = {}
 
         for rule in self.rules:
             if rule.status != AlertStatus.ACTIVE:
                 continue
 
             try:
-                result = await self._check_rule(rule)
+                result = await self._check_rule(
+                    rule,
+                    quote_cache=quote_cache,
+                    daily_cache=daily_cache,
+                )
                 if result:
                     triggered.append(result)
                     rule.status = AlertStatus.TRIGGERED
@@ -198,26 +252,48 @@ class EventMonitor:
 
         return triggered
 
-    async def _check_rule(self, rule: AlertRule) -> Optional[TriggeredAlert]:
+    async def _check_rule(
+        self,
+        rule: AlertRule,
+        *,
+        quote_cache: Optional[Dict[str, Any]] = None,
+        daily_cache: Optional[Dict[str, Any]] = None,
+    ) -> Optional[TriggeredAlert]:
         """Check a single rule.  Returns TriggeredAlert if condition met."""
         if isinstance(rule, PriceAlert):
-            return await self._check_price(rule)
+            return await self._check_price(rule, quote_cache=quote_cache)
         elif isinstance(rule, VolumeAlert):
-            return await self._check_volume(rule)
+            return await self._check_volume(rule, daily_cache=daily_cache)
         # SentimentAlert and custom alerts require more context —
         # implemented as hooks for future extension
         return None
 
-    async def _check_price(self, rule: PriceAlert) -> Optional[TriggeredAlert]:
+    async def _fetch_realtime_quote(self, stock_code: str, quote_cache: Optional[Dict[str, Any]] = None) -> Any:
+        """Fetch one realtime quote with per-cycle in-memory caching."""
+        cache_key = (stock_code or "").upper()
+        if quote_cache is not None and cache_key in quote_cache:
+            return quote_cache[cache_key]
+
+        def _fetch_quote():
+            from data_provider import DataFetcherManager
+
+            fm = DataFetcherManager()
+            return fm.get_realtime_quote(stock_code)
+
+        quote = await asyncio.to_thread(_fetch_quote)
+        if quote_cache is not None:
+            quote_cache[cache_key] = quote
+        return quote
+
+    async def _check_price(
+        self,
+        rule: PriceAlert,
+        *,
+        quote_cache: Optional[Dict[str, Any]] = None,
+    ) -> Optional[TriggeredAlert]:
         """Check price alert against realtime quote."""
         try:
-            def _fetch_quote():
-                from data_provider import DataFetcherManager
-
-                fm = DataFetcherManager()
-                return fm.get_realtime_quote(rule.stock_code)
-
-            quote = await asyncio.to_thread(_fetch_quote)
+            quote = await self._fetch_realtime_quote(rule.stock_code, quote_cache=quote_cache)
             if quote is None:
                 return None
 
@@ -242,16 +318,27 @@ class EventMonitor:
             logger.debug("[EventMonitor] _check_price error: %s", exc)
         return None
 
-    async def _check_volume(self, rule: VolumeAlert) -> Optional[TriggeredAlert]:
+    async def _check_volume(
+        self,
+        rule: VolumeAlert,
+        *,
+        daily_cache: Optional[Dict[str, Any]] = None,
+    ) -> Optional[TriggeredAlert]:
         """Check volume spike against recent average."""
         try:
-            def _fetch_daily_data():
-                from data_provider import DataFetcherManager
+            cache_key = f"{rule.stock_code.upper()}:20"
+            if daily_cache is not None and cache_key in daily_cache:
+                result = daily_cache[cache_key]
+            else:
+                def _fetch_daily_data():
+                    from data_provider import DataFetcherManager
 
-                fm = DataFetcherManager()
-                return fm.get_daily_data(rule.stock_code, days=20)
+                    fm = DataFetcherManager()
+                    return fm.get_daily_data(rule.stock_code, days=20)
 
-            result = await asyncio.to_thread(_fetch_daily_data)
+                result = await asyncio.to_thread(_fetch_daily_data)
+                if daily_cache is not None:
+                    daily_cache[cache_key] = result
             # get_daily_data returns (df, source) tuple or None
             if result is None:
                 return None

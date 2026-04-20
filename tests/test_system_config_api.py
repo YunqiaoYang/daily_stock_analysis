@@ -80,6 +80,55 @@ class SystemConfigApiTestCase(unittest.TestCase):
         self.assertIn("STOCK_LIST=600519,300750", env_content)
         self.assertIn("GEMINI_API_KEY=new-secret-value", env_content)
 
+    def test_get_price_monitor_status_returns_service_payload(self) -> None:
+        with patch.object(
+            self.service,
+            "get_price_monitor_status",
+            return_value={
+                "enabled": True,
+                "schedule_enabled": True,
+                "runtime_active": True,
+                "runtime_mode": "schedule",
+                "interval_seconds": 60,
+                "max_analysis_age_hours": 24,
+                "monitored_stocks": ["AAPL", "HK00700"],
+                "uses_stock_list_fallback": False,
+                "rule_source": "runtime",
+                "rule_count": 2,
+                "active_rule_count": 1,
+                "triggered_rule_count": 1,
+                "last_refresh_at": "2026-04-20T10:00:00Z",
+                "last_check_at": "2026-04-20T10:00:00Z",
+                "last_triggered_at": "2026-04-20T10:00:00Z",
+                "last_triggered_count": 1,
+                "last_error": "",
+                "message": "当前进程正在运行后台价格监控。",
+                "rules": [
+                    {
+                        "stock_code": "AAPL",
+                        "point_key": "take_profit",
+                        "point_label": "止盈位",
+                        "signal_type": "take_profit",
+                        "direction": "above",
+                        "direction_label": "向上突破",
+                        "price": 180.0,
+                        "status": "triggered",
+                        "description": "AAPL 止盈位 above 180.0",
+                        "analysis_time": "2026-04-20T09:30:00",
+                        "reference_price": 175.0,
+                        "query_id": "query-aapl",
+                    }
+                ],
+            },
+        ) as mock_status:
+            payload = system_config.get_price_monitor_status(service=self.service).model_dump()
+
+        self.assertTrue(payload["enabled"])
+        self.assertEqual(payload["runtime_mode"], "schedule")
+        self.assertEqual(payload["rule_count"], 2)
+        self.assertEqual(payload["rules"][0]["point_key"], "take_profit")
+        mock_status.assert_called_once()
+
     def test_put_config_returns_conflict_when_version_is_stale(self) -> None:
         with self.assertRaises(HTTPException) as context:
             system_config.update_system_config(

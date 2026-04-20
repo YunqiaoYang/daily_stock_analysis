@@ -194,6 +194,12 @@ class SystemConfigService:
             "updated_at": self._manager.get_updated_at(),
         }
 
+    def get_price_monitor_status(self) -> Dict[str, Any]:
+        """Return price-monitor config/runtime snapshot for frontend display."""
+        from src.services.price_monitor_service import get_price_monitor_status
+
+        return get_price_monitor_status()
+
     def validate(self, items: Sequence[Dict[str, str]], mask_token: str = "******") -> Dict[str, Any]:
         """Validate submitted items without writing to `.env`."""
         issues = self._collect_issues(items=items, mask_token=mask_token)

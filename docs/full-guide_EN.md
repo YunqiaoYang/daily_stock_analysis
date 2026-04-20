@@ -271,6 +271,10 @@ Default schedule: Every weekday at **18:00 (Beijing Time)** automatic execution.
 | `MARKET_REVIEW_REGION` | Market review region: cn (A-shares), us (US stocks), both | `cn` |
 | `SCHEDULE_ENABLED` | Enable scheduled tasks | `false` |
 | `SCHEDULE_TIME` | Scheduled execution time | `18:00` |
+| `PRICE_MONITOR_ENABLED` | Enable background price monitoring | `false` |
+| `PRICE_MONITOR_INTERVAL_SECONDS` | Price-monitor polling interval in seconds (minimum 30) | `60` |
+| `PRICE_MONITOR_STOCKS` | Stocks to monitor; blank means reuse `STOCK_LIST` | - |
+| `PRICE_MONITOR_MAX_ANALYSIS_AGE_HOURS` | Only use analysis results newer than this many hours | `24` |
 | `LOG_DIR` | Log directory | `./logs` |
 
 > Behavior notes:
@@ -402,6 +406,7 @@ python main.py --stocks 600519,300750 # Specify stocks
 python main.py --dry-run              # Fetch data only, no AI analysis
 python main.py --no-notify            # Don't send notifications
 python main.py --schedule             # Scheduled task mode
+python main.py --price-monitor-only   # Background price monitor only
 python main.py --debug                # Debug mode (verbose logging)
 python main.py --workers 5            # Specify concurrency
 ```
@@ -436,6 +441,9 @@ Common time reference:
 # Start scheduled mode (default 18:00 execution)
 python main.py --schedule
 
+# Background price monitor only (does not run the daily analysis job)
+python main.py --price-monitor-only
+
 # Or use crontab
 crontab -e
 # Add: 0 18 * * 1-5 cd /path/to/project && python main.py
@@ -444,6 +452,8 @@ crontab -e
 > Note: Scheduled mode reloads the saved `STOCK_LIST` before each run. If you also pass `--stocks`, it will not pin future scheduled executions to the startup snapshot; use a normal one-off run when you want to analyze a temporary stock list.
 >
 > When the built-in scheduler is started via `python main.py --schedule`, `python main.py --serve --schedule`, or an equivalent local mode, saving a new `SCHEDULE_TIME` from the WebUI will rebind the daily job on the next scheduler poll without restarting the process. The previous trigger time is removed instead of being kept alongside the new one.
+>
+> When `PRICE_MONITOR_ENABLED=true`, scheduled mode also starts the background price monitor. If you only want continuous price polling without the daily report job, use `--price-monitor-only`. Monitor rules come from the latest analysis plan's buy / stop-loss / take-profit levels and reuse your existing Telegram, Feishu, WeChat Work, and other notification channels. HK stocks prefer Futu realtime quotes; US stocks reuse the current US realtime routing. The Web Settings page now also shows whether the current process is actually polling, the latest poll timestamps, and the current rule preview.
 
 ---
 
@@ -727,7 +737,9 @@ FastAPI provides RESTful API service for configuration management and triggering
 | `/api/v1/analysis/analyze` | POST | Trigger stock analysis |
 | `/api/v1/analysis/tasks` | GET | Query task list |
 | `/api/v1/analysis/status/{task_id}` | GET | Query task status |
-| `/api/v1/history` | GET | Query analysis history |
+| `/api/v1/history` | GET | Query analysis history (supports multi-code `stock_codes` filter) |
+| `/api/v1/history/report-files` | GET | List Markdown report files under `reports/` |
+| `/api/v1/history/report-files/{filename}` | GET | Read one Markdown report file |
 | `/api/v1/backtest/run` | POST | Trigger backtest |
 | `/api/v1/backtest/results` | GET | Query backtest results (paginated) |
 | `/api/v1/backtest/performance` | GET | Get overall backtest performance |
@@ -789,6 +801,9 @@ python main.py --serve-only --host 0.0.0.0 --port 8888
 ### Notes
 
 - Browser access: `http://127.0.0.1:8000` (or your configured port)
+- The Home workspace can now switch between `All / CN / HK / US / Watchlist / Monitored` views plus browser-local custom lists; custom lists affect only the frontend workspace and do not overwrite backend `STOCK_LIST`
+- The main workspace can read and render full `reports/*.md` files directly, which is useful for reviewing offline files such as `reports/report_20260420_2325.md`
+- The “Actionable Now” panel is wired to `/api/v1/system/config/price-monitor/status` and surfaces triggered or near-trigger buy / take-profit / stop-loss signals, with a shortcut back to the latest related history report
 - After analysis completion, notifications are automatically pushed to configured channels
 - This feature is automatically disabled in GitHub Actions environment
 

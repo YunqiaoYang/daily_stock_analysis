@@ -81,6 +81,43 @@ export interface ExportSystemConfigResponse {
   updatedAt?: string;
 }
 
+export interface PriceMonitorRuleStatus {
+  stockCode: string;
+  pointKey: string;
+  pointLabel: string;
+  signalType: string;
+  direction: string;
+  directionLabel: string;
+  price: number;
+  status: string;
+  description: string;
+  analysisTime: string;
+  referencePrice?: number | null;
+  queryId: string;
+}
+
+export interface PriceMonitorStatusResponse {
+  enabled: boolean;
+  scheduleEnabled: boolean;
+  runtimeActive: boolean;
+  runtimeMode: string;
+  intervalSeconds: number;
+  maxAnalysisAgeHours: number;
+  monitoredStocks: string[];
+  usesStockListFallback: boolean;
+  ruleSource: string;
+  ruleCount: number;
+  activeRuleCount: number;
+  triggeredRuleCount: number;
+  lastRefreshAt: string;
+  lastCheckAt: string;
+  lastTriggeredAt: string;
+  lastTriggeredCount: number;
+  lastError: string;
+  message: string;
+  rules: PriceMonitorRuleStatus[];
+}
+
 export interface SystemConfigUpdateItem {
   key: string;
   value: string;

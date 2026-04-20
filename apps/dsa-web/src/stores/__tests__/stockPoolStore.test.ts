@@ -8,6 +8,8 @@ vi.mock('../../api/history', () => ({
     getList: vi.fn(),
     getDetail: vi.fn(),
     deleteRecords: vi.fn(),
+    getReportFiles: vi.fn(),
+    getReportFileContent: vi.fn(),
   },
 }));
 
@@ -61,6 +63,7 @@ function createDeferred<T>() {
 describe('stockPoolStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     useStockPoolStore.getState().resetDashboardState();
   });
 

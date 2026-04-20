@@ -7,6 +7,8 @@ import type {
   AnalysisReport,
   NewsIntelResponse,
   NewsIntelItem,
+  ReportFileListResponse,
+  ReportFileContent,
 } from '../types/analysis';
 
 // ============ API 接口 ============
@@ -22,10 +24,11 @@ export const historyApi = {
    * @param params 筛选和分页参数
    */
   getList: async (params: GetHistoryListParams = {}): Promise<HistoryListResponse> => {
-    const { stockCode, startDate, endDate, page = 1, limit = 20 } = params;
+    const { stockCode, stockCodes, startDate, endDate, page = 1, limit = 20 } = params;
 
     const queryParams: Record<string, string | number> = { page, limit };
     if (stockCode) queryParams.stock_code = stockCode;
+    if (stockCodes?.length) queryParams.stock_codes = stockCodes.join(',');
     if (startDate) queryParams.start_date = startDate;
     if (endDate) queryParams.end_date = endDate;
 
@@ -47,7 +50,7 @@ export const historyApi = {
    * @param recordId 数据库记录主键 ID
    */
   getDetailById: async (recordId: number): Promise<AnalysisReport> => {
-    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/history/detail/${recordId}`);
+    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/history/${recordId}`);
     return toCamelCase<AnalysisReport>(response.data);
   },
 
@@ -85,6 +88,20 @@ export const historyApi = {
   getMarkdown: async (recordId: number): Promise<string> => {
     const response = await apiClient.get<{ content: string }>(`/api/v1/history/${recordId}/markdown`);
     return response.data.content;
+  },
+
+  getReportFiles: async (limit = 20): Promise<ReportFileListResponse> => {
+    const response = await apiClient.get<Record<string, unknown>>('/api/v1/history/report-files', {
+      params: { limit },
+    });
+    return toCamelCase<ReportFileListResponse>(response.data);
+  },
+
+  getReportFileContent: async (filename: string): Promise<ReportFileContent> => {
+    const response = await apiClient.get<Record<string, unknown>>(
+      `/api/v1/history/report-files/${encodeURIComponent(filename)}`,
+    );
+    return toCamelCase<ReportFileContent>(response.data);
   },
 
   /**

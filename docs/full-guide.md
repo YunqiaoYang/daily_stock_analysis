@@ -428,6 +428,7 @@ python main.py --stocks 600519,300750 # 指定股票
 python main.py --dry-run              # 仅获取数据，不 AI 分析
 python main.py --no-notify            # 不发送推送
 python main.py --schedule             # 定时任务模式
+python main.py --price-monitor-only   # 仅后台价格监控
 python main.py --force-run            # 非交易日也强制执行（Issue #373）
 python main.py --debug                # 调试模式（详细日志）
 python main.py --workers 5            # 指定并发数
@@ -492,11 +493,16 @@ python main.py --schedule
 
 # 启动定时模式（启动时不执行，仅等待下次定时触发）
 python main.py --schedule --no-run-immediately
+
+# 仅运行后台价格监控（不执行每日分析）
+python main.py --price-monitor-only
 ```
 
 > 说明：定时模式每次触发前都会重新读取当前保存的 `STOCK_LIST`。如果同时传入 `--stocks`，该参数不会锁定后续计划执行的股票列表；需要临时只跑指定股票时，请使用非定时的单次运行命令。
 >
 > 从 `python main.py --schedule`、`python main.py --serve --schedule` 或等价内置调度模式启动后，WebUI 保存新的 `SCHEDULE_TIME` 会在下一轮调度检查内自动重绑 daily job，无需重启进程；旧的执行时间不会继续保留。
+>
+> 启用 `PRICE_MONITOR_ENABLED=true` 后，`--schedule` 会额外挂载后台价格监控；若只想持续盯价格而不跑日报，可使用 `--price-monitor-only`。监控规则来自最近一次分析结果里的买点 / 止损 / 止盈点位，命中后复用 Telegram、飞书、企业微信等现有通知渠道。港股优先走 Futu 实时行情，美股复用当前美股实时行情路由。Web 设置页的“系统设置 → 价格监控”卡片会展示当前进程是否真的在跑监控、最近轮询时间以及当前规则预览。
 
 #### 环境变量方式
 
@@ -507,6 +513,10 @@ python main.py --schedule --no-run-immediately
 | `SCHEDULE_ENABLED` | 是否启用定时任务 | `false` | `true` |
 | `SCHEDULE_TIME` | 每日执行时间 (HH:MM) | `18:00` | `09:30` |
 | `SCHEDULE_RUN_IMMEDIATELY` | 启动服务时是否立即运行一次 | `true` | `false` |
+| `PRICE_MONITOR_ENABLED` | 启用后台价格监控 | `false` | `true` |
+| `PRICE_MONITOR_INTERVAL_SECONDS` | 价格监控轮询间隔（秒，最小 30） | `60` | `60` |
+| `PRICE_MONITOR_STOCKS` | 价格监控股票列表；留空时继承 `STOCK_LIST` | 空 | `AAPL,hk00700` |
+| `PRICE_MONITOR_MAX_ANALYSIS_AGE_HOURS` | 仅使用最近 N 小时分析结果生成监控规则 | `24` | `12` |
 | `TRADING_DAY_CHECK_ENABLED` | 交易日检查：非交易日跳过执行；设为 `false` 可强制执行 | `true` | `false` |
 
 例如在 Docker 中配置：
@@ -877,7 +887,9 @@ FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 | `/api/v1/analysis/analyze` | POST | 触发股票分析 |
 | `/api/v1/analysis/tasks` | GET | 查询任务列表 |
 | `/api/v1/analysis/status/{task_id}` | GET | 查询任务状态 |
-| `/api/v1/history` | GET | 查询分析历史 |
+| `/api/v1/history` | GET | 查询分析历史（支持 `stock_codes` 多代码筛选） |
+| `/api/v1/history/report-files` | GET | 列出 `reports/` 目录下的 Markdown 报告文件 |
+| `/api/v1/history/report-files/{filename}` | GET | 读取单个 Markdown 报告文件内容 |
 | `/api/v1/backtest/run` | POST | 触发回测 |
 | `/api/v1/backtest/results` | GET | 查询回测结果（分页） |
 | `/api/v1/backtest/performance` | GET | 获取整体回测表现 |
@@ -943,6 +955,9 @@ python main.py --serve-only --host 0.0.0.0 --port 8888
 ### 注意事项
 
 - 浏览器访问：`http://127.0.0.1:8000`（或您配置的端口）
+- 首页工作台支持切换 `全部 / A股 / 港股 / 美股 / 自选股 / 监控中` 以及前端本地自定义列表；自定义列表仅影响首页展示，不会覆盖后端 `STOCK_LIST`
+- 首页右侧工作区现在可以直接读取并展示 `reports/*.md` 的完整 Markdown 内容，适合回看类似 `reports/report_20260420_2325.md` 的离线报告文件
+- 首页“可立刻操作”栏会联动 `/api/v1/system/config/price-monitor/status`，优先展示已触发或接近触发的买点 / 止盈 / 止损项目，并可一键跳转到对应股票的最新历史报告
 - 在云服务器上部署后，不知道浏览器该输入什么地址？请看 [云服务器 Web 界面访问指南](deploy-webui-cloud.md)
 - 分析完成后自动推送通知到配置的渠道
 - 此功能在 GitHub Actions 环境中会自动禁用

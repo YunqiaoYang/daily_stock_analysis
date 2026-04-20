@@ -65,6 +65,32 @@ class HistoryListResponse(BaseModel):
         }
 
 
+class ReportFileItem(BaseModel):
+    """报告 Markdown 文件摘要。"""
+
+    filename: str = Field(..., description="文件名")
+    title: str = Field(..., description="展示标题")
+    file_size: int = Field(..., description="文件大小（字节）")
+    updated_at: Optional[str] = Field(None, description="最后更新时间")
+    preview: Optional[str] = Field(None, description="预览摘要")
+
+
+class ReportFileListResponse(BaseModel):
+    """报告文件列表响应。"""
+
+    total: int = Field(..., description="文件总数")
+    items: List[ReportFileItem] = Field(default_factory=list, description="文件列表")
+
+
+class ReportFileContentResponse(BaseModel):
+    """单个 Markdown 报告文件内容。"""
+
+    filename: str = Field(..., description="文件名")
+    title: str = Field(..., description="展示标题")
+    updated_at: Optional[str] = Field(None, description="最后更新时间")
+    content: str = Field(..., description="Markdown 内容")
+
+
 class DeleteHistoryRequest(BaseModel):
     """删除历史记录请求"""
 

@@ -9,6 +9,7 @@ import {
   ChangePasswordCard,
   IntelligentImport,
   LLMChannelEditor,
+  PriceMonitorPanel,
   SettingsCategoryNav,
   SettingsAlert,
   SettingsField,
@@ -17,7 +18,7 @@ import {
 } from '../components/settings';
 import { WEB_BUILD_INFO } from '../utils/constants';
 import { getCategoryDescriptionZh } from '../utils/systemConfigI18n';
-import type { SystemConfigCategory } from '../types/systemConfig';
+import type { PriceMonitorStatusResponse, SystemConfigCategory } from '../types/systemConfig';
 
 type DesktopWindow = Window & {
   dsaDesktop?: {
@@ -34,12 +35,21 @@ function formatDesktopEnvFilename() {
 }
 
 const SettingsPage: React.FC = () => {
+  const PRICE_MONITOR_KEYS = new Set([
+    'PRICE_MONITOR_ENABLED',
+    'PRICE_MONITOR_INTERVAL_SECONDS',
+    'PRICE_MONITOR_STOCKS',
+    'PRICE_MONITOR_MAX_ANALYSIS_AGE_HOURS',
+  ]);
   const { passwordChangeable } = useAuth();
   const [desktopActionError, setDesktopActionError] = useState<ParsedApiError | null>(null);
   const [desktopActionSuccess, setDesktopActionSuccess] = useState<string>('');
   const [isExportingEnv, setIsExportingEnv] = useState(false);
   const [isImportingEnv, setIsImportingEnv] = useState(false);
   const [showImportConfirm, setShowImportConfirm] = useState(false);
+  const [priceMonitorStatus, setPriceMonitorStatus] = useState<PriceMonitorStatusResponse | null>(null);
+  const [priceMonitorStatusLoading, setPriceMonitorStatusLoading] = useState(false);
+  const [priceMonitorStatusError, setPriceMonitorStatusError] = useState<ParsedApiError | null>(null);
   const desktopImportRef = useRef<HTMLInputElement | null>(null);
   const isDesktopRuntime = typeof window !== 'undefined' && Boolean((window as DesktopWindow).dsaDesktop);
 
@@ -91,8 +101,40 @@ const SettingsPage: React.FC = () => {
     };
   }, [clearToast, toast]);
 
+  useEffect(() => {
+    if (activeCategory !== 'system' || !configVersion) {
+      return;
+    }
+
+    let cancelled = false;
+    const loadPriceMonitorStatus = async () => {
+      setPriceMonitorStatusLoading(true);
+      setPriceMonitorStatusError(null);
+      try {
+        const payload = await systemConfigApi.getPriceMonitorStatus();
+        if (!cancelled) {
+          setPriceMonitorStatus(payload);
+        }
+      } catch (error: unknown) {
+        if (!cancelled) {
+          setPriceMonitorStatusError(getParsedApiError(error));
+        }
+      } finally {
+        if (!cancelled) {
+          setPriceMonitorStatusLoading(false);
+        }
+      }
+    };
+
+    void loadPriceMonitorStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCategory, configVersion]);
+
   const rawActiveItems = itemsByCategory[activeCategory] || [];
   const rawActiveItemMap = new Map(rawActiveItems.map((item) => [item.key, String(item.value ?? '')]));
+  const priceMonitorItems = rawActiveItems.filter((item) => PRICE_MONITOR_KEYS.has(item.key));
   const hasConfiguredChannels = Boolean((rawActiveItemMap.get('LLM_CHANNELS') || '').trim());
   const hasLitellmConfig = Boolean((rawActiveItemMap.get('LITELLM_CONFIG') || '').trim());
 
@@ -142,7 +184,7 @@ const SettingsPage: React.FC = () => {
         return true;
       })
       : activeCategory === 'system'
-        ? rawActiveItems.filter((item) => !SYSTEM_HIDDEN_KEYS.has(item.key))
+        ? rawActiveItems.filter((item) => !SYSTEM_HIDDEN_KEYS.has(item.key) && !PRICE_MONITOR_KEYS.has(item.key))
       : activeCategory === 'agent'
         ? rawActiveItems.filter((item) => !AGENT_HIDDEN_KEYS.has(item.key))
       : rawActiveItems;
@@ -214,6 +256,19 @@ const SettingsPage: React.FC = () => {
       setDesktopActionError(getParsedApiError(error));
     } finally {
       setIsImportingEnv(false);
+    }
+  };
+
+  const refreshPriceMonitorStatus = async () => {
+    setPriceMonitorStatusLoading(true);
+    setPriceMonitorStatusError(null);
+    try {
+      const payload = await systemConfigApi.getPriceMonitorStatus();
+      setPriceMonitorStatus(payload);
+    } catch (error: unknown) {
+      setPriceMonitorStatusError(getParsedApiError(error));
+    } finally {
+      setPriceMonitorStatusLoading(false);
     }
   };
 
@@ -323,6 +378,34 @@ const SettingsPage: React.FC = () => {
                     当前 package.json 仍为占位版本 0.0.0，页面已自动回退展示构建标识，避免误判旧资源仍在生效。
                   </p>
                 ) : null}
+              </SettingsSectionCard>
+            ) : null}
+            {activeCategory === 'system' ? (
+              <SettingsSectionCard
+                title="价格监控"
+                description="查看当前进程中的价格监控状态和规则预览，并直接维护相关控制字段。"
+                actions={(
+                  <Button
+                    type="button"
+                    variant="settings-secondary"
+                    onClick={() => void refreshPriceMonitorStatus()}
+                    disabled={priceMonitorStatusLoading}
+                    isLoading={priceMonitorStatusLoading}
+                    loadingText="刷新中..."
+                  >
+                    刷新状态
+                  </Button>
+                )}
+              >
+                <PriceMonitorPanel
+                  items={priceMonitorItems}
+                  issueByKey={issueByKey}
+                  onChange={setDraftValue}
+                  disabled={isSaving}
+                  status={priceMonitorStatus}
+                  isLoading={priceMonitorStatusLoading}
+                  error={priceMonitorStatusError}
+                />
               </SettingsSectionCard>
             ) : null}
             {activeCategory === 'system' && isDesktopRuntime ? (

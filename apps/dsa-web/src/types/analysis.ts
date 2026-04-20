@@ -20,6 +20,7 @@ export interface AnalysisRequest {
 // ============ Report Types ============
 
 export type ReportLanguage = 'zh' | 'en';
+export type HomeMarket = 'ALL' | 'CN' | 'HK' | 'US';
 
 /** Report metadata */
 export interface ReportMeta {
@@ -224,6 +225,7 @@ export interface NewsIntelResponse {
 /** History filter parameters */
 export interface HistoryFilters {
   stockCode?: string;
+  stockCodes?: string[];
   startDate?: string;
   endDate?: string;
 }
@@ -232,6 +234,26 @@ export interface HistoryFilters {
 export interface HistoryPagination {
   page: number;
   limit: number;
+}
+
+export interface ReportFileSummary {
+  filename: string;
+  title: string;
+  fileSize: number;
+  updatedAt?: string | null;
+  preview?: string | null;
+}
+
+export interface ReportFileListResponse {
+  total: number;
+  items: ReportFileSummary[];
+}
+
+export interface ReportFileContent {
+  filename: string;
+  title: string;
+  updatedAt?: string | null;
+  content: string;
 }
 
 // ============ Error Types ============

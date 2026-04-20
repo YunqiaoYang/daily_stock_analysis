@@ -79,6 +79,47 @@ class ExportSystemConfigResponse(BaseModel):
     updated_at: Optional[str] = None
 
 
+class PriceMonitorRuleStatus(BaseModel):
+    """One visible price-monitor rule for frontend status display."""
+
+    stock_code: str
+    point_key: str
+    point_label: str
+    signal_type: str
+    direction: str
+    direction_label: str
+    price: float
+    status: str
+    description: str = ""
+    analysis_time: str = ""
+    reference_price: Optional[float] = None
+    query_id: str = ""
+
+
+class PriceMonitorStatusResponse(BaseModel):
+    """Price-monitor config and runtime snapshot."""
+
+    enabled: bool
+    schedule_enabled: bool
+    runtime_active: bool
+    runtime_mode: str = ""
+    interval_seconds: int
+    max_analysis_age_hours: int
+    monitored_stocks: List[str] = Field(default_factory=list)
+    uses_stock_list_fallback: bool = False
+    rule_source: str = "preview"
+    rule_count: int = 0
+    active_rule_count: int = 0
+    triggered_rule_count: int = 0
+    last_refresh_at: str = ""
+    last_check_at: str = ""
+    last_triggered_at: str = ""
+    last_triggered_count: int = 0
+    last_error: str = ""
+    message: str = ""
+    rules: List[PriceMonitorRuleStatus] = Field(default_factory=list)
+
+
 class SystemConfigUpdateItem(BaseModel):
     """Single key-value update item."""
 

@@ -1236,6 +1236,7 @@ class DatabaseManager:
     def get_analysis_history_paginated(
         self,
         code: Optional[str] = None,
+        codes: Optional[List[str]] = None,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
         offset: int = 0,
@@ -1261,6 +1262,10 @@ class DatabaseManager:
             
             if code:
                 conditions.append(AnalysisHistory.code == code)
+            if codes:
+                normalized_codes = [str(item).strip() for item in codes if str(item).strip()]
+                if normalized_codes:
+                    conditions.append(AnalysisHistory.code.in_(normalized_codes))
             if start_date:
                 # created_at >= start_date 00:00:00
                 conditions.append(AnalysisHistory.created_at >= datetime.combine(start_date, datetime.min.time()))

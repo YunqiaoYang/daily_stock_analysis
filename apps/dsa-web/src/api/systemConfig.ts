@@ -4,6 +4,7 @@ import { toCamelCase } from './utils';
 import type {
   ExportSystemConfigResponse,
   ImportSystemConfigRequest,
+  PriceMonitorStatusResponse,
   SystemConfigConflictResponse,
   SystemConfigResponse,
   SystemConfigSchemaResponse,
@@ -104,6 +105,11 @@ export const systemConfigApi = {
   async exportDesktopEnv(): Promise<ExportSystemConfigResponse> {
     const response = await apiClient.get<Record<string, unknown>>('/api/v1/system/config/export');
     return toCamelCase<ExportSystemConfigResponse>(response.data);
+  },
+
+  async getPriceMonitorStatus(): Promise<PriceMonitorStatusResponse> {
+    const response = await apiClient.get<Record<string, unknown>>('/api/v1/system/config/price-monitor/status');
+    return toCamelCase<PriceMonitorStatusResponse>(response.data);
   },
 
   async getSchema(): Promise<SystemConfigSchemaResponse> {

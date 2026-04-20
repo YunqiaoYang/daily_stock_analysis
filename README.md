@@ -47,6 +47,7 @@
 | 历史记录 | 批量管理 | 支持多选、全选及批量删除历史分析记录，优化管理效率与 UI/UX 体验 |
 | 回测 | AI 回测验证 | 自动评估历史分析准确率，方向胜率、止盈止损命中率 |
 | **Agent 问股** | **策略对话** | **多轮策略问答，支持均线金叉/缠论/波浪等 11 种内置策略，Web/Bot/API 全链路** |
+| 信号监控 | 后台价格监控 | 基于最近一次分析生成买点/止损/止盈点位；在 `--schedule` 或 `--price-monitor-only` 模式持续轮询，命中后复用 Telegram 等已配置通知渠道 |
 | 推送 | 多渠道通知 | 企业微信、飞书、Telegram、Discord、Slack、钉钉、邮件、Pushover |
 | 自动化 | 定时运行 | GitHub Actions 定时执行，无需服务器 |
 
@@ -148,6 +149,10 @@
 | `CUSTOM_WEBHOOK_BEARER_TOKEN` | 自定义 Webhook 的 Bearer Token（用于需要认证的 Webhook） | 可选 |
 | `WEBHOOK_VERIFY_SSL` | Webhook HTTPS 证书校验（默认 true）。设为 false 可支持自签名证书。警告：关闭有严重安全风险，仅限可信内网 | 可选 |
 | `SCHEDULE_RUN_IMMEDIATELY` | 定时模式启动时是否立即执行一次分析 | 可选 |
+| `PRICE_MONITOR_ENABLED` | 启用后台价格监控；命中买点/止损/止盈后复用既有通知渠道发送信号 | 可选 |
+| `PRICE_MONITOR_INTERVAL_SECONDS` | 后台价格监控轮询间隔（秒，最小 30） | 可选 |
+| `PRICE_MONITOR_STOCKS` | 价格监控股票列表（逗号分隔；留空则继承 `STOCK_LIST`） | 可选 |
+| `PRICE_MONITOR_MAX_ANALYSIS_AGE_HOURS` | 仅使用最近 N 小时内的分析结果生成监控规则 | 可选 |
 | `RUN_IMMEDIATELY` | 非定时模式启动时是否立即执行一次分析 | 可选 |
 | `SINGLE_STOCK_NOTIFY` | 单股推送模式：设为 `true` 则每分析完一只股票立即推送 | 可选 |
 | `REPORT_TYPE` | 报告类型：`simple`(精简)、`full`(完整)、`brief`(3-5句概括)，Docker环境推荐设为 `full` | 可选 |
@@ -256,6 +261,9 @@ cp .env.example .env && vim .env
 
 # 运行分析
 python main.py
+
+# 仅运行后台价格监控（需先有最近一次分析结果）
+python main.py --price-monitor-only
 ```
 
 如果你不用 Web，推荐直接在 `.env` 里按条写渠道：

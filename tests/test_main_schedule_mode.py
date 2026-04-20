@@ -48,6 +48,7 @@ class MainScheduleModeTestCase(unittest.TestCase):
             "backtest": False,
             "market_review": False,
             "schedule": False,
+            "price_monitor_only": False,
             "no_run_immediately": False,
             "no_notify": False,
             "no_market_review": False,
@@ -69,6 +70,8 @@ class MainScheduleModeTestCase(unittest.TestCase):
             "schedule_enabled": False,
             "schedule_time": "18:00",
             "schedule_run_immediately": True,
+            "price_monitor_enabled": False,
+            "price_monitor_interval_seconds": 60,
             "run_immediately": True,
         }
         defaults.update(overrides)
@@ -153,6 +156,83 @@ class MainScheduleModeTestCase(unittest.TestCase):
             {"schedule_time": "18:00", "resolved_schedule_time": "09:30"},
         )
         run_full_analysis.assert_called_once_with(runtime_config, args, None)
+
+    def test_schedule_mode_registers_price_monitor_background_task(self) -> None:
+        args = self._make_args(schedule=True)
+        config = self._make_config(
+            schedule_enabled=True,
+            price_monitor_enabled=True,
+            price_monitor_interval_seconds=45,
+        )
+        scheduled_call = {}
+        monitor = object()
+
+        def fake_run_with_schedule(
+            task,
+            schedule_time,
+            run_immediately,
+            background_tasks=None,
+            schedule_time_provider=None,
+        ):
+            scheduled_call["background_tasks"] = background_tasks or []
+
+        with patch("main.parse_arguments", return_value=args), \
+             patch("main.get_config", return_value=config), \
+             patch("main.setup_logging"), \
+             patch("main.run_full_analysis"), \
+             patch("src.scheduler.run_with_schedule", side_effect=fake_run_with_schedule), \
+             patch("src.services.price_monitor_service.build_price_signal_monitor", return_value=monitor):
+            exit_code = main.main()
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(len(scheduled_call["background_tasks"]), 1)
+        self.assertEqual(
+            scheduled_call["background_tasks"][0]["name"],
+            "price_monitor",
+        )
+        self.assertEqual(
+            scheduled_call["background_tasks"][0]["interval_seconds"],
+            45,
+        )
+        self.assertTrue(scheduled_call["background_tasks"][0]["run_immediately"])
+
+    def test_price_monitor_only_runs_scheduler_without_daily_analysis(self) -> None:
+        args = self._make_args(price_monitor_only=True)
+        config = self._make_config(
+            price_monitor_enabled=True,
+            price_monitor_interval_seconds=90,
+        )
+        scheduler_events = []
+        monitor = object()
+
+        class _FakeScheduler:
+            def __init__(self, schedule_time="18:00", schedule_time_provider=None):
+                scheduler_events.append(("init", schedule_time, schedule_time_provider))
+
+            def add_background_task(self, task, interval_seconds, run_immediately=False, name=None):
+                scheduler_events.append(("add_background_task", interval_seconds, run_immediately, name))
+
+            def run(self):
+                scheduler_events.append(("run",))
+
+        with patch("main.parse_arguments", return_value=args), \
+             patch("main.get_config", return_value=config), \
+             patch("main.setup_logging"), \
+             patch("main.run_full_analysis") as run_full_analysis, \
+             patch("src.scheduler.Scheduler", _FakeScheduler), \
+             patch("src.services.price_monitor_service.build_price_signal_monitor", return_value=monitor):
+            exit_code = main.main()
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(
+            scheduler_events,
+            [
+                ("init", "18:00", None),
+                ("add_background_task", 90, True, "price_monitor"),
+                ("run",),
+            ],
+        )
+        run_full_analysis.assert_not_called()
 
     def test_reload_runtime_config_preserves_process_env_overrides(self) -> None:
         self.env_path.write_text(

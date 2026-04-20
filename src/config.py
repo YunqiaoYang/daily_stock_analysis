@@ -703,6 +703,10 @@ class Config:
     futu_market: str = "CN"                     # 默认市场 (CN/HK/US/SG)
     futu_trade_env: str = "REAL"                # 交易环境 (REAL/SIMULATE)
     futu_security_firm: Optional[str] = None    # 券商（如 FUTUSECURITIES）
+    price_monitor_enabled: bool = False         # 启用基于最近分析点位的后台价格监控
+    price_monitor_interval_seconds: int = 60    # 价格监控轮询间隔（秒）
+    price_monitor_stocks: str = ""              # 逗号分隔；留空时继承 STOCK_LIST
+    price_monitor_max_analysis_age_hours: int = 24  # 仅使用最近 N 小时内的分析结果生成监控点位
 
     # === 基本面聚合开关与降级保护 ===
     # 全局总开关；关闭时返回 not_supported 并保持主流程无变化
@@ -1213,6 +1217,20 @@ class Config:
                 minimum=1,
             ),
             agent_event_alert_rules_json=os.getenv('AGENT_EVENT_ALERT_RULES_JSON', ''),
+            price_monitor_enabled=os.getenv('PRICE_MONITOR_ENABLED', 'false').lower() == 'true',
+            price_monitor_interval_seconds=parse_env_int(
+                os.getenv('PRICE_MONITOR_INTERVAL_SECONDS'),
+                60,
+                field_name='PRICE_MONITOR_INTERVAL_SECONDS',
+                minimum=30,
+            ),
+            price_monitor_stocks=os.getenv('PRICE_MONITOR_STOCKS', ''),
+            price_monitor_max_analysis_age_hours=parse_env_int(
+                os.getenv('PRICE_MONITOR_MAX_ANALYSIS_AGE_HOURS'),
+                24,
+                field_name='PRICE_MONITOR_MAX_ANALYSIS_AGE_HOURS',
+                minimum=1,
+            ),
             wechat_webhook_url=os.getenv('WECHAT_WEBHOOK_URL'),
             feishu_webhook_url=os.getenv('FEISHU_WEBHOOK_URL'),
             telegram_bot_token=os.getenv('TELEGRAM_BOT_TOKEN'),

@@ -64,6 +64,7 @@ class HistoryService:
     def get_history_list(
         self,
         stock_code: Optional[str] = None,
+        stock_codes: Optional[List[str]] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         page: int = 1,
@@ -74,6 +75,7 @@ class HistoryService:
         
         Args:
             stock_code: Stock code filter
+            stock_codes: Stock code list filter
             start_date: Start date (YYYY-MM-DD)
             end_date: End date (YYYY-MM-DD)
             page: Page number
@@ -101,10 +103,19 @@ class HistoryService:
             
             # Calculate offset
             offset = (page - 1) * limit
+            normalized_codes: List[str] = []
+            if stock_code:
+                normalized_codes.append(stock_code)
+            if stock_codes:
+                normalized_codes.extend(stock_codes)
+            normalized_codes = list(dict.fromkeys(
+                item.strip() for item in normalized_codes if item and item.strip()
+            ))
             
             # Use new paginated query method
             records, total = self.db.get_analysis_history_paginated(
-                code=stock_code,
+                code=stock_code if stock_code and not stock_codes else None,
+                codes=normalized_codes or None,
                 start_date=start_dt,
                 end_date=end_dt,
                 offset=offset,

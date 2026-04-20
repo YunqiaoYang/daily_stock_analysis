@@ -87,6 +87,27 @@ class AnalysisHistoryTestCase(unittest.TestCase):
                 self.fail("未找到保存的历史记录")
             return row.id
 
+    def _save_history_for_stock(self, query_id: str, code: str, name: str) -> int:
+        """保存指定股票的测试历史记录并返回主键 ID。"""
+        result = self._build_result()
+        result.code = code
+        result.name = name
+        saved = self.db.save_analysis_history(
+            result=result,
+            query_id=query_id,
+            report_type="simple",
+            news_content="新闻摘要",
+            context_snapshot=None,
+            save_snapshot=False,
+        )
+        self.assertEqual(saved, 1)
+
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(AnalysisHistory.query_id == query_id).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            return row.id
+
     def test_save_analysis_history_with_snapshot(self) -> None:
         """保存历史记录并写入上下文快照"""
         result = self._build_result()
@@ -616,6 +637,21 @@ class AnalysisHistoryTestCase(unittest.TestCase):
                 0,
             )
 
+    def test_history_service_supports_multiple_stock_code_filters(self) -> None:
+        """历史列表服务应支持按多个股票代码筛选。"""
+        self._save_history_for_stock("query_multi_code_001", "600519", "贵州茅台")
+        self._save_history_for_stock("query_multi_code_002", "AAPL", "Apple")
+        self._save_history_for_stock("query_multi_code_003", "00700.HK", "腾讯控股")
+
+        payload = HistoryService(self.db).get_history_list(
+            stock_codes=["AAPL", "00700.HK"],
+            page=1,
+            limit=10,
+        )
+
+        self.assertEqual(payload["total"], 2)
+        self.assertEqual([item["stock_code"] for item in payload["items"]], ["00700.HK", "AAPL"])
+
     @patch("src.auth.is_auth_enabled", return_value=False)
     def test_delete_history_api_deletes_selected_records(self, mock_auth) -> None:
         """DELETE /api/v1/history should remove only the requested records."""
@@ -641,6 +677,73 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         with self.db.get_session() as session:
             self.assertIsNone(session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id_1).first())
             self.assertIsNotNone(session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id_2).first())
+
+    @patch("src.auth.is_auth_enabled", return_value=False)
+    def test_history_detail_legacy_alias_supports_old_web_bundle_path(self, mock_auth) -> None:
+        """GET /api/v1/history/detail/{id} should remain available for older static bundles."""
+        if TestClient is None or create_app is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        record_id = self._save_history("query_history_legacy_alias_001")
+
+        static_dir = Path(self._temp_dir.name) / "empty-static"
+        static_dir.mkdir(exist_ok=True)
+        client = TestClient(create_app(static_dir=static_dir))
+
+        response = client.get(f"/api/v1/history/detail/{record_id}")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["meta"]["id"], record_id)
+        self.assertEqual(payload["meta"]["stock_code"], "600519")
+
+    @patch("src.auth.is_auth_enabled", return_value=False)
+    def test_history_list_api_accepts_stock_codes_query(self, mock_auth) -> None:
+        """GET /api/v1/history should support stock_codes multi-filter."""
+        if TestClient is None or create_app is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        self._save_history_for_stock("query_history_filter_001", "600519", "贵州茅台")
+        self._save_history_for_stock("query_history_filter_002", "AAPL", "Apple")
+
+        static_dir = Path(self._temp_dir.name) / "empty-static"
+        static_dir.mkdir(exist_ok=True)
+        client = TestClient(create_app(static_dir=static_dir))
+
+        response = client.get("/api/v1/history?stock_codes=AAPL")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["items"][0]["stock_code"], "AAPL")
+
+    @patch("src.auth.is_auth_enabled", return_value=False)
+    def test_history_report_files_api_lists_and_reads_markdown(self, mock_auth) -> None:
+        """报告文件接口应能列出并读取 reports 目录下的 markdown。"""
+        if TestClient is None or create_app is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        reports_dir = Path(self._temp_dir.name) / "reports"
+        reports_dir.mkdir(exist_ok=True)
+        report_path = reports_dir / "report_20260420_2325.md"
+        report_path.write_text("# 测试报告\n\n这里是完整内容。", encoding="utf-8")
+
+        static_dir = Path(self._temp_dir.name) / "empty-static"
+        static_dir.mkdir(exist_ok=True)
+        client = TestClient(create_app(static_dir=static_dir))
+
+        with patch("api.v1.endpoints.history.Path.cwd", return_value=Path(self._temp_dir.name)):
+            list_response = client.get("/api/v1/history/report-files")
+            self.assertEqual(list_response.status_code, 200)
+            list_payload = list_response.json()
+            self.assertEqual(list_payload["total"], 1)
+            self.assertEqual(list_payload["items"][0]["filename"], "report_20260420_2325.md")
+
+            detail_response = client.get("/api/v1/history/report-files/report_20260420_2325.md")
+            self.assertEqual(detail_response.status_code, 200)
+            detail_payload = detail_response.json()
+            self.assertEqual(detail_payload["filename"], "report_20260420_2325.md")
+            self.assertIn("这里是完整内容", detail_payload["content"])
 
 
 if __name__ == "__main__":
