@@ -17,8 +17,15 @@ model_list:
   - model_name: minimax/MiniMax-M2.7
     litellm_params:
       model: minimax/MiniMax-M2.7
-      api_key: sk-cp-44asahtnL50ADBBGpSIWgYDb6DHzbEDSxbMnYNwJ6FSUflnYocuefXZLZCsRUJjFcPWHtAqA80sLn0UGrerNVCXYjtAS-Qi0JQoXsSXY-tM1f3n24-2jaZg
-      api_base: https://api.minimax.io/v1
+      api_key: "os.environ/OPENAI_API_KEY"
+      api_base: "os.environ/OPENAI_BASE_URL"
+
+  # --- DeepSeek 官方 API（作为跨模型 fallback） ---
+  - model_name: deepseek/deepseek-chat
+    litellm_params:
+      model: deepseek/deepseek-chat
+      api_key: "os.environ/DEEPSEEK_API_KEY"
+      api_base: https://api.deepseek.com/v1
 
 
   # --- Google Gemini (需要 VPN) ---

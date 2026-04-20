@@ -29,8 +29,11 @@ from src.storage import persist_llm_usage as _persist_usage
 
 logger = logging.getLogger(__name__)
 
+_MAX_TOOL_RESULT_CHARS = 4000
+
 # Tool name → friendly label for progress messages
 _THINKING_TOOL_LABELS: Dict[str, str] = {
+    "get_analysis_bundle": "综合分析数据包获取",
     "get_realtime_quote": "行情获取",
     "get_daily_history": "K线数据获取",
     "analyze_trend": "技术指标分析",
@@ -97,6 +100,15 @@ def serialize_tool_result(result: Any) -> str:
         except (TypeError, ValueError):
             return str(result)
     return str(result)
+
+
+def _trim_tool_result_for_context(result_str: str, max_chars: int = _MAX_TOOL_RESULT_CHARS) -> str:
+    """Keep tool outputs compact so later LLM rounds do not balloon."""
+    if not isinstance(result_str, str):
+        return result_str
+    if len(result_str) <= max_chars:
+        return result_str
+    return result_str[:max_chars] + "\n...(tool result truncated)"
 
 
 def _normalize_tool_stock_code(value: Any) -> Any:
@@ -448,8 +460,6 @@ def run_agent_loop(
                     for tc in response.tool_calls
                 ],
             }
-            if response.reasoning_content is not None:
-                assistant_msg["reasoning_content"] = response.reasoning_content
             messages.append(assistant_msg)
 
             # Execute tools (parallel when > 1)
@@ -570,7 +580,7 @@ def _execute_tools(
 
         try:
             res = tool_registry.execute(tc_item.name, **tc_item.arguments)
-            res_str = serialize_tool_result(res)
+            res_str = _trim_tool_result_for_context(serialize_tool_result(res))
             ok = True
             if cache_key and non_retriable_tool_results is not None and _is_non_retriable_tool_result(res):
                 non_retriable_tool_results[cache_key] = res_str

@@ -27,6 +27,41 @@ from src.config import (
 
 logger = logging.getLogger(__name__)
 
+# Retry decorator for LLM calls with exponential backoff
+RETRY_MAX_ATTEMPTS = 3
+RETRY_BASE_DELAY = 2.0  # seconds
+
+
+def _retry_on_overload(func):
+    """Retry wrapper for litellm completion calls on overload errors."""
+    def wrapper(*args, **kwargs):
+        last_error = None
+        for attempt in range(RETRY_MAX_ATTEMPTS):
+            try:
+                return func(*args, **kwargs)
+            except Exception as e:
+                last_error = e
+                error_str = str(e).lower()
+                # Check if it's a retryable overload error
+                is_overload = (
+                    "overloaded" in error_str
+                    or "529" in error_str
+                    or "rate limit" in error_str
+                    or "429" in error_str
+                    or "service_unavailable" in error_str
+                )
+                if is_overload and attempt < RETRY_MAX_ATTEMPTS - 1:
+                    delay = RETRY_BASE_DELAY * (2 ** attempt)
+                    logger.warning(
+                        f"LLM call overloaded (attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS}), "
+                        f"retrying in {delay:.1f}s: {e}"
+                    )
+                    time.sleep(delay)
+                else:
+                    break
+        raise last_error
+    return wrapper
+
 
 # ============================================================
 # Unified response types
@@ -285,6 +320,7 @@ class LLMToolAdapter:
         logger.error(error_msg)
         return LLMResponse(content=error_msg, provider="error")
 
+    @_retry_on_overload
     def _call_litellm_model(
         self,
         messages: List[Dict[str, Any]],
@@ -374,8 +410,6 @@ class LLMToolAdapter:
                     "content": msg.get("content"),
                     "tool_calls": openai_tc,
                 }
-                if msg.get("reasoning_content") is not None:
-                    openai_msg["reasoning_content"] = msg["reasoning_content"]
                 openai_messages.append(openai_msg)
             else:
                 openai_messages.append({
@@ -437,4 +471,3 @@ class LLMToolAdapter:
             model=model,
             raw=response,
         )
-

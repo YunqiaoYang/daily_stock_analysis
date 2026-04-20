@@ -25,6 +25,7 @@ class IntelAgent(BaseAgent):
     agent_name = "intel"
     max_steps = 4
     tool_names = [
+        "get_analysis_bundle",
         "search_stock_news",
         "search_comprehensive_intel",
         "get_stock_info",
@@ -43,6 +44,7 @@ the given stock, then produce a structured JSON opinion.
 2. If available, run comprehensive intel search for deeper context
 3. Classify positive catalysts and risk alerts
 4. Assess overall sentiment
+5. If a pre-fetched analysis bundle or cached intel exists, reuse it before calling tools again
 
 ## Risk Detection Priorities
 - Insider / major shareholder sell-downs (减持)
@@ -71,7 +73,7 @@ Return **only** a JSON object:
         parts = [f"Gather intelligence and assess sentiment for stock **{ctx.stock_code}**"]
         if ctx.stock_name:
             parts[0] += f" ({ctx.stock_name})"
-        parts.append("Use search tools to find the latest news, then output the JSON opinion.")
+        parts.append("Reuse any pre-fetched bundle or cached intel first. Use search tools only for missing evidence, then output the JSON opinion.")
         return "\n".join(parts)
 
     def post_process(self, ctx: AgentContext, raw_text: str) -> Optional[AgentOpinion]:
@@ -96,5 +98,3 @@ Return **only** a JSON object:
             reasoning=parsed.get("reasoning", ""),
             raw_data=parsed,
         )
-
-

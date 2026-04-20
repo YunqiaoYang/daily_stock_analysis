@@ -15,7 +15,6 @@ Risk flags use a two-level severity system:
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Optional
 
@@ -30,6 +29,7 @@ class RiskAgent(BaseAgent):
     agent_name = "risk"
     max_steps = 4
     tool_names = [
+        "get_analysis_bundle",
         "search_stock_news",
         "get_realtime_quote",
         "get_stock_info",
@@ -77,6 +77,7 @@ Return **only** a JSON object:
 
 Important: be thorough but factual. Only flag risks backed by evidence \
 from your search results. Do NOT invent risks.
+If cached intel or a pre-fetched analysis bundle is already present, reuse it first and avoid redundant searches.
 """
 
     def build_user_message(self, ctx: AgentContext) -> str:
@@ -84,11 +85,7 @@ from your search results. Do NOT invent risks.
         if ctx.stock_name:
             parts[0] += f" ({ctx.stock_name})"
         parts.append("for ALL risk factors listed in your instructions.")
-        parts.append("Search for latest news if you haven't received intel data yet.")
-
-        # Feed any existing intel data so the risk agent doesn't redo searches
-        if ctx.get_data("intel_opinion"):
-            parts.append(f"\n[Existing intel data]\n{json.dumps(ctx.get_data('intel_opinion'), ensure_ascii=False, default=str)}")
+        parts.append("Reuse any cached intel or pre-fetched bundle first. Search for latest news only if evidence is still missing.")
 
         return "\n".join(parts)
 
@@ -125,4 +122,3 @@ def _risk_to_signal(risk_level: str) -> str:
         "high": "strong_sell",
     }
     return mapping.get(risk_level, "hold")
-

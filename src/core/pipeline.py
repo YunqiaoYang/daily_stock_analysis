@@ -115,6 +115,8 @@ class StockAnalysisPipeline:
         self.news_cache_hours = getattr(self.config, 'news_cache_hours', 4)
         self.enable_news_cache = getattr(self.config, 'enable_news_cache', True)
         self.futu_positions_context = None
+        self._stock_name_cache: Dict[str, str] = {}
+        self._stock_name_miss_cache: set[str] = set()
         
         logger.info(f"调度器初始化完成，最大并发数: {self.max_workers}")
         logger.info("已启用技术分析引擎（A股/港股: MA5>MA10>MA20；美股: EMA8>EMA21 动量策略）")
@@ -163,9 +165,6 @@ class StockAnalysisPipeline:
         """
         stock_name = code
         try:
-            if not is_us_stock_code(code):
-                stock_name = self.fetcher_manager.get_stock_name(code) or code
-
             today = date.today()
             # 注意：这里用自然日 date.today() 做“断点续传”判断。
             # 若在周末/节假日/非交易日运行，或机器时区不在中国，可能出现：
@@ -277,6 +276,45 @@ class StockAnalysisPipeline:
             'concentration_display': concentration_display,
             'chip_health': chip_health,
         }
+
+    def _get_cached_stock_name(self, code: str) -> Optional[str]:
+        normalized_code = str(code or "").strip()
+        if not normalized_code:
+            return None
+        if normalized_code in self._stock_name_cache:
+            return self._stock_name_cache[normalized_code]
+        if normalized_code in self._stock_name_miss_cache:
+            return None
+
+        snapshot = self._get_futu_position_snapshot(normalized_code)
+        snapshot_name = str(getattr(snapshot, 'stock_name', '') or '').strip() if snapshot is not None else ''
+        if snapshot_name and snapshot_name.upper() not in {normalized_code.upper(), f"股票{normalized_code}".upper()}:
+            self._stock_name_cache[normalized_code] = snapshot_name
+            return snapshot_name
+
+        try:
+            stock_name = self.fetcher_manager.get_stock_name(normalized_code)
+        except Exception as e:
+            logger.debug(f"{normalized_code} 股票名称查询失败: {e}")
+            stock_name = None
+
+        if stock_name:
+            self._stock_name_cache[normalized_code] = stock_name
+            return stock_name
+
+        self._stock_name_miss_cache.add(normalized_code)
+        return None
+
+    @staticmethod
+    def _supports_chip_distribution(code: str) -> bool:
+        return detect_market(code) == "cn"
+
+    @staticmethod
+    def _intel_search_budget(code: str) -> int:
+        market = detect_market(code)
+        if market in {"hk", "us"}:
+            return 3
+        return 4
     
     def analyze_stock(self, code: str, report_type: ReportType, query_id: str) -> Optional[AnalysisResult]:
         """
@@ -322,7 +360,7 @@ class StockAnalysisPipeline:
 
             # 若实时行情没有带回名称，再做一次回退查询。
             if not stock_name or stock_name == code:
-                fallback_name = self.fetcher_manager.get_stock_name(code)
+                fallback_name = self._get_cached_stock_name(code)
                 if fallback_name:
                     stock_name = fallback_name
 
@@ -332,15 +370,18 @@ class StockAnalysisPipeline:
 
             # Step 2: 获取筹码分布 - 使用统一入口，带熔断保护
             chip_data = None
-            try:
-                chip_data = self.fetcher_manager.get_chip_distribution(code)
-                if chip_data:
-                    logger.info(f"{stock_name}({code}) 筹码分布: 获利比例={chip_data.profit_ratio:.1%}, "
-                              f"90%集中度={chip_data.concentration_90:.2%}")
-                else:
-                    logger.debug(f"{stock_name}({code}) 筹码分布获取失败或已禁用")
-            except Exception as e:
-                logger.warning(f"{stock_name}({code}) 获取筹码分布失败: {e}")
+            if self._supports_chip_distribution(code):
+                try:
+                    chip_data = self.fetcher_manager.get_chip_distribution(code)
+                    if chip_data:
+                        logger.info(f"{stock_name}({code}) 筹码分布: 获利比例={chip_data.profit_ratio:.1%}, "
+                                  f"90%集中度={chip_data.concentration_90:.2%}")
+                    else:
+                        logger.debug(f"{stock_name}({code}) 筹码分布获取失败或已禁用")
+                except Exception as e:
+                    logger.warning(f"{stock_name}({code}) 获取筹码分布失败: {e}")
+            else:
+                logger.info(f"{stock_name}({code}) 跳过筹码分布：当前市场默认不支持该能力")
 
             # If agent mode is explicitly enabled, or specific agent skills are configured, use the Agent analysis pipeline.
             # NOTE: use config.agent_mode (explicit opt-in) instead of
@@ -468,12 +509,13 @@ class StockAnalysisPipeline:
 
             if not news_from_cache and self.search_service.is_available:
                 logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
+                max_searches = self._intel_search_budget(code)
 
-                # 使用多维度搜索（最多5次搜索）
+                # 使用多维度搜索（按市场收紧搜索预算）
                 intel_results = self.search_service.search_comprehensive_intel(
                     stock_code=code,
                     stock_name=stock_name,
-                    max_searches=5
+                    max_searches=max_searches
                 )
 
                 # 格式化情报报告

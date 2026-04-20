@@ -18,6 +18,7 @@ from src.services.agent_model_service import list_agent_model_deployments
 
 # Tool name -> Chinese display name mapping
 TOOL_DISPLAY_NAMES: Dict[str, str] = {
+    "get_analysis_bundle":      "获取综合分析数据包",
     "get_realtime_quote":         "获取实时行情",
     "get_daily_history":          "获取历史K线",
     "get_chip_distribution":      "分析筹码分布",

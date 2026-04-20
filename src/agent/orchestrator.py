@@ -29,9 +29,15 @@ import inspect
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+from src.agent.conversation import (
+    apply_snapshot_to_context,
+    build_analysis_snapshot,
+    should_answer_from_snapshot,
+)
 from src.agent.llm_adapter import LLMToolAdapter
 from src.agent.protocols import (
     AgentContext,
@@ -98,6 +104,160 @@ class AgentOrchestrator:
         self.mode = normalized_mode if normalized_mode in VALID_MODES else "standard"
         self.skill_manager = skill_manager
         self.config = config
+
+    def _persist_fast_usage(self, response: Any, call_type: str) -> None:
+        """Persist token usage for one-shot fast paths."""
+        usage = getattr(response, "usage", None) or {}
+        model = getattr(response, "model", "") or getattr(response, "provider", "")
+        if not usage or not model or model == "error":
+            return
+        from src.storage import persist_llm_usage
+        persist_llm_usage(usage, model, call_type=call_type)
+
+    def _prefetch_analysis_bundle(self, ctx: AgentContext) -> None:
+        """Attach one compact analysis bundle for low-token paths and reuse."""
+        if not ctx.stock_code or ctx.get_data("analysis_bundle") is not None:
+            return
+
+        try:
+            from src.agent.tools.data_tools import build_analysis_bundle
+
+            bundle = build_analysis_bundle(
+                stock_code=ctx.stock_code,
+                stock_name=ctx.stock_name,
+                include_news=True,
+            )
+        except Exception as exc:
+            logger.warning("[Orchestrator] failed to build analysis bundle for %s: %s", ctx.stock_code, exc)
+            return
+        if not isinstance(bundle, dict) or bundle.get("error"):
+            return
+
+        ctx.set_data("analysis_bundle", bundle)
+        if bundle.get("stock_name") and not ctx.stock_name:
+            ctx.stock_name = bundle.get("stock_name")
+        for key in ("realtime_quote", "daily_history", "trend_result", "chip_distribution", "latest_news"):
+            if bundle.get(key) is not None:
+                ctx.set_data(key, bundle.get(key))
+
+    def _can_use_fast_bundle_path(self, ctx: AgentContext) -> bool:
+        """Fast bundle path is safe only for lower-cost non-specialist modes."""
+        requested_skills = ctx.meta.get("skills_requested") or []
+        return (
+            self.mode in ("quick", "standard")
+            and bool(ctx.stock_code)
+            and not requested_skills
+            and isinstance(ctx.get_data("analysis_bundle"), dict)
+        )
+
+    def _build_fast_system_prompt(self, ctx: AgentContext, *, chat_mode: bool, snapshot_mode: bool = False) -> str:
+        """Build a compact prompt for one-shot bundle/snapshot answers."""
+        report_language = normalize_report_language(ctx.meta.get("report_language", "zh"))
+        stock_code = ctx.stock_code or ""
+        skills_section = f"\n激活的交易技能参考：\n{self.skill_instructions}\n" if self.skill_instructions else ""
+        market_role = "美股/港股/A股"
+        if stock_code:
+            from src.market_context import get_market_role, get_market_guidelines
+            market_role = get_market_role(stock_code, report_language)
+            market_guidelines = get_market_guidelines(stock_code, report_language)
+        else:
+            market_guidelines = ""
+
+        if chat_mode:
+            mode_line = (
+                "You will receive a compact cached analysis snapshot. Answer the user's latest question directly from it. "
+                "Only recommend a refresh when the user explicitly asks for latest data."
+                if snapshot_mode else
+                "You will receive a compact backend analysis bundle. Answer the user's latest question directly from it without calling tools."
+            )
+            if report_language == "en":
+                return f"""You are a {market_role} investment analysis agent.
+
+{market_guidelines}
+{skills_section}
+
+{mode_line}
+Answer directly, keep it practical, and do not output JSON unless the user asks for it.
+"""
+            return f"""你是一位{market_role}投资分析 Agent。
+
+{market_guidelines}
+
+{mode_line}
+请直接回答用户问题，保持结论明确、建议可执行；除非用户明确要求，否则不要输出 JSON。
+"""
+
+        if report_language == "en":
+            return f"""You are a {market_role} investment analysis agent.
+
+{market_guidelines}
+{skills_section}
+
+You will receive one compact backend analysis bundle. Use it directly and output a valid Decision Dashboard JSON with the existing keys.
+Do not request more data or call tools.
+"""
+        return f"""你是一位{market_role}投资分析 Agent。
+
+{market_guidelines}
+{skills_section}
+
+你会收到一个后端已聚合好的紧凑 analysis_bundle，请直接使用它并输出兼容现有字段的决策仪表盘 JSON。
+不要再请求额外数据，也不要调用工具。
+"""
+
+    def _run_fast_completion(
+        self,
+        ctx: AgentContext,
+        *,
+        user_content: str,
+        parse_dashboard: bool,
+        call_type: str,
+    ):
+        """Run a single completion for bundle/snapshot fast paths."""
+        from src.agent.executor import AgentResult
+
+        response = self.llm_adapter.call_text(
+            [
+                {"role": "system", "content": self._build_fast_system_prompt(
+                    ctx,
+                    chat_mode=not parse_dashboard,
+                    snapshot_mode=(call_type == "agent_snapshot_chat_multi"),
+                )},
+                {"role": "user", "content": user_content},
+            ],
+            max_tokens=4096 if parse_dashboard else 1800,
+            timeout=self._get_timeout_seconds() or None,
+        )
+        self._persist_fast_usage(response, call_type=call_type)
+        content = response.content or ""
+        model_str = getattr(response, "model", "") or response.provider
+        total_tokens = (response.usage or {}).get("total_tokens", 0)
+
+        if parse_dashboard:
+            dashboard = parse_dashboard_json(content)
+            return AgentResult(
+                success=dashboard is not None,
+                content=content,
+                dashboard=dashboard,
+                tool_calls_log=[],
+                total_steps=1,
+                total_tokens=total_tokens,
+                provider=response.provider,
+                model=model_str,
+                error=None if dashboard else "Failed to parse dashboard JSON from fast-path response",
+            )
+
+        return AgentResult(
+            success=bool(content) and response.provider != "error",
+            content=content if response.provider != "error" else "",
+            dashboard=None,
+            tool_calls_log=[],
+            total_steps=1,
+            total_tokens=total_tokens,
+            provider=response.provider,
+            model=model_str,
+            error=content if response.provider == "error" else None,
+        )
 
     def _get_timeout_seconds(self) -> int:
         """Return the pipeline timeout in seconds.
@@ -205,6 +365,72 @@ class AgentOrchestrator:
             run_kwargs["timeout_seconds"] = timeout_seconds
         return agent.run(ctx, **run_kwargs)
 
+    def _run_intel_risk_parallel(
+        self,
+        intel_agent: Any,
+        risk_agent: Any,
+        ctx: AgentContext,
+        stats: AgentRunStats,
+        all_tool_calls: List[Dict[str, Any]],
+        models_used: List[str],
+        progress_callback: Optional[Callable],
+        timeout_seconds: Optional[float],
+        parallel_stages_run: set,
+    ) -> None:
+        """Run Intel and Risk agents in parallel after Technical completes."""
+        def run_intel():
+            if progress_callback:
+                progress_callback({
+                    "type": "stage_start",
+                    "stage": "intel",
+                    "message": "Starting intel analysis (parallel)...",
+                })
+            return self._run_stage_agent(
+                intel_agent, ctx, progress_callback=progress_callback,
+                timeout_seconds=timeout_seconds,
+            )
+
+        def run_risk():
+            if progress_callback:
+                progress_callback({
+                    "type": "stage_start",
+                    "stage": "risk",
+                    "message": "Starting risk analysis (parallel)...",
+                })
+            return self._run_stage_agent(
+                risk_agent, ctx, progress_callback=progress_callback,
+                timeout_seconds=timeout_seconds,
+            )
+
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            futures = {
+                pool.submit(run_intel): "intel",
+                pool.submit(run_risk): "risk",
+            }
+            for future in as_completed(futures):
+                stage_name = futures[future]
+                try:
+                    result = future.result()
+                    stats.record_stage(result)
+                    all_tool_calls.extend(tc for tc in (result.meta.get("tool_calls_log") or []))
+                    models_used.extend(result.meta.get("models_used", []))
+                    parallel_stages_run.add(stage_name)
+                    if progress_callback:
+                        progress_callback({
+                            "type": "stage_done",
+                            "stage": stage_name,
+                            "status": result.status.value,
+                            "duration": result.duration_s,
+                        })
+                    if result.status == StageStatus.FAILED:
+                        logger.warning("[Orchestrator] parallel stage '%s' failed: %s", stage_name, result.error)
+                except Exception as e:
+                    logger.error("[Orchestrator] parallel stage '%s' raised: %s", stage_name, e)
+                    parallel_stages_run.add(stage_name)
+        finally:
+            pool.shutdown(wait=False)
+
     # -----------------------------------------------------------------
     # Public interface (mirrors AgentExecutor)
     # -----------------------------------------------------------------
@@ -218,6 +444,21 @@ class AgentOrchestrator:
 
         ctx = self._build_context(task, context)
         ctx.meta["response_mode"] = "dashboard"
+        self._prefetch_analysis_bundle(ctx)
+        if self._can_use_fast_bundle_path(ctx):
+            bundle = ctx.get_data("analysis_bundle")
+            return self._run_fast_completion(
+                ctx,
+                user_content=(
+                    f"任务: {task}\n"
+                    f"股票代码: {ctx.stock_code}\n"
+                    f"股票名称: {ctx.stock_name}\n\n"
+                    "以下是后端已聚合的 analysis_bundle，请直接输出决策仪表盘 JSON：\n"
+                    f"{json.dumps(bundle, ensure_ascii=False, default=str)}"
+                ),
+                parse_dashboard=True,
+                call_type="agent_fast_dashboard_multi",
+            )
         orch_result = self._execute_pipeline(ctx, parse_dashboard=True)
 
         return AgentResult(
@@ -248,17 +489,65 @@ class AgentOrchestrator:
         from src.agent.executor import AgentResult
         from src.agent.conversation import conversation_manager
 
-        ctx = self._build_context(message, context)
+        session = conversation_manager.get_or_create(session_id)
+        snapshot = session.get_context().get("analysis_snapshot")
+        merged_context = apply_snapshot_to_context(context, snapshot)
+
+        ctx = self._build_context(message, merged_context)
         ctx.session_id = session_id
         ctx.meta["response_mode"] = "chat"
+        self._prefetch_analysis_bundle(ctx)
 
-        session = conversation_manager.get_or_create(session_id)
+        # Persist user turn immediately so the session appears during processing.
+        conversation_manager.add_message(session_id, "user", message)
+
+        if should_answer_from_snapshot(message, snapshot, merged_context):
+            result = self._run_fast_completion(
+                ctx,
+                user_content=(
+                    f"用户问题: {message}\n\n"
+                    "以下是会话缓存的分析快照，请仅基于它回答：\n"
+                    f"{json.dumps(snapshot, ensure_ascii=False, default=str)}"
+                ),
+                parse_dashboard=False,
+                call_type="agent_snapshot_chat_multi",
+            )
+            reply_text = result.content if result.success else f"[分析失败] {result.error or '未知错误'}"
+            conversation_manager.add_message(session_id, "assistant", reply_text)
+            return result
+
+        if self._can_use_fast_bundle_path(ctx):
+            bundle = ctx.get_data("analysis_bundle")
+            result = self._run_fast_completion(
+                ctx,
+                user_content=(
+                    f"用户问题: {message}\n\n"
+                    "以下是后端已聚合的 analysis_bundle，请直接基于它回答：\n"
+                    f"{json.dumps(bundle, ensure_ascii=False, default=str)}"
+                ),
+                parse_dashboard=False,
+                call_type="agent_fast_chat_multi",
+            )
+            if result.success:
+                session.update_context(
+                    "analysis_snapshot",
+                    build_analysis_snapshot(
+                        stock_code=ctx.stock_code,
+                        stock_name=ctx.stock_name,
+                        bundle=bundle if isinstance(bundle, dict) else None,
+                        content=result.content,
+                    ),
+                )
+                conversation_manager.add_message(session_id, "assistant", result.content)
+            else:
+                conversation_manager.add_message(session_id, "assistant", f"[分析失败] {result.error or '未知错误'}")
+            return result
+
         history = session.get_history()
+        if history and history[-1].get("role") == "user" and history[-1].get("content") == message:
+            history = history[:-1]
         if history:
             ctx.meta["conversation_history"] = history
-
-        # Persist user turn
-        conversation_manager.add_message(session_id, "user", message)
 
         orch_result = self._execute_pipeline(
             ctx,
@@ -268,6 +557,18 @@ class AgentOrchestrator:
 
         # Persist assistant response
         if orch_result.success:
+            if ctx.stock_code:
+                session.update_context(
+                    "analysis_snapshot",
+                    build_analysis_snapshot(
+                        stock_code=ctx.stock_code,
+                        stock_name=ctx.stock_name,
+                        dashboard=ctx.get_data("final_dashboard") if isinstance(ctx.get_data("final_dashboard"), dict) else None,
+                        bundle=ctx.get_data("analysis_bundle") if isinstance(ctx.get_data("analysis_bundle"), dict) else None,
+                        content=orch_result.content,
+                        risk_flags=ctx.risk_flags,
+                    ),
+                )
             conversation_manager.add_message(session_id, "assistant", orch_result.content)
         else:
             conversation_manager.add_message(
@@ -306,6 +607,7 @@ class AgentOrchestrator:
 
         agents = self._build_agent_chain(ctx)
         specialist_agents_inserted = False
+        parallel_stages_run = set()
         index = 0
 
         while index < len(agents):
@@ -341,6 +643,11 @@ class AgentOrchestrator:
                 if specialist_agents:
                     agents[index:index] = specialist_agents
                     continue
+
+            # Skip agents that were already run in parallel
+            if agent.agent_name in parallel_stages_run:
+                index += 1
+                continue
 
             # Aggregate skill opinions before the decision agent
             if agent.agent_name == "decision" and getattr(self, "_skill_agent_names", None):
@@ -411,6 +718,24 @@ class AgentOrchestrator:
                 and self._should_run_ultra_short_term(ctx)
             ):
                 self._run_ultra_short_term_analysis(ctx, progress_callback)
+
+            # Run Intel and Risk in parallel after Technical completes (for full/specialist mode)
+            if (
+                result.success
+                and agent.agent_name == "technical"
+                and self.mode in ("full", "specialist")
+            ):
+                intel_agent = next((a for a in agents if a.agent_name == "intel"), None)
+                risk_agent = next((a for a in agents if a.agent_name == "risk"), None)
+                if intel_agent and risk_agent:
+                    elapsed_s = time.time() - t0
+                    remaining_timeout_s = max(0.0, timeout_s - elapsed_s) if timeout_s else None
+                    self._run_intel_risk_parallel(
+                        intel_agent, risk_agent, ctx, stats,
+                        all_tool_calls, models_used,
+                        progress_callback, remaining_timeout_s,
+                        parallel_stages_run,
+                    )
 
             if ctx.meta.get("response_mode") == "chat" and agent.agent_name == "decision":
                 final_text = result.meta.get("raw_text")
@@ -771,6 +1096,9 @@ class AgentOrchestrator:
         if "report_language" not in ctx.meta:
             ctx.meta["report_language"] = "zh"
 
+        if context and context.get("analysis_bundle"):
+            ctx.set_data("analysis_bundle", context.get("analysis_bundle"))
+
         return ctx
 
     @staticmethod
@@ -866,6 +1194,7 @@ class AgentOrchestrator:
         """Normalize or synthesize the dashboard shape expected downstream."""
         payload = dict(payload or {})
         meaningful_data_keys = (
+            "analysis_bundle",
             "realtime_quote",
             "daily_history",
             "chip_distribution",

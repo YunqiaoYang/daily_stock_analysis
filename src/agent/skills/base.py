@@ -299,7 +299,11 @@ def load_skills_from_directory(directory: Union[str, Path]) -> List[Skill]:
             skills.append(skill)
             logger.debug(f"Loaded skill from YAML: {skill.name} ({filepath.name})")
         except Exception as e:
-            logger.warning(f"Failed to load skill from {filepath.name}: {e}")
+            message = str(e)
+            if "missing required fields" in message:
+                logger.debug(f"Skipping non-skill YAML: {filepath.name}")
+            else:
+                logger.warning(f"Failed to load skill from {filepath.name}: {e}")
 
     for filepath in markdown_files:
         try:

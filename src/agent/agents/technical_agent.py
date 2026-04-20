@@ -24,6 +24,7 @@ class TechnicalAgent(BaseAgent):
     agent_name = "technical"
     max_steps = 6
     tool_names = [
+        "get_analysis_bundle",
         "get_realtime_quote",
         "get_daily_history",
         "analyze_trend",
@@ -54,6 +55,7 @@ output a structured JSON opinion.
 2. Run trend analysis (MA alignment, MACD, RSI)
 3. Analyse volume and chip distribution
 4. Identify chart patterns
+5. If a pre-fetched analysis bundle is already present, reuse it first and avoid redundant tool calls
 
 {baseline}
 {skills}
@@ -79,7 +81,7 @@ Return **only** a JSON object (no markdown fences):
         parts = [f"Perform technical analysis on stock **{ctx.stock_code}**"]
         if ctx.stock_name:
             parts[0] += f" ({ctx.stock_name})"
-        parts.append("Use your tools to fetch any missing data, then output the JSON opinion.")
+        parts.append("Reuse any pre-fetched bundle or cached data first. Only call tools for missing fields, then output the JSON opinion.")
         return "\n".join(parts)
 
     def post_process(self, ctx: AgentContext, raw_text: str) -> Optional[AgentOpinion]:
@@ -100,4 +102,3 @@ Return **only** a JSON object (no markdown fences):
             },
             raw_data=parsed,
         )
-

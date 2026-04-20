@@ -19,6 +19,12 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from src.agent.conversation import (
+    apply_snapshot_to_context,
+    build_analysis_snapshot,
+    extract_stock_code_from_text,
+    should_answer_from_snapshot,
+)
 from src.agent.llm_adapter import LLMToolAdapter
 from src.agent.runner import run_agent_loop, parse_dashboard_json
 from src.agent.tools.registry import ToolRegistry
@@ -452,6 +458,190 @@ class AgentExecutor:
         self.max_steps = max_steps
         self.timeout_seconds = timeout_seconds
 
+    def _resolve_stock_code(self, text: str, context: Optional[Dict[str, Any]] = None) -> str:
+        """Resolve stock code from explicit context first, then free-form text."""
+        explicit_code = str((context or {}).get("stock_code") or "").strip()
+        if explicit_code:
+            return explicit_code
+        return extract_stock_code_from_text(text)
+
+    def _with_analysis_bundle(self, text: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Attach a compact backend analysis bundle when a stock code is known."""
+        merged = dict(context or {})
+        stock_code = self._resolve_stock_code(text, merged)
+        if not stock_code:
+            return merged
+
+        merged["stock_code"] = stock_code
+        if merged.get("analysis_bundle"):
+            return merged
+
+        try:
+            from src.agent.tools.data_tools import build_analysis_bundle
+
+            bundle = build_analysis_bundle(
+                stock_code=stock_code,
+                stock_name=merged.get("stock_name"),
+                include_news=True,
+            )
+        except Exception as exc:
+            logger.warning("Failed to build analysis bundle for %s: %s", stock_code, exc)
+            return merged
+        if isinstance(bundle, dict) and not bundle.get("error"):
+            merged["analysis_bundle"] = bundle
+            if bundle.get("stock_name") and not merged.get("stock_name"):
+                merged["stock_name"] = bundle.get("stock_name")
+            for key in ("realtime_quote", "daily_history", "trend_result", "chip_distribution"):
+                if bundle.get(key) is not None:
+                    merged.setdefault(key, bundle.get(key))
+        return merged
+
+    def _persist_fast_usage(self, response: Any, call_type: str) -> None:
+        """Persist token usage for one-shot fast paths."""
+        usage = getattr(response, "usage", None) or {}
+        model = getattr(response, "model", "") or getattr(response, "provider", "")
+        if not usage or not model or model == "error":
+            return
+        from src.storage import persist_llm_usage
+        persist_llm_usage(usage, model, call_type=call_type)
+
+    def _build_fast_system_prompt(self, context: Dict[str, Any], *, chat_mode: bool, snapshot_mode: bool = False) -> str:
+        """Build a compact one-shot prompt for bundle/snapshot based answers."""
+        report_language = normalize_report_language(context.get("report_language", "zh"))
+        stock_code = context.get("stock_code", "")
+        market_role = get_market_role(stock_code, report_language)
+        market_guidelines = get_market_guidelines(stock_code, report_language)
+        skills_section = f"\n激活的交易技能参考：\n{self.skill_instructions}\n" if self.skill_instructions else ""
+
+        if chat_mode:
+            extra = (
+                "You will receive a compact cached analysis snapshot. Answer the user's latest question directly "
+                "from that snapshot. Do not ask to re-run tools unless the user explicitly requests fresh data."
+                if snapshot_mode else
+                "You will receive a compact backend analysis bundle. Answer the user's question directly from it "
+                "without calling tools."
+            )
+            return f"""你是一位{market_role}投资分析 Agent，负责基于后端已准备好的紧凑数据直接回答用户问题。
+
+{market_guidelines}
+{skills_section}
+
+{extra}
+
+要求：
+1. 直接回答用户问题，不要重复罗列全部数据
+2. 优先给出结论、关键依据、风险点
+3. 若用户问题本质上需要最新数据，才提示用户刷新
+4. 不要输出 JSON，除非用户明确要求结构化输出
+{_build_language_section(report_language, chat_mode=True)}
+"""
+
+        return f"""你是一位{market_role}投资分析 Agent，负责基于后端已准备好的紧凑分析数据包，直接生成【决策仪表盘】。
+
+{market_guidelines}
+{skills_section}
+
+要求：
+1. 后端数据包已经包含行情、近期K线摘要、技术指标、筹码、基本面和最新新闻，请直接综合，不要再请求额外数据
+2. 输出必须是有效的决策仪表盘 JSON
+3. 保持现有字段兼容：stock_name, sentiment_score, trend_prediction, operation_advice, decision_type, confidence_level, dashboard, analysis_summary, key_points, risk_warning
+4. 结论要具体，价格位、风险和持仓建议必须可执行
+{_build_language_section(report_language)}
+"""
+
+    def _run_fast_text(self, messages: List[Dict[str, Any]], *, parse_dashboard: bool, call_type: str) -> AgentResult:
+        """Run a single text-only LLM call for fast paths."""
+        response = self.llm_adapter.call_text(
+            messages,
+            max_tokens=4096 if parse_dashboard else 1800,
+            timeout=self.timeout_seconds,
+        )
+        self._persist_fast_usage(response, call_type=call_type)
+        content = response.content or ""
+        model_str = getattr(response, "model", "") or response.provider
+        total_tokens = (response.usage or {}).get("total_tokens", 0)
+
+        if parse_dashboard:
+            dashboard = parse_dashboard_json(content)
+            return AgentResult(
+                success=dashboard is not None,
+                content=content,
+                dashboard=dashboard,
+                tool_calls_log=[],
+                total_steps=1,
+                total_tokens=total_tokens,
+                provider=response.provider,
+                model=model_str,
+                error=None if dashboard else "Failed to parse dashboard JSON from fast-path response",
+            )
+
+        return AgentResult(
+            success=bool(content) and response.provider != "error",
+            content=content if response.provider != "error" else "",
+            dashboard=None,
+            tool_calls_log=[],
+            total_steps=1,
+            total_tokens=total_tokens,
+            provider=response.provider,
+            model=model_str,
+            error=content if response.provider == "error" else None,
+        )
+
+    def _run_bundle_dashboard(self, task: str, context: Dict[str, Any]) -> AgentResult:
+        """Generate dashboard JSON from a pre-built backend bundle in one call."""
+        bundle = context.get("analysis_bundle")
+        if not isinstance(bundle, dict):
+            return AgentResult(success=False, error="analysis_bundle is required for fast dashboard path")
+
+        messages = [
+            {"role": "system", "content": self._build_fast_system_prompt(context, chat_mode=False)},
+            {
+                "role": "user",
+                "content": (
+                    f"任务: {task}\n"
+                    f"股票代码: {context.get('stock_code', '')}\n"
+                    f"股票名称: {context.get('stock_name', '')}\n\n"
+                    "以下是后端已聚合的 analysis_bundle，请直接基于它输出决策仪表盘 JSON：\n"
+                    f"{json.dumps(bundle, ensure_ascii=False, default=str)}"
+                ),
+            },
+        ]
+        return self._run_fast_text(messages, parse_dashboard=True, call_type="agent_fast_dashboard")
+
+    def _run_bundle_chat(self, message: str, context: Dict[str, Any]) -> AgentResult:
+        """Answer a stock question directly from a pre-built analysis bundle."""
+        bundle = context.get("analysis_bundle")
+        if not isinstance(bundle, dict):
+            return AgentResult(success=False, error="analysis_bundle is required for fast chat path")
+
+        messages = [
+            {"role": "system", "content": self._build_fast_system_prompt(context, chat_mode=True, snapshot_mode=False)},
+            {
+                "role": "user",
+                "content": (
+                    f"用户问题: {message}\n\n"
+                    "以下是后端已聚合的 analysis_bundle，请直接基于它回答：\n"
+                    f"{json.dumps(bundle, ensure_ascii=False, default=str)}"
+                ),
+            },
+        ]
+        return self._run_fast_text(messages, parse_dashboard=False, call_type="agent_fast_chat")
+
+    def _answer_from_snapshot(self, message: str, context: Dict[str, Any], snapshot: Dict[str, Any]) -> AgentResult:
+        """Answer a follow-up question from compact session snapshot only."""
+        messages = [
+            {"role": "system", "content": self._build_fast_system_prompt(context, chat_mode=True, snapshot_mode=True)},
+            {
+                "role": "user",
+                "content": (
+                    f"用户问题: {message}\n\n"
+                    "以下是会话中缓存的紧凑分析快照，请仅基于它回答：\n"
+                    f"{json.dumps(snapshot, ensure_ascii=False, default=str)}"
+                ),
+            },
+        ]
+        return self._run_fast_text(messages, parse_dashboard=False, call_type="agent_snapshot_chat")
+
     def run(self, task: str, context: Optional[Dict[str, Any]] = None) -> AgentResult:
         """Execute the agent loop for a given task.
 
@@ -462,6 +652,10 @@ class AgentExecutor:
         Returns:
             AgentResult with parsed dashboard or error.
         """
+        context = self._with_analysis_bundle(task, context)
+        if context.get("analysis_bundle") and context.get("stock_code"):
+            return self._run_bundle_dashboard(task, context)
+
         # Build system prompt with skills
         skills_section = ""
         if self.skill_instructions:
@@ -511,6 +705,40 @@ class AgentExecutor:
         """
         from src.agent.conversation import conversation_manager
 
+        session = conversation_manager.get_or_create(session_id)
+        snapshot = session.get_context().get("analysis_snapshot")
+        merged_context = apply_snapshot_to_context(context, snapshot)
+        merged_context = self._with_analysis_bundle(message, merged_context)
+
+        # Persist the user turn immediately so the session appears in history during processing
+        conversation_manager.add_message(session_id, "user", message)
+
+        if should_answer_from_snapshot(message, snapshot, merged_context):
+            result = self._answer_from_snapshot(message, merged_context, snapshot)
+            reply_text = result.content if result.success else f"[分析失败] {result.error or '未知错误'}"
+            conversation_manager.add_message(session_id, "assistant", reply_text)
+            return result
+
+        if merged_context.get("analysis_bundle") and merged_context.get("stock_code"):
+            result = self._run_bundle_chat(message, merged_context)
+            if result.success:
+                bundle = merged_context.get("analysis_bundle")
+                stock_code = merged_context.get("stock_code", "")
+                stock_name = merged_context.get("stock_name", "")
+                session.update_context(
+                    "analysis_snapshot",
+                    build_analysis_snapshot(
+                        stock_code=stock_code,
+                        stock_name=stock_name,
+                        bundle=bundle if isinstance(bundle, dict) else None,
+                        content=result.content,
+                    ),
+                )
+                conversation_manager.add_message(session_id, "assistant", result.content)
+            else:
+                conversation_manager.add_message(session_id, "assistant", f"[分析失败] {result.error or '未知错误'}")
+            return result
+
         # Build system prompt with skills
         skills_section = ""
         if self.skill_instructions:
@@ -518,8 +746,8 @@ class AgentExecutor:
         default_skill_policy_section = ""
         if self.default_skill_policy:
             default_skill_policy_section = f"\n{self.default_skill_policy}\n"
-        report_language = normalize_report_language((context or {}).get("report_language", "zh"))
-        stock_code = (context or {}).get("stock_code", "")
+        report_language = normalize_report_language((merged_context or {}).get("report_language", "zh"))
+        stock_code = (merged_context or {}).get("stock_code", "")
         market_role = get_market_role(stock_code, report_language)
         market_guidelines = get_market_guidelines(stock_code, report_language)
         prompt_template = (
@@ -539,8 +767,9 @@ class AgentExecutor:
         tool_decls = self.tool_registry.to_openai_tools()
 
         # Get conversation history
-        session = conversation_manager.get_or_create(session_id)
         history = session.get_history()
+        if history and history[-1].get("role") == "user" and history[-1].get("content") == message:
+            history = history[:-1]
 
         # Initialize conversation
         messages: List[Dict[str, Any]] = [
@@ -549,22 +778,22 @@ class AgentExecutor:
         messages.extend(history)
 
         # Inject previous analysis context if provided (data reuse from report follow-up)
-        if context:
+        if merged_context:
             context_parts = []
-            if context.get("stock_code"):
-                context_parts.append(f"股票代码: {context['stock_code']}")
-            if context.get("stock_name"):
-                context_parts.append(f"股票名称: {context['stock_name']}")
-            if context.get("previous_price"):
-                context_parts.append(f"上次分析价格: {context['previous_price']}")
-            if context.get("previous_change_pct"):
-                context_parts.append(f"上次涨跌幅: {context['previous_change_pct']}%")
-            if context.get("previous_analysis_summary"):
-                summary = context["previous_analysis_summary"]
+            if merged_context.get("stock_code"):
+                context_parts.append(f"股票代码: {merged_context['stock_code']}")
+            if merged_context.get("stock_name"):
+                context_parts.append(f"股票名称: {merged_context['stock_name']}")
+            if merged_context.get("previous_price"):
+                context_parts.append(f"上次分析价格: {merged_context['previous_price']}")
+            if merged_context.get("previous_change_pct"):
+                context_parts.append(f"上次涨跌幅: {merged_context['previous_change_pct']}%")
+            if merged_context.get("previous_analysis_summary"):
+                summary = merged_context["previous_analysis_summary"]
                 summary_text = json.dumps(summary, ensure_ascii=False) if isinstance(summary, dict) else str(summary)
                 context_parts.append(f"上次分析摘要:\n{summary_text}")
-            if context.get("previous_strategy"):
-                strategy = context["previous_strategy"]
+            if merged_context.get("previous_strategy"):
+                strategy = merged_context["previous_strategy"]
                 strategy_text = json.dumps(strategy, ensure_ascii=False) if isinstance(strategy, dict) else str(strategy)
                 context_parts.append(f"上次策略分析:\n{strategy_text}")
             if context_parts:
@@ -574,13 +803,20 @@ class AgentExecutor:
 
         messages.append({"role": "user", "content": message})
 
-        # Persist the user turn immediately so the session appears in history during processing
-        conversation_manager.add_message(session_id, "user", message)
-
         result = self._run_loop(messages, tool_decls, parse_dashboard=False, progress_callback=progress_callback)
 
         # Persist assistant reply (or error note) for context continuity
         if result.success:
+            if merged_context.get("stock_code"):
+                session.update_context(
+                    "analysis_snapshot",
+                    build_analysis_snapshot(
+                        stock_code=merged_context.get("stock_code", ""),
+                        stock_name=merged_context.get("stock_name", ""),
+                        bundle=merged_context.get("analysis_bundle") if isinstance(merged_context.get("analysis_bundle"), dict) else None,
+                        content=result.content,
+                    ),
+                )
             conversation_manager.add_message(session_id, "assistant", result.content)
         else:
             error_note = f"[分析失败] {result.error or '未知错误'}"
@@ -647,7 +883,10 @@ class AgentExecutor:
                 parts.append("输出语言: 中文（所有 JSON 键名保持不变，所有面向用户的文本值使用中文）")
 
             # Inject pre-fetched context data to avoid redundant fetches
-            if context.get("realtime_quote"):
+            if context.get("analysis_bundle"):
+                parts.append("\n[系统已预取的综合分析数据包，请优先复用，除非缺失关键字段不要重复调用工具]")
+                parts.append(json.dumps(context["analysis_bundle"], ensure_ascii=False, default=str))
+            elif context.get("realtime_quote"):
                 parts.append(f"\n[系统已获取的实时行情]\n{json.dumps(context['realtime_quote'], ensure_ascii=False)}")
             if context.get("chip_distribution"):
                 parts.append(f"\n[系统已获取的筹码分布]\n{json.dumps(context['chip_distribution'], ensure_ascii=False)}")

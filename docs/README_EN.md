@@ -39,7 +39,7 @@ English | [简体中文](../README.md) | [繁體中文](README_CHT.md)
 
 | Module | Feature | Description |
 |--------|---------|-------------|
-| AI | Decision Dashboard | One-sentence conclusion + precise entry/exit levels + action checklist |
+| AI | Decision Dashboard | One-sentence conclusion + precise entry/exit levels + action checklist + stock identity block + battle-plan rationale |
 | Analysis | Multi-dimensional Analysis | Technicals + chip distribution + sentiment + real-time quotes |
 | Market | Global Markets | A-shares, Hong Kong stocks, US stocks |
 | Search | Smart Autocomplete (MVP) | **[Beta]** Home search supports code/name/pinyin/aliases; the local index now covers A-shares, Hong Kong, and US stocks and can be refreshed from Tushare or AkShare data |

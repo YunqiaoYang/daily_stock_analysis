@@ -15,6 +15,7 @@ A股自选股智能分析系统 - 通知层
    - Pushover（手机/桌面推送）
 """
 import logging
+import re
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 from enum import Enum
@@ -197,9 +198,422 @@ class NotificationService(
 
     def _get_display_name(self, result: AnalysisResult, language: Optional[str] = None) -> str:
         report_language = normalize_report_language(language or self._get_report_language(result))
-        return self._escape_md(
+        display_name = self._escape_md(
             get_localized_stock_name(result.name, result.code, report_language)
         )
+        code = str(getattr(result, "code", "") or "").strip()
+        if code:
+            short_code = code.split(".")[-1]
+            if len(short_code) > 2 and short_code[:2].isalpha() and short_code[2:].isdigit():
+                short_code = short_code[2:]
+            for suffix in (f"（{code}）", f"({code})"):
+                if display_name.endswith(suffix):
+                    display_name = display_name[: -len(suffix)].strip()
+            if short_code and short_code != code:
+                for suffix in (f"（{short_code}）", f"({short_code})"):
+                    if display_name.endswith(suffix):
+                        trimmed = display_name[: -len(suffix)].strip()
+                        if trimmed == code or trimmed.endswith(code):
+                            display_name = trimmed
+            for suffix in ("（代码）", "(代码)"):
+                if display_name.endswith(suffix):
+                    display_name = display_name[: -len(suffix)].strip()
+        if display_name in {"待确认股票", "股票", "Unknown", "Unknown Stock"}:
+            return self._escape_md(code) or display_name
+        return display_name or self._escape_md(code)
+
+    @staticmethod
+    def _format_stock_name_with_code(display_name: str, code: str, spaced: bool = False) -> str:
+        clean_name = (display_name or "").strip()
+        clean_code = str(code or "").strip()
+        if not clean_code:
+            return clean_name
+        if not clean_name:
+            return clean_code
+        normalized_name = clean_name.replace("（", "(").replace("）", ")").upper()
+        normalized_code = clean_code.upper()
+        if clean_name.upper() == normalized_code or normalized_name.endswith(f"({normalized_code})"):
+            return clean_name
+        connector = f" ({clean_code})" if spaced else f"({clean_code})"
+        return f"{clean_name}{connector}"
+
+    @staticmethod
+    def _get_market_label(code: str, report_language: str) -> str:
+        normalized = str(code or "").upper()
+        if normalized.startswith("HK"):
+            return "港股" if report_language != "en" else "Hong Kong"
+        if normalized.startswith("US") or normalized.startswith("NASDAQ") or normalized.startswith("NYSE"):
+            return "美股" if report_language != "en" else "US"
+        if normalized.startswith("SH") or normalized.startswith("SZ") or normalized.isdigit():
+            return "A股" if report_language != "en" else "CN A-share"
+        return "未知市场" if report_language != "en" else "Unknown market"
+
+    @classmethod
+    def _build_battle_plan_reasons(
+        cls,
+        result: AnalysisResult,
+        report_language: str,
+        price_data: Dict[str, Any],
+        chip_data: Dict[str, Any],
+        sniper: Dict[str, Any],
+        position: Dict[str, Any],
+        checklist: List[Any],
+    ) -> List[str]:
+        if report_language == "en":
+            return []
+
+        reasons: List[str] = []
+        current_price = price_data.get('current_price')
+        support = price_data.get('support_level')
+        resistance = price_data.get('resistance_level')
+        bias = price_data.get('bias_ma5') or price_data.get('bias_ema8')
+        ideal_buy = cls._clean_sniper_value(
+            sniper.get('ideal_buy') or sniper.get('breakout_buy') or support or 'N/A'
+        )
+        secondary_buy = cls._clean_sniper_value(
+            sniper.get('secondary_buy') or sniper.get('pullback_buy') or current_price or 'N/A'
+        )
+        stop_loss = cls._clean_sniper_value(sniper.get('stop_loss', support or 'N/A'))
+        take_profit = cls._clean_sniper_value(sniper.get('take_profit', resistance or 'N/A'))
+        trend_text = localize_trend_prediction(getattr(result, 'trend_prediction', ''), report_language)
+
+        if trend_text:
+            reasons.append(f"当前整体趋势判断为“{trend_text}”，所以计划默认更重视顺势执行和关键位失效后的快速应对。")
+
+        profit_ratio = chip_data.get('profit_ratio')
+        avg_cost = chip_data.get('avg_cost')
+        if profit_ratio and avg_cost:
+            reasons.append(f"当前持仓盈亏 {profit_ratio}、成本约 {avg_cost}，因此计划同时兼顾锁盈/止损，而不是只看当天波动。")
+        elif profit_ratio:
+            reasons.append(f"当前持仓盈亏 {profit_ratio}，所以这份计划默认带有锁盈或控制回撤的考虑。")
+
+        if ideal_buy != 'N/A':
+            if support and str(ideal_buy) == str(cls._clean_sniper_value(support)):
+                reasons.append(f"理想买入点放在 {ideal_buy}，主要参考当前关键支撑位，目的是等待更好的风险收益比。")
+            else:
+                reasons.append(f"理想买入点放在 {ideal_buy}，用于避免直接追价，优先等待价格回到更有支撑的位置。")
+        if secondary_buy != 'N/A':
+            if current_price and str(secondary_buy) == str(cls._clean_sniper_value(current_price)):
+                reasons.append(f"次优买入点贴近当前价 {secondary_buy}，表示只有在走势继续确认时才考虑小仓跟随。")
+            else:
+                reasons.append(f"次优买入点设在 {secondary_buy}，作为主计划未命中时的备选执行位。")
+        if stop_loss != 'N/A':
+            reasons.append(f"止损位设在 {stop_loss}，一旦跌破说明当前判断失效，应先退出再重新评估。")
+        if take_profit != 'N/A':
+            reasons.append(f"目标位参考 {take_profit}，接近该区域时更容易遇到抛压，适合分批兑现而不是一次性赌穿。")
+
+        suggested_position = cls._format_report_field(position.get('suggested_position'))
+        entry_plan = cls._format_report_field(position.get('entry_plan'))
+        risk_control = cls._format_report_field(position.get('risk_control'))
+        if suggested_position and not cls._is_placeholder_text(suggested_position):
+            reasons.append(f"仓位安排：{suggested_position}。")
+        if entry_plan and not cls._is_placeholder_text(entry_plan):
+            reasons.append(f"建仓逻辑：{entry_plan}")
+        if risk_control and not cls._is_placeholder_text(risk_control):
+            reasons.append(f"风控逻辑：{risk_control}")
+
+        if bias not in (None, "", "N/A"):
+            reasons.append(f"当前价格相对均线的偏离约为 {bias}%，因此计划更强调等回踩确认或先控制风险，而不是直接追价。")
+
+        focus_checks: List[str] = []
+        for item in checklist or []:
+            text = cls._format_report_item(item)
+            if not text:
+                continue
+            if text.startswith("❌") or text.startswith("⚠️"):
+                focus_checks.append(text)
+            if len(focus_checks) >= 2:
+                break
+        if focus_checks:
+            reasons.append(f"执行前重点检查：{'；'.join(focus_checks)}")
+
+        deduped: List[str] = []
+        for reason in reasons:
+            if reason and reason not in deduped:
+                deduped.append(reason)
+        return deduped[:8]
+
+    @staticmethod
+    def _is_placeholder_text(text: str) -> bool:
+        normalized = (text or "").strip().lower()
+        if not normalized:
+            return True
+        if normalized in {"n/a", "na", "none", "null", "-", "待补充"}:
+            return True
+        return normalized.startswith("数据缺失")
+
+    @classmethod
+    def _normalize_labeled_text(cls, text: str) -> str:
+        raw = (text or "").strip()
+        if not raw:
+            return ""
+        splitter = re.compile(r";\s*(?=[^;:：]{1,40}\s*[:：])")
+        segments = [segment.strip() for segment in splitter.split(raw) if segment.strip()]
+        if len(segments) < 2:
+            return raw
+
+        pairs: List[tuple[str, str]] = []
+        for segment in segments:
+            if "：" in segment:
+                key, value = segment.split("：", 1)
+            elif ":" in segment:
+                key, value = segment.split(":", 1)
+            else:
+                return raw
+            key = key.strip().replace("_", " ").lower()
+            value = value.strip()
+            if not key or not value:
+                return raw
+            pairs.append((key, value))
+
+        pair_map: Dict[str, str] = {}
+        for key, value in pairs:
+            pair_map.setdefault(key, value)
+
+        event_detail_keys = (
+            "alert",
+            "title",
+            "headline",
+            "summary",
+            "message",
+            "content",
+            "description",
+            "detail",
+            "impact",
+            "effect",
+            "reason",
+            "notes",
+            "note",
+        )
+        if any(key in pair_map for key in event_detail_keys):
+            parts: List[str] = []
+            for key in ("date", "published date", "time"):
+                value = pair_map.get(key)
+                if value and value not in parts:
+                    parts.append(value)
+                    break
+            event_type = pair_map.get("type") or pair_map.get("risk")
+            main_text = ""
+            for key in event_detail_keys:
+                value = pair_map.get(key)
+                if value:
+                    main_text = value
+                    break
+            if event_type and event_type != main_text:
+                parts.append(event_type)
+            if main_text:
+                parts.append(main_text)
+            return " | ".join(parts) if parts else raw
+
+        label_map = {
+            "valuation": "估值",
+            "earnings outlook": "业绩预期",
+            "dividend yield": "股息率",
+            "valuation framework": "估值框架",
+            "key metrics note": "指标说明",
+            "market sentiment": "市场情绪",
+            "financial data": "财务数据",
+            "southbound fund": "南向资金",
+            "note": "说明",
+            "notes": "说明",
+        }
+        note_value = pair_map.get("note") or pair_map.get("notes")
+        non_placeholder_values = [
+            value
+            for _, value in pairs
+            if not cls._is_placeholder_text(value)
+        ]
+        if note_value and len(non_placeholder_values) == 1:
+            return note_value
+
+        formatted_parts: List[str] = []
+        for key, value in pairs:
+            if cls._is_placeholder_text(value) and note_value and key not in {"note", "notes"}:
+                continue
+            label = label_map.get(key)
+            if label:
+                formatted_parts.append(f"{label}: {value}")
+            else:
+                formatted_parts.append(value)
+        return "；".join(formatted_parts) if formatted_parts else raw
+
+    @staticmethod
+    def _format_report_item(item: Any) -> str:
+        if item is None:
+            return ""
+        if isinstance(item, str):
+            return NotificationService._normalize_labeled_text(item.strip())
+        if isinstance(item, dict):
+            prefix_parts: List[str] = []
+            detail_parts: List[str] = []
+            for key in ("date", "published_date", "time"):
+                value = item.get(key)
+                if value:
+                    text = str(value).strip()
+                    if text and text not in prefix_parts:
+                        prefix_parts.append(text)
+            for key in (
+                "alert",
+                "title",
+                "headline",
+                "risk",
+                "type",
+                "summary",
+                "message",
+                "content",
+                "description",
+                "detail",
+                "impact",
+                "effect",
+                "reason",
+                "notes",
+            ):
+                value = item.get(key)
+                if value:
+                    text = str(value).strip()
+                    if text and text not in detail_parts:
+                        detail_parts.append(text)
+            parts = prefix_parts + detail_parts
+            if not parts:
+                for key, value in item.items():
+                    text = str(value).strip()
+                    if not text:
+                        continue
+                    label = str(key).replace("_", " ")
+                    parts.append(f"{label}: {text}")
+                    if len(parts) >= 4:
+                        break
+            return " | ".join(parts) if parts else str(item)
+        if isinstance(item, (list, tuple, set)):
+            parts = [NotificationService._format_report_item(part) for part in item]
+            parts = [part for part in parts if part]
+            return "；".join(parts)
+        return str(item).strip()
+
+    @classmethod
+    def _format_report_field(cls, value: Any) -> str:
+        if isinstance(value, (list, tuple, set)):
+            parts = [cls._format_report_item(item) for item in value]
+            parts = [part for part in parts if part]
+            deduped: List[str] = []
+            has_placeholder = False
+            for part in parts:
+                if cls._is_placeholder_text(part):
+                    if has_placeholder:
+                        continue
+                    has_placeholder = True
+                if part in deduped:
+                    continue
+                deduped.append(part)
+            return "；".join(deduped)
+        return cls._format_report_item(value)
+
+    @staticmethod
+    def _build_default_position_advice(result: AnalysisResult, report_language: str) -> Dict[str, str]:
+        if report_language == "en":
+            if getattr(result, "decision_type", "") == "buy":
+                return {
+                    "no_position": "Wait for pullback confirmation before scaling in.",
+                    "has_position": "Hold existing position and manage risk with a clear stop.",
+                }
+            if getattr(result, "decision_type", "") == "sell":
+                return {
+                    "no_position": "Do not open a new position until risk is released.",
+                    "has_position": "Reduce exposure or stop out first to avoid passive drawdown.",
+                }
+            return {
+                "no_position": "Stay patient and wait for a clearer trigger.",
+                "has_position": "Keep position sizing controlled and wait for confirmation.",
+            }
+
+        if getattr(result, "decision_type", "") == "buy":
+            return {
+                "no_position": "空仓者建议：等待回踩确认后分批试仓，不要直接追价。",
+                "has_position": "持仓者建议：可继续持有，并按止损位管理仓位。",
+            }
+        if getattr(result, "decision_type", "") == "sell":
+            return {
+                "no_position": "空仓者建议：暂不介入，等待风险释放后再观察。",
+                "has_position": "持仓者建议：优先减仓或止损，避免被动承受回撤。",
+            }
+        return {
+            "no_position": "空仓者建议：先观望，等待更清晰的触发条件。",
+            "has_position": "持仓者建议：控制仓位，等待趋势进一步确认。",
+        }
+
+    @classmethod
+    def _normalize_position_advice(
+        cls,
+        value: Any,
+        result: AnalysisResult,
+        report_language: str,
+    ) -> Dict[str, str]:
+        defaults = cls._build_default_position_advice(result, report_language)
+        if not isinstance(value, dict):
+            return defaults
+        suspicious_values = {
+            "",
+            "-",
+            "n/a",
+            "na",
+            "none",
+            "null",
+            "true",
+            "false",
+            "buy",
+            "hold",
+            "sell",
+            "yes",
+            "no",
+            "是",
+            "否",
+            "买入",
+            "卖出",
+            "持有",
+            "观望",
+            "待补充",
+        }
+        normalized: Dict[str, str] = {}
+        for key in ("no_position", "has_position"):
+            text = cls._format_report_field(value.get(key)).strip()
+            if not text or text.lower() in suspicious_values or len(text) <= 4:
+                normalized[key] = defaults[key]
+            else:
+                normalized[key] = text
+        return normalized
+
+    @classmethod
+    def _build_fallback_sniper_points(cls, price_data: Dict[str, Any]) -> Dict[str, Any]:
+        support = (
+            price_data.get("support_level")
+            or price_data.get("ma10")
+            or price_data.get("ema21")
+            or price_data.get("ma5")
+            or price_data.get("ema8")
+        )
+        current_price = price_data.get("current_price", "N/A")
+        resistance = price_data.get("resistance_level", "N/A")
+        stop_loss = support if support not in (None, "", "N/A") else "数据缺失，无法判断"
+        return {
+            "ideal_buy": support or current_price or "N/A",
+            "secondary_buy": current_price or "N/A",
+            "stop_loss": stop_loss,
+            "take_profit": resistance or "N/A",
+        }
+
+    @staticmethod
+    def _build_fallback_position_strategy(result: AnalysisResult, report_language: str) -> Dict[str, str]:
+        if report_language == "en":
+            return {
+                "suggested_position": "Keep position size modest",
+                "entry_plan": "Enter only after confirmation; avoid chasing extended moves.",
+                "risk_control": "Use support as the first stop reference and reassess on breakdown.",
+            }
+        return {
+            "suggested_position": "轻仓或按原计划持有",
+            "entry_plan": "仅在触发条件明确后行动，避免情绪化追涨杀跌。",
+            "risk_control": "以关键支撑位作为第一止损参考，跌破后重新评估。",
+        }
 
     def _get_history_compare_context(self, results: List[AnalysisResult]) -> Dict[str, Any]:
         """Fetch and cache history comparison data for markdown rendering."""
@@ -586,7 +1000,7 @@ class NotificationService(
             for r in sorted_results:
                 _, emoji, _ = self._get_signal_level(r)
                 report_lines.append(
-                    f"{emoji} **{self._get_display_name(r, report_language)}({r.code})**: "
+                    f"{emoji} **{self._format_stock_name_with_code(self._get_display_name(r, report_language), r.code)}**: "
                     f"{localize_operation_advice(r.operation_advice, report_language)} | "
                     f"{labels['score_label']} {r.sentiment_score} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
@@ -599,7 +1013,7 @@ class NotificationService(
                 confidence_stars = result.get_confidence_stars() if hasattr(result, 'get_confidence_stars') else '⭐⭐'
                 
                 report_lines.extend([
-                    f"### {emoji} {self._get_display_name(result, report_language)} ({result.code})",
+                    f"### {emoji} {self._format_stock_name_with_code(self._get_display_name(result, report_language), result.code, spaced=True)}",
                     "",
                     f"**{labels['action_advice_label']}：{localize_operation_advice(result.operation_advice, report_language)}** | "
                     f"**{labels['score_label']}：{result.sentiment_score}** | "
@@ -872,7 +1286,7 @@ class NotificationService(
                 _, signal_emoji, _ = self._get_signal_level(r)
                 display_name = self._get_display_name(r, report_language)
                 report_lines.append(
-                    f"{signal_emoji} **{display_name}({r.code})**: "
+                    f"{signal_emoji} **{self._format_stock_name_with_code(display_name, r.code)}**: "
                     f"{localize_operation_advice(r.operation_advice, report_language)} | "
                     f"{labels['score_label']} {r.sentiment_score} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
@@ -893,48 +1307,76 @@ class NotificationService(
                 stock_name = self._get_display_name(result, report_language)
                 
                 report_lines.extend([
-                    f"## {signal_emoji} {stock_name} ({result.code})",
+                    f"## {signal_emoji} {self._format_stock_name_with_code(stock_name, result.code, spaced=True)}",
+                    "",
+                ])
+
+                report_lines.extend([
+                    "### 🏷️ 标的信息",
+                    "",
+                    f"- 股票名称: {stock_name}",
+                    f"- 股票代码: {result.code}",
+                    f"- 所属市场: {self._get_market_label(result.code, report_language)}",
                     "",
                 ])
                 
                 # ========== 舆情与基本面概览（放在最前面）==========
                 intel = dashboard.get('intelligence', {}) if dashboard else {}
-                if intel:
+                sentiment_summary = self._format_report_field(
+                    intel.get('sentiment_summary') or getattr(result, 'market_sentiment', '')
+                )
+                earnings_outlook = self._format_report_field(
+                    intel.get('earnings_outlook') or getattr(result, 'fundamental_analysis', '')
+                )
+                risk_alerts = intel.get('risk_alerts', []) if intel else []
+                if not risk_alerts and getattr(result, 'risk_warning', None):
+                    risk_alerts = [getattr(result, 'risk_warning')]
+                catalysts = intel.get('positive_catalysts', []) if intel else []
+                latest_news = self._format_report_field(
+                    intel.get('latest_news') or getattr(result, 'news_summary', '')
+                )
+                if sentiment_summary or earnings_outlook or risk_alerts or catalysts or latest_news:
                     report_lines.extend([
                         f"### 📰 {labels['info_heading']}",
                         "",
                     ])
                     # 舆情情绪总结
-                    if intel.get('sentiment_summary'):
-                        report_lines.append(f"**💭 {labels['sentiment_summary_label']}**: {intel['sentiment_summary']}")
+                    if sentiment_summary:
+                        report_lines.append(f"**💭 {labels['sentiment_summary_label']}**: {sentiment_summary}")
                     # 业绩预期
-                    if intel.get('earnings_outlook'):
-                        report_lines.append(f"**📊 {labels['earnings_outlook_label']}**: {intel['earnings_outlook']}")
+                    if earnings_outlook:
+                        report_lines.append(f"**📊 {labels['earnings_outlook_label']}**: {earnings_outlook}")
                     # 风险警报（醒目显示）
-                    risk_alerts = intel.get('risk_alerts', [])
                     if risk_alerts:
                         report_lines.append("")
                         report_lines.append(f"**🚨 {labels['risk_alerts_label']}**:")
                         for alert in risk_alerts:
-                            report_lines.append(f"- {alert}")
+                            formatted_alert = self._format_report_item(alert)
+                            if formatted_alert:
+                                report_lines.append(f"- {formatted_alert}")
                     # 利好催化
-                    catalysts = intel.get('positive_catalysts', [])
                     if catalysts:
                         report_lines.append("")
                         report_lines.append(f"**✨ {labels['positive_catalysts_label']}**:")
                         for cat in catalysts:
-                            report_lines.append(f"- {cat}")
+                            formatted_cat = self._format_report_item(cat)
+                            if formatted_cat:
+                                report_lines.append(f"- {formatted_cat}")
                     # 最新消息
-                    if intel.get('latest_news'):
+                    if latest_news:
                         report_lines.append("")
-                        report_lines.append(f"**📢 {labels['latest_news_label']}**: {intel['latest_news']}")
+                        report_lines.append(f"**📢 {labels['latest_news_label']}**: {latest_news}")
                     report_lines.append("")
                 
                 # ========== 核心结论 ==========
                 core = dashboard.get('core_conclusion', {}) if dashboard else {}
-                one_sentence = core.get('one_sentence', result.analysis_summary)
+                one_sentence = core.get('one_sentence') or result.analysis_summary or result.buy_reason or "待补充"
                 time_sense = core.get('time_sensitivity', labels['default_time_sensitivity'])
-                pos_advice = core.get('position_advice', {})
+                pos_advice = self._normalize_position_advice(
+                    core.get('position_advice', {}) if core else {},
+                    result,
+                    report_language,
+                )
                 
                 report_lines.extend([
                     f"### 📌 {labels['core_conclusion_heading']}",
@@ -960,6 +1402,8 @@ class NotificationService(
                 
                 # ========== 数据透视 ==========
                 data_persp = dashboard.get('data_perspective', {}) if dashboard else {}
+                price_data = {}
+                chip_data = {}
                 if data_persp:
                     trend_data = data_persp.get('trend_status', {})
                     price_data = data_persp.get('price_position', {})
@@ -1034,13 +1478,29 @@ class NotificationService(
                 
                 # ========== 作战计划 ==========
                 battle = dashboard.get('battle_plan', {}) if dashboard else {}
-                if battle:
+                sniper = battle.get('sniper_points', {}) if battle else {}
+                if price_data:
+                    fallback_sniper = self._build_fallback_sniper_points(price_data)
+                    merged_sniper = dict(sniper) if isinstance(sniper, dict) else {}
+                    for key, fallback_value in fallback_sniper.items():
+                        if merged_sniper.get(key) in (None, "", "-", "N/A", "待补充"):
+                            merged_sniper[key] = fallback_value
+                    sniper = merged_sniper
+                position = battle.get('position_strategy', {}) if battle else {}
+                if price_data or getattr(result, 'buy_reason', None) or getattr(result, 'risk_warning', None):
+                    fallback_position = self._build_fallback_position_strategy(result, report_language)
+                    merged_position = dict(position) if isinstance(position, dict) else {}
+                    for key, fallback_value in fallback_position.items():
+                        if merged_position.get(key) in (None, "", "-", "N/A", "待补充"):
+                            merged_position[key] = fallback_value
+                    position = merged_position
+                checklist = battle.get('action_checklist', []) if battle else []
+                if sniper or position or checklist:
                     report_lines.extend([
                         f"### 🎯 {labels['battle_plan_heading']}",
                         "",
                     ])
                     # 狙击点位
-                    sniper = battle.get('sniper_points', {})
                     if sniper:
                         is_us_style = self._is_us_style_dashboard(price_data, sniper)
                         primary_label, secondary_label = self._get_action_point_labels(is_us_style, report_language)
@@ -1058,7 +1518,6 @@ class NotificationService(
                             "",
                         ])
                     # 仓位策略
-                    position = battle.get('position_strategy', {})
                     if position:
                         report_lines.extend([
                             f"**💰 {labels['suggested_position_label']}**: {position.get('suggested_position', 'N/A')}",
@@ -1066,8 +1525,24 @@ class NotificationService(
                             f"- {labels['risk_control_label']}: {position.get('risk_control', 'N/A')}",
                             "",
                         ])
+                    battle_plan_reasons = self._build_battle_plan_reasons(
+                        result=result,
+                        report_language=report_language,
+                        price_data=price_data,
+                        chip_data=chip_data,
+                        sniper=sniper if isinstance(sniper, dict) else {},
+                        position=position if isinstance(position, dict) else {},
+                        checklist=checklist if isinstance(checklist, list) else [],
+                    )
+                    if battle_plan_reasons:
+                        report_lines.extend([
+                            "**🧠 作战计划解释**",
+                            "",
+                        ])
+                        for reason in battle_plan_reasons:
+                            report_lines.append(f"- {reason}")
+                        report_lines.append("")
                     # 检查清单
-                    checklist = battle.get('action_checklist', []) if battle else []
                     if checklist:
                         report_lines.extend([
                             f"**✅ {labels['checklist_heading']}**",
@@ -1176,7 +1651,7 @@ class NotificationService(
                 _, signal_emoji, _ = self._get_signal_level(r)
                 stock_name = self._get_display_name(r, report_language)
                 lines.append(
-                    f"{signal_emoji} **{stock_name}({r.code})**: "
+                    f"{signal_emoji} **{self._format_stock_name_with_code(stock_name, r.code)}**: "
                     f"{localize_operation_advice(r.operation_advice, report_language)} | "
                     f"{labels['score_label']} {r.sentiment_score} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
@@ -1193,7 +1668,7 @@ class NotificationService(
                 stock_name = self._get_display_name(result, report_language)
                 
                 # 标题行：信号等级 + 股票名称
-                lines.append(f"### {signal_emoji} **{signal_text}** | {stock_name}({result.code})")
+                lines.append(f"### {signal_emoji} **{signal_text}** | {self._format_stock_name_with_code(stock_name, result.code)}")
                 lines.append("")
                 
                 # 核心决策（一句话）
@@ -1256,7 +1731,11 @@ class NotificationService(
                         lines.append("")
                 
                 # 持仓建议
-                pos_advice = core.get('position_advice', {}) if core else {}
+                pos_advice = self._normalize_position_advice(
+                    core.get('position_advice', {}) if core else {},
+                    result,
+                    report_language,
+                )
                 if pos_advice:
                     no_pos = str(pos_advice.get('no_position', ''))
                     has_pos = str(pos_advice.get('has_position', ''))
@@ -1327,7 +1806,7 @@ class NotificationService(
             _, emoji, _ = self._get_signal_level(result)
             
             # 核心信息行
-            lines.append(f"### {emoji} {self._get_display_name(result, report_language)}({result.code})")
+            lines.append(f"### {emoji} {self._format_stock_name_with_code(self._get_display_name(result, report_language), result.code)}")
             lines.append(
                 f"**{localize_operation_advice(result.operation_advice, report_language)}** | "
                 f"{labels['score_label']}:{result.sentiment_score} | "
@@ -1449,7 +1928,7 @@ class NotificationService(
         stock_name = self._get_display_name(result, report_language)
         
         lines = [
-            f"## {signal_emoji} {stock_name} ({result.code})",
+            f"## {signal_emoji} {self._format_stock_name_with_code(stock_name, result.code, spaced=True)}",
             "",
             f"> {report_date} | {labels['score_label']}: **{result.sentiment_score}** | {localize_trend_prediction(result.trend_prediction, report_language)}",
             "",
@@ -1525,7 +2004,11 @@ class NotificationService(
             lines.append("")
         
         # 持仓建议
-        pos_advice = core.get('position_advice', {}) if core else {}
+        pos_advice = self._normalize_position_advice(
+            core.get('position_advice', {}) if core else {},
+            result,
+            report_language,
+        )
         if pos_advice:
             lines.extend([
                 f"### 💼 {labels['position_advice_heading']}",

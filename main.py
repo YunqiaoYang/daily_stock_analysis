@@ -460,6 +460,9 @@ def run_full_analysis(
         if getattr(args, 'no_context_snapshot', False):
             save_context_snapshot = False
         query_id = uuid.uuid4().hex
+        if getattr(args, 'futu', False) and not getattr(config, 'searxng_base_urls', None):
+            config.searxng_public_instances_enabled = False
+            logger.info("检测到 --futu 且未配置自建 SearXNG，已禁用公共实例以减少 429 噪声")
         pipeline = StockAnalysisPipeline(
             config=config,
             max_workers=args.workers,

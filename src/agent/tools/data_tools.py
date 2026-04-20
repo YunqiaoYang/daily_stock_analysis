@@ -10,7 +10,7 @@ Tools:
 """
 
 import logging
-from datetime import date
+from datetime import date, datetime
 from threading import Lock
 from typing import Optional
 
@@ -173,6 +173,120 @@ def _compact_portfolio_risk(risk: dict, top_n: int = 10) -> dict:
     }
 
 
+def _compact_daily_history_payload(history: dict, keep_records: int = 20) -> dict:
+    """Shrink daily history payload to the most recent window plus lightweight summary."""
+    if not isinstance(history, dict):
+        return {}
+
+    records = list(history.get("data") or [])
+    trimmed = records[-keep_records:]
+    latest = trimmed[-1] if trimmed else {}
+    closes = []
+    for row in trimmed:
+        try:
+            closes.append(float(row.get("close")))
+        except (TypeError, ValueError):
+            continue
+
+    close_change_pct_5d = None
+    if len(closes) >= 5 and closes[-5] not in (0, None):
+        try:
+            close_change_pct_5d = round((closes[-1] - closes[-5]) / closes[-5] * 100, 2)
+        except Exception:
+            close_change_pct_5d = None
+
+    return {
+        "code": history.get("code"),
+        "source": history.get("source"),
+        "total_records": history.get("total_records", len(records)),
+        "returned_records": len(trimmed),
+        "latest": latest,
+        "summary": {
+            "close_change_pct_5d": close_change_pct_5d,
+            "highest_close": max(closes) if closes else None,
+            "lowest_close": min(closes) if closes else None,
+        },
+        "data": trimmed,
+    }
+
+
+def build_analysis_bundle(
+    stock_code: str,
+    stock_name: Optional[str] = None,
+    *,
+    include_news: bool = True,
+) -> dict:
+    """Build one compact backend bundle for low-token analysis flows."""
+    from src.agent.tools.analysis_tools import _handle_analyze_trend_deep
+
+    code = (stock_code or "").strip()
+    if not code:
+        return {"error": "stock_code is required"}
+
+    bundle: dict = {
+        "stock_code": code.upper(),
+        "stock_name": stock_name or "",
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    errors: dict = {}
+
+    realtime = _handle_get_realtime_quote(code)
+    if realtime.get("error"):
+        errors["realtime_quote"] = realtime.get("error")
+    else:
+        bundle["realtime_quote"] = realtime
+        if not bundle["stock_name"] and realtime.get("name"):
+            bundle["stock_name"] = realtime.get("name")
+
+    history = _handle_get_daily_history(code, days=60)
+    if history.get("error"):
+        errors["daily_history"] = history.get("error")
+    else:
+        bundle["daily_history"] = _compact_daily_history_payload(history, keep_records=20)
+
+    trend = _handle_analyze_trend_deep(code)
+    if trend.get("error"):
+        errors["trend_result"] = trend.get("error")
+    else:
+        bundle["trend_result"] = trend
+
+    chip = _handle_get_chip_distribution(code)
+    if chip.get("error"):
+        errors["chip_distribution"] = chip.get("error")
+    else:
+        bundle["chip_distribution"] = chip
+
+    stock_info = _handle_get_stock_info(code)
+    if stock_info.get("error"):
+        errors["stock_info"] = stock_info.get("error")
+    else:
+        bundle["stock_info"] = stock_info
+        if not bundle["stock_name"] and stock_info.get("name"):
+            bundle["stock_name"] = stock_info.get("name")
+
+    if include_news and bundle.get("stock_name"):
+        try:
+            from src.agent.tools.search_tools import _handle_search_stock_news
+
+            news = _handle_search_stock_news(code, bundle["stock_name"])
+            if news.get("success"):
+                bundle["latest_news"] = news.get("results", [])
+                bundle["risk_headlines"] = [
+                    item.get("title")
+                    for item in news.get("results", [])
+                    if isinstance(item, dict) and item.get("title")
+                ][:3]
+            elif news.get("error"):
+                errors["latest_news"] = news.get("error")
+        except Exception as exc:
+            logger.warning("build_analysis_bundle(%s) news failed: %s", code, exc)
+            errors["latest_news"] = str(exc)
+
+    if errors:
+        bundle["errors"] = errors
+    return bundle
+
+
 # ============================================================
 # get_realtime_quote
 # ============================================================
@@ -240,8 +354,9 @@ def _handle_get_daily_history(stock_code: str, days: int = 60) -> dict:
     if df is None or df.empty:
         return {"error": f"No historical data available for {stock_code}"}
 
-    # Convert DataFrame to list of dicts (last N records)
-    records = df.tail(min(days, len(df))).to_dict(orient="records")
+    # Convert DataFrame to list of dicts (return only the latest window to save tokens)
+    window_df = df.tail(min(days, len(df)))
+    records = window_df.tail(min(30, len(window_df))).to_dict(orient="records")
     # Ensure date is string
     for r in records:
         if "date" in r:
@@ -250,7 +365,8 @@ def _handle_get_daily_history(stock_code: str, days: int = 60) -> dict:
     return {
         "code": stock_code,
         "source": source,
-        "total_records": len(records),
+        "total_records": len(window_df),
+        "returned_records": len(records),
         "data": records,
     }
 
@@ -421,6 +537,54 @@ get_stock_info_tool = ToolDefinition(
 
 
 # ============================================================
+# get_analysis_bundle
+# ============================================================
+
+def _handle_get_analysis_bundle(
+    stock_code: str,
+    stock_name: Optional[str] = None,
+    include_news: bool = True,
+) -> dict:
+    """Get a compact one-shot analysis bundle for low-token analysis flows."""
+    return build_analysis_bundle(
+        stock_code=stock_code,
+        stock_name=stock_name,
+        include_news=bool(include_news),
+    )
+
+
+get_analysis_bundle_tool = ToolDefinition(
+    name="get_analysis_bundle",
+    description="Get one compact analysis bundle with realtime quote, recent history, "
+                "deep trend indicators, chip distribution, stock info, and optional latest news. "
+                "Use this to avoid multiple separate tool calls when doing a stock analysis.",
+    parameters=[
+        ToolParameter(
+            name="stock_code",
+            type="string",
+            description="Stock code, e.g., '600519', 'AAPL', or 'HK00700'.",
+        ),
+        ToolParameter(
+            name="stock_name",
+            type="string",
+            description="Optional stock name for news lookup disambiguation.",
+            required=False,
+            default=None,
+        ),
+        ToolParameter(
+            name="include_news",
+            type="boolean",
+            description="Whether to include latest news headlines in the bundle (default: true).",
+            required=False,
+            default=True,
+        ),
+    ],
+    handler=_handle_get_analysis_bundle,
+    category="data",
+)
+
+
+# ============================================================
 # get_portfolio_snapshot
 # ============================================================
 
@@ -537,5 +701,6 @@ ALL_DATA_TOOLS = [
     get_chip_distribution_tool,
     get_analysis_context_tool,
     get_stock_info_tool,
+    get_analysis_bundle_tool,
     get_portfolio_snapshot_tool,
 ]

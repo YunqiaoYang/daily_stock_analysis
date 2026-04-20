@@ -13,6 +13,7 @@ A股自选股智能分析系统 - AI分析层
 import json
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, List, Tuple
@@ -1102,6 +1103,20 @@ class GeminiAnalyzer:
 - 不要编造价格、财报或新闻事实
 """
 
+    COMPACT_SYSTEM_PROMPT = """你是一位{market_placeholder}投资分析师，负责输出结构化股票分析结果。
+
+{guidelines_placeholder}
+
+## 硬约束
+
+- 只使用用户提供的结构化数据、实时行情、新闻摘要和上下文
+- 信息不足时明确写“数据缺失，无法判断”，不要脑补
+- 输出必须是单个 JSON 对象，不要附加 Markdown、代码块或额外说明
+- 结论优先，保持简洁，避免重复表述
+- 风险、触发条件、止损位必须具体可执行
+
+{default_skill_policy_section}{skills_section}"""
+
     def __init__(
         self,
         api_key: Optional[str] = None,
@@ -1176,26 +1191,19 @@ class GeminiAnalyzer:
         lang = normalize_report_language(report_language)
         market_role = get_market_role(stock_code, lang)
         market_guidelines = get_market_guidelines(stock_code, lang)
-        skill_instructions, default_skill_policy, use_legacy_default_prompt = self._get_skill_prompt_sections()
-        if use_legacy_default_prompt:
-            base_prompt = self.LEGACY_DEFAULT_SYSTEM_PROMPT.replace(
-                "{market_placeholder}", market_role
-            ).replace(
-                "{guidelines_placeholder}", market_guidelines
-            )
-        else:
-            skills_section = ""
-            if skill_instructions:
-                skills_section = f"## 激活的交易技能\n\n{skill_instructions}\n"
-            default_skill_policy_section = ""
-            if default_skill_policy:
-                default_skill_policy_section = f"{default_skill_policy}\n"
-            base_prompt = (
-                self.SYSTEM_PROMPT.replace("{market_placeholder}", market_role)
-                .replace("{guidelines_placeholder}", market_guidelines)
-                .replace("{default_skill_policy_section}", default_skill_policy_section)
-                .replace("{skills_section}", skills_section)
-            )
+        skill_instructions, default_skill_policy, _ = self._get_skill_prompt_sections()
+        skills_section = ""
+        if skill_instructions:
+            skills_section = f"## 激活的交易技能\n\n{skill_instructions}\n"
+        default_skill_policy_section = ""
+        if default_skill_policy:
+            default_skill_policy_section = f"{default_skill_policy}\n"
+        base_prompt = (
+            self.COMPACT_SYSTEM_PROMPT.replace("{market_placeholder}", market_role)
+            .replace("{guidelines_placeholder}", market_guidelines)
+            .replace("{default_skill_policy_section}", default_skill_policy_section)
+            .replace("{skills_section}", skills_section)
+        )
         if is_us_stock_code(stock_code):
             base_prompt += self._build_us_output_override_prompt()
         elif detect_market(stock_code) == "hk":
@@ -1219,6 +1227,83 @@ class GeminiAnalyzer:
 - `decision_type` 必须保持为 `buy|hold|sell`。
 - 所有面向用户的人类可读文本值必须使用中文。
 """
+
+    @staticmethod
+    def _truncate_news_context(news_context: Optional[str], max_chars: int = 1800) -> Optional[str]:
+        if not news_context:
+            return news_context
+        normalized = news_context.strip()
+        if len(normalized) <= max_chars:
+            return normalized
+        return normalized[:max_chars] + "\n...(情报摘要已截断)"
+
+    @staticmethod
+    def _compact_futu_positions_block(prompt: str) -> str:
+        if "## 💼 实盘持仓数据" not in prompt:
+            return prompt
+
+        current_code_match = re.search(
+            r"\| 股票代码 \| \*\*([A-Z0-9\.]+)\*\* \|",
+            prompt,
+        )
+        current_code = (current_code_match.group(1).strip().upper() if current_code_match else "")
+        candidate_codes = {current_code} if current_code else set()
+        if current_code.startswith("HK") and current_code[2:].isdigit():
+            candidate_codes.add(f"HK.{current_code[2:]}")
+        if current_code.startswith("US.") or current_code.startswith("HK."):
+            candidate_codes.add(current_code.replace(".", ""))
+
+        block_match = re.search(
+            r"\n## 💼 实盘持仓数据.*?(?=\n---\n\n## ✅ 分析任务|\n## ✅ 分析任务)",
+            prompt,
+            flags=re.S,
+        )
+        if not block_match:
+            return prompt
+
+        block_text = block_match.group(0)
+        current_position_line = ""
+        for line in block_text.splitlines():
+            upper_line = line.upper()
+            if line.startswith("|") and any(code and code in upper_line for code in candidate_codes):
+                current_position_line = line.strip()
+                break
+
+        summary_lines = [
+            "",
+            "## 💼 实盘持仓摘要",
+            "- 持仓数据仅用于区分空仓者与持仓者建议，不要复述完整账户明细。",
+        ]
+        if current_position_line:
+            summary_lines.append(f"- 当前标的持仓: `{current_position_line}`")
+        else:
+            summary_lines.append("- 当前标的未匹配到明确持仓行，按“持仓数据不足”处理。")
+        summary_lines.append("- 若无法确认成本、仓位或浮盈亏，请直接写“持仓数据不足，无法细化复盘”。")
+        replacement = "\n".join(summary_lines) + "\n"
+        return prompt[:block_match.start()] + replacement + prompt[block_match.end():]
+
+    @staticmethod
+    def _compact_analysis_task_block(prompt: str) -> str:
+        if "## ✅ 分析任务" not in prompt:
+            return prompt
+
+        replacement = """
+## ✅ 输出要求
+
+- 输出单个完整 JSON 决策仪表盘，不要附加解释性文本
+- `stock_name` 使用“名称（代码）”；无法确认名称时保留代码
+- 空仓者与持仓者建议必须分开写
+- `latest_news`、`risk_alerts`、`positive_catalysts` 仅保留近3日且带 `YYYY-MM-DD` 日期的信息
+- `decision_type` 只能是 `buy`、`hold`、`sell`
+- 所有人类可读文本必须使用中文
+- 数据缺失时明确写“数据缺失，无法判断”
+"""
+        return re.sub(r"\n## ✅ 分析任务.*\Z", replacement, prompt, flags=re.S)
+
+    def _compact_prompt_text(self, prompt: str) -> str:
+        compacted = self._compact_futu_positions_block(prompt)
+        compacted = self._compact_analysis_task_block(compacted)
+        return compacted
 
     @staticmethod
     def _build_us_output_override_prompt() -> str:
@@ -1383,6 +1468,15 @@ class GeminiAnalyzer:
 
     def _init_litellm(self) -> None:
         """Initialize litellm Router from channels / YAML / legacy keys."""
+        if hasattr(litellm, "set_verbose"):
+            litellm.set_verbose = False
+        if hasattr(litellm, "suppress_debug_info"):
+            litellm.suppress_debug_info = True
+        if hasattr(litellm, "turn_off_message_logging"):
+            litellm.turn_off_message_logging = True
+        for logger_name in ("LiteLLM", "LiteLLM Router", "litellm", "httpx"):
+            logging.getLogger(logger_name).setLevel(logging.WARNING)
+
         config = self._get_runtime_config()
         litellm_model = config.litellm_model
         if not litellm_model:
@@ -1476,10 +1570,18 @@ class GeminiAnalyzer:
         )
         temperature = generation_config.get('temperature', 0.7)
 
-        models_to_try = [config.litellm_model] + (config.litellm_fallback_models or [])
-        models_to_try = [m for m in models_to_try if m]
-
         use_channel_router = self._has_channel_config(config)
+        if use_channel_router:
+            models_to_try = []
+            for entry in (config.llm_model_list or []):
+                model_name = (entry.get("litellm_params") or {}).get("model")
+                if model_name and model_name not in models_to_try:
+                    models_to_try.append(model_name)
+            if config.litellm_model and config.litellm_model not in models_to_try:
+                models_to_try.insert(0, config.litellm_model)
+        else:
+            models_to_try = [config.litellm_model] + (config.litellm_fallback_models or [])
+            models_to_try = [m for m in models_to_try if m]
 
         last_error = None
         effective_system_prompt = system_prompt or self.TEXT_SYSTEM_PROMPT
@@ -1722,14 +1824,16 @@ class GeminiAnalyzer:
         
         try:
             # 格式化输入（包含技术面数据和新闻）
-            prompt = self._format_prompt(context, name, news_context, report_language=report_language)
+            compact_news_context = self._truncate_news_context(news_context)
+            prompt = self._format_prompt(context, name, compact_news_context, report_language=report_language)
+            prompt = self._compact_prompt_text(prompt)
             
             config = self._get_runtime_config()
             model_name = config.litellm_model or "unknown"
             logger.info(f"========== AI 分析 {name}({code}) ==========")
             logger.info(f"[LLM配置] 模型: {model_name}")
             logger.info(f"[LLM配置] Prompt 长度: {len(prompt)} 字符")
-            logger.info(f"[LLM配置] 是否包含新闻: {'是' if news_context else '否'}")
+            logger.info(f"[LLM配置] 是否包含新闻: {'是' if compact_news_context else '否'}")
 
             # 记录完整 prompt 到日志（INFO级别记录摘要，DEBUG记录完整）
             prompt_preview = prompt[:500] + "..." if len(prompt) > 500 else prompt
@@ -1739,7 +1843,7 @@ class GeminiAnalyzer:
             # 设置生成配置
             generation_config = {
                 "temperature": config.llm_temperature,
-                "max_output_tokens": 8192,
+                "max_output_tokens": 4096,
             }
 
             logger.info(f"[LLM调用] 开始调用 {model_name}...")
@@ -2463,6 +2567,320 @@ class GeminiAnalyzer:
         """Delegate to module-level apply_placeholder_fill."""
         apply_placeholder_fill(result, missing_fields)
 
+    @staticmethod
+    def _summarize_structured_value(value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.strip()
+        if isinstance(value, (int, float, bool)):
+            return str(value)
+        if isinstance(value, dict):
+            parts: List[str] = []
+            for key, item in value.items():
+                text = GeminiAnalyzer._summarize_structured_value(item)
+                if not text:
+                    continue
+                label = str(key).replace("_", " ")
+                parts.append(f"{label}: {text}")
+            return "; ".join(parts[:6])
+        if isinstance(value, (list, tuple, set)):
+            parts = [GeminiAnalyzer._summarize_structured_value(item) for item in value]
+            parts = [part for part in parts if part]
+            return "；".join(parts[:6])
+        return str(value).strip()
+
+    @classmethod
+    def _normalize_string_list(cls, value: Any) -> List[str]:
+        if not value:
+            return []
+        if isinstance(value, (list, tuple, set)):
+            items = [cls._summarize_structured_value(item) for item in value]
+            return [item for item in items if item]
+        text = cls._summarize_structured_value(value)
+        return [text] if text else []
+
+    @classmethod
+    def _normalize_numeric_score(cls, value: Any, default: int = 50) -> int:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, (int, float)):
+            return max(0, min(100, int(round(float(value)))))
+        if isinstance(value, dict):
+            for key in ("sentiment_score", "overall_score", "score", "value", "rating"):
+                if key not in value:
+                    continue
+                normalized = cls._normalize_numeric_score(value.get(key), default=-1)
+                if normalized >= 0:
+                    return normalized
+            text = cls._summarize_structured_value(value)
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                normalized = cls._normalize_numeric_score(item, default=-1)
+                if normalized >= 0:
+                    return normalized
+            text = cls._summarize_structured_value(value)
+        else:
+            text = str(value).strip()
+        if not text:
+            return default
+        match = re.search(r"-?\d+(?:\.\d+)?", text)
+        if not match:
+            return default
+        try:
+            return max(0, min(100, int(round(float(match.group(0))))))
+        except (TypeError, ValueError):
+            return default
+
+    def _normalize_llm_payload(
+        self,
+        data: Dict[str, Any],
+        report_language: str,
+    ) -> Dict[str, Any]:
+        payload = dict(data or {})
+        dashboard = payload.get("dashboard")
+        dashboard = dashboard if isinstance(dashboard, dict) else {}
+        decision_dashboard = payload.get("decision_dashboard")
+        if isinstance(decision_dashboard, dict):
+            if not dashboard:
+                dashboard = dict(decision_dashboard)
+            else:
+                for key, value in decision_dashboard.items():
+                    if value and not dashboard.get(key):
+                        dashboard[key] = value
+            for key in ("stock_name", "decision_type", "decision_summary", "trend_prediction", "trend_status"):
+                if decision_dashboard.get(key) and not payload.get(key):
+                    payload[key] = decision_dashboard.get(key)
+            if payload.get("sentiment_score") in (None, "", {}, []):
+                for candidate_key in ("overall_score", "system_score", "score"):
+                    candidate = decision_dashboard.get(candidate_key)
+                    normalized = self._normalize_numeric_score(candidate, default=-1)
+                    if normalized >= 0:
+                        payload["sentiment_score"] = normalized
+                        break
+
+        core = dashboard.get("core_conclusion")
+        core = core if isinstance(core, dict) else {}
+        nested_intel = core.get("intelligence")
+        if isinstance(nested_intel, dict) and not dashboard.get("intelligence"):
+            dashboard["intelligence"] = nested_intel
+        nested_battle = core.get("battle_plan")
+        if isinstance(nested_battle, dict) and not dashboard.get("battle_plan"):
+            dashboard["battle_plan"] = nested_battle
+        top_core = payload.get("core_conclusion")
+        if isinstance(top_core, dict):
+            for key in ("one_sentence", "time_sensitivity", "signal_type"):
+                if top_core.get(key) and not core.get(key):
+                    core[key] = top_core.get(key)
+            if isinstance(top_core.get("position_advice"), dict) and not core.get("position_advice"):
+                core["position_advice"] = top_core.get("position_advice")
+        elif isinstance(top_core, str) and top_core.strip() and not core.get("one_sentence"):
+            core["one_sentence"] = top_core.strip()
+
+        if not core.get("one_sentence"):
+            for candidate_key in ("decision_summary", "decision_reason", "summary"):
+                candidate = payload.get(candidate_key)
+                if isinstance(candidate, str) and candidate.strip():
+                    core["one_sentence"] = candidate.strip()
+                    break
+
+        position_analysis = payload.get("position_analysis")
+        if isinstance(position_analysis, dict) and not core.get("position_advice"):
+            no_position = (
+                position_analysis.get("no_position")
+                or position_analysis.get("no_position_advice")
+                or position_analysis.get("entry_advice")
+            )
+            has_position = (
+                position_analysis.get("has_position")
+                or position_analysis.get("has_position_advice")
+                or position_analysis.get("holding_advice")
+                or position_analysis.get("exit_rationale")
+            )
+            advice_block = {}
+            if no_position:
+                advice_block["no_position"] = self._summarize_structured_value(no_position)
+            if has_position:
+                advice_block["has_position"] = self._summarize_structured_value(has_position)
+            if advice_block:
+                core["position_advice"] = advice_block
+
+        if core:
+            dashboard["core_conclusion"] = core
+
+        intel = dashboard.get("intelligence")
+        intel = intel if isinstance(intel, dict) else {}
+        market_assessment = payload.get("market_assessment")
+        market_assessment = market_assessment if isinstance(market_assessment, dict) else {}
+        if not intel.get("sentiment_summary"):
+            for candidate in (
+                payload.get("market_sentiment"),
+                market_assessment.get("overall_sentiment"),
+                payload.get("trend_assessment"),
+            ):
+                text = self._summarize_structured_value(candidate)
+                if text:
+                    intel["sentiment_summary"] = text
+                    break
+        if not intel.get("earnings_outlook"):
+            for candidate in (
+                payload.get("earnings_outlook"),
+                payload.get("fundamental_analysis"),
+            ):
+                text = self._summarize_structured_value(candidate)
+                if text:
+                    intel["earnings_outlook"] = text
+                    break
+        if not intel.get("latest_news"):
+            for candidate in (payload.get("latest_news"), payload.get("news_summary")):
+                text = self._summarize_structured_value(candidate)
+                if text:
+                    intel["latest_news"] = text
+                    break
+        if not intel.get("risk_alerts"):
+            for candidate in (
+                payload.get("risk_alerts"),
+                payload.get("risk_factors"),
+                payload.get("risks"),
+            ):
+                items = self._normalize_string_list(candidate)
+                if items:
+                    intel["risk_alerts"] = items
+                    break
+        if not intel.get("positive_catalysts"):
+            for candidate in (
+                payload.get("positive_catalysts"),
+                payload.get("positive_factors"),
+                market_assessment.get("key_observations"),
+            ):
+                items = self._normalize_string_list(candidate)
+                if items:
+                    intel["positive_catalysts"] = items
+                    break
+        if intel:
+            dashboard["intelligence"] = intel
+
+        battle = dashboard.get("battle_plan")
+        battle = battle if isinstance(battle, dict) else {}
+        sniper = battle.get("sniper_points")
+        sniper = sniper if isinstance(sniper, dict) else {}
+        scalar_candidates = (
+            ("ideal_buy", ("ideal_buy", "entry_price", "buy_price", "support_level")),
+            ("secondary_buy", ("secondary_buy", "pullback_buy", "current_price")),
+            ("stop_loss", ("stop_loss", "stop_loss_price")),
+            ("take_profit", ("take_profit", "target_price", "resistance_level")),
+        )
+        for target_key, candidate_keys in scalar_candidates:
+            if sniper.get(target_key):
+                continue
+            for candidate_key in candidate_keys:
+                candidate = payload.get(candidate_key)
+                if candidate not in (None, "", []):
+                    sniper[target_key] = candidate
+                    break
+        price_target_range = payload.get("price_target_range")
+        if isinstance(price_target_range, dict):
+            for target_key, candidate_keys in (
+                ("ideal_buy", ("optimal_buy_zone", "buy_zone", "entry_zone", "support_levels")),
+                ("secondary_buy", ("secondary_buy", "pullback_buy", "watch_zone")),
+                ("stop_loss", ("stop_loss", "stop_loss_level", "support_levels")),
+                ("take_profit", ("target_price", "price_target", "resistance_levels")),
+            ):
+                if sniper.get(target_key):
+                    continue
+                for candidate_key in candidate_keys:
+                    candidate = price_target_range.get(candidate_key)
+                    text = self._summarize_structured_value(candidate)
+                    if text:
+                        sniper[target_key] = text
+                        break
+        if sniper:
+            battle["sniper_points"] = sniper
+
+        position_strategy = battle.get("position_strategy")
+        position_strategy = position_strategy if isinstance(position_strategy, dict) else {}
+        if isinstance(position_analysis, dict):
+            for target_key, candidate_keys in (
+                ("suggested_position", ("suggested_position", "position_size")),
+                ("entry_plan", ("entry_plan", "entry_advice")),
+                ("risk_control", ("risk_control", "risk_management")),
+            ):
+                if position_strategy.get(target_key):
+                    continue
+                for candidate_key in candidate_keys:
+                    candidate = position_analysis.get(candidate_key)
+                    text = self._summarize_structured_value(candidate)
+                    if text:
+                        position_strategy[target_key] = text
+                        break
+        entry_strategy = payload.get("entry_strategy")
+        if isinstance(entry_strategy, dict):
+            for target_key, candidate_keys in (
+                ("entry_plan", ("entry_plan", "buy_strategy", "timing")),
+                ("risk_control", ("risk_control", "stop_loss_strategy", "risk_management")),
+            ):
+                if position_strategy.get(target_key):
+                    continue
+                for candidate_key in candidate_keys:
+                    text = self._summarize_structured_value(entry_strategy.get(candidate_key))
+                    if text:
+                        position_strategy[target_key] = text
+                        break
+        if position_strategy:
+            battle["position_strategy"] = position_strategy
+        if battle:
+            dashboard["battle_plan"] = battle
+
+        payload["dashboard"] = dashboard
+
+        if payload.get("sentiment_score") in (None, "", {}, []):
+            for candidate in (
+                payload.get("overall_score"),
+                payload.get("system_score"),
+                dashboard.get("overall_score"),
+                dashboard.get("system_score"),
+                market_assessment.get("score"),
+            ):
+                normalized = self._normalize_numeric_score(candidate, default=-1)
+                if normalized >= 0:
+                    payload["sentiment_score"] = normalized
+                    break
+
+        if not payload.get("analysis_summary"):
+            payload["analysis_summary"] = (
+                self._summarize_structured_value(payload.get("decision_summary"))
+                or self._summarize_structured_value(core.get("one_sentence"))
+                or ("Analysis completed" if report_language == "en" else "分析完成")
+            )
+
+        if not payload.get("operation_advice"):
+            decision_type = str(payload.get("decision_type", "") or "").lower()
+            localized_defaults = {
+                "en": {"buy": "Buy", "hold": "Hold", "sell": "Sell"},
+                "zh": {"buy": "买入", "hold": "持有", "sell": "卖出"},
+            }
+            payload["operation_advice"] = localized_defaults["en" if report_language == "en" else "zh"].get(
+                decision_type,
+                "Hold" if report_language == "en" else "持有",
+            )
+
+        for key in (
+            "fundamental_analysis",
+            "news_summary",
+            "market_sentiment",
+            "hot_topics",
+            "buy_reason",
+            "risk_warning",
+            "key_points",
+        ):
+            value = payload.get(key)
+            if isinstance(value, (dict, list, tuple, set)):
+                payload[key] = self._summarize_structured_value(value)
+
+        return payload
+
     def _parse_response(
         self, 
         response_text: str, 
@@ -2497,6 +2915,7 @@ class GeminiAnalyzer:
                 json_str = self._fix_json_string(json_str)
                 
                 data = json.loads(json_str)
+                data = self._normalize_llm_payload(data, report_language)
 
                 # Schema validation (lenient: on failure, continue with raw dict)
                 try:
@@ -2512,7 +2931,7 @@ class GeminiAnalyzer:
 
                 # 优先使用 AI 返回的股票名称（如果原名称无效或包含代码）
                 ai_stock_name = data.get('stock_name')
-                if ai_stock_name and (name.startswith('股票') or name == code or 'Unknown' in name):
+                if ai_stock_name and (name.startswith('股票') or name == code or 'Unknown' in name or '待确认' in name):
                     name = ai_stock_name
 
                 # 解析所有字段，使用默认值防止缺失
@@ -2526,7 +2945,10 @@ class GeminiAnalyzer:
                     code=code,
                     name=name,
                     # 核心指标
-                    sentiment_score=int(data.get('sentiment_score', 50)),
+                    sentiment_score=self._normalize_numeric_score(
+                        data.get('sentiment_score', data.get('overall_score', data.get('system_score', 50))),
+                        default=50,
+                    ),
                     trend_prediction=data.get('trend_prediction', 'Sideways' if report_language == "en" else '震荡'),
                     operation_advice=data.get('operation_advice', 'Hold' if report_language == "en" else '持有'),
                     decision_type=decision_type,

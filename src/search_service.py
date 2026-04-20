@@ -160,6 +160,8 @@ class BaseSearchProvider(ABC):
         self._key_usage: Dict[str, int] = {key: 0 for key in api_keys}
         self._key_errors: Dict[str, int] = {key: 0 for key in api_keys}
         self._state_lock = threading.RLock()
+        self._disabled_until: float = 0.0
+        self._disabled_reason: str = ""
     
     @property
     def name(self) -> str:
@@ -168,7 +170,52 @@ class BaseSearchProvider(ABC):
     @property
     def is_available(self) -> bool:
         """检查是否有可用的 API Key"""
-        return bool(self._api_keys)
+        with self._state_lock:
+            if not self._api_keys:
+                return False
+            return time.time() >= self._disabled_until
+
+    def _disable_provider(self, reason: str, cooldown_seconds: int) -> None:
+        """Temporarily disable the provider after quota/auth style failures."""
+        if cooldown_seconds <= 0:
+            return
+        with self._state_lock:
+            disabled_until = time.time() + cooldown_seconds
+            if disabled_until <= self._disabled_until:
+                return
+            self._disabled_until = disabled_until
+            self._disabled_reason = reason
+        logger.warning(
+            "[%s] Provider disabled for %ss: %s",
+            self._name,
+            cooldown_seconds,
+            reason,
+        )
+
+    @staticmethod
+    def _cooldown_seconds_for_error(error_message: Optional[str]) -> int:
+        text = str(error_message or "").lower()
+        if not text:
+            return 0
+        if any(token in text for token in ("usage limit", "quota", "rate limit", "too many requests", "429")):
+            return 1800
+        if any(
+            token in text
+            for token in (
+                "unauthorized",
+                "forbidden",
+                "invalid api key",
+                "invalid key",
+                "api key",
+                "unknown option",
+                "未配置",
+                "未授权",
+                "鉴权",
+                "认证",
+            )
+        ):
+            return 3600
+        return 0
     
     def _get_next_key(self) -> Optional[str]:
         """
@@ -187,10 +234,9 @@ class BaseSearchProvider(ABC):
                 if self._key_errors.get(key, 0) < 3:
                     return key
             
-            # 所有 key 都有问题，重置错误计数并返回第一个
-            logger.warning(f"[{self._name}] 所有 API Key 都有错误记录，重置错误计数")
-            self._key_errors = {key: 0 for key in self._api_keys}
-            return self._api_keys[0] if self._api_keys else None
+            logger.warning(f"[{self._name}] 所有 API Key 已达到错误阈值，暂停继续重试")
+            self._disable_provider("所有 API Key 连续失败", cooldown_seconds=600)
+            return None
     
     def _record_success(self, key: str) -> None:
         """记录成功使用"""
@@ -224,6 +270,15 @@ class BaseSearchProvider(ABC):
         Returns:
             SearchResponse 对象
         """
+        if not self.is_available:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self._name,
+                success=False,
+                error_message=self._disabled_reason or f"{self._name} 暂时不可用"
+            )
+
         api_key = self._get_next_key()
         if not api_key:
             return SearchResponse(
@@ -231,7 +286,7 @@ class BaseSearchProvider(ABC):
                 results=[],
                 provider=self._name,
                 success=False,
-                error_message=f"{self._name} 未配置 API Key"
+                error_message=self._disabled_reason or f"{self._name} 暂无可用 API Key"
             )
         
         start_time = time.time()
@@ -244,11 +299,17 @@ class BaseSearchProvider(ABC):
                 logger.info(f"[{self._name}] 搜索 '{query}' 成功，返回 {len(response.results)} 条结果，耗时 {response.search_time:.2f}s")
             else:
                 self._record_error(api_key)
+                cooldown_seconds = self._cooldown_seconds_for_error(response.error_message)
+                if cooldown_seconds:
+                    self._disable_provider(response.error_message or "provider error", cooldown_seconds)
             
             return response
             
         except Exception as e:
             self._record_error(api_key)
+            cooldown_seconds = self._cooldown_seconds_for_error(str(e))
+            if cooldown_seconds:
+                self._disable_provider(str(e), cooldown_seconds)
             elapsed = time.time() - start_time
             logger.error(f"[{self._name}] 搜索 '{query}' 失败: {e}")
             return SearchResponse(
@@ -302,7 +363,7 @@ class TavilySearchProvider(BaseSearchProvider):
             # 执行搜索（优化：使用advanced深度、限制最近几天）
             search_kwargs: Dict[str, Any] = {
                 "query": query,
-                "search_depth": "advanced",  # advanced 获取更多结果
+                "search_depth": "basic",
                 "max_results": max_results,
                 "include_answer": False,
                 "include_raw_content": False,
@@ -340,7 +401,11 @@ class TavilySearchProvider(BaseSearchProvider):
         except Exception as e:
             error_msg = str(e)
             # 检查是否是配额问题
-            if 'rate limit' in error_msg.lower() or 'quota' in error_msg.lower():
+            if (
+                'rate limit' in error_msg.lower()
+                or 'quota' in error_msg.lower()
+                or 'usage limit' in error_msg.lower()
+            ):
                 error_msg = f"API 配额已用尽: {error_msg}"
             
             return SearchResponse(
@@ -369,7 +434,7 @@ class TavilySearchProvider(BaseSearchProvider):
                 results=[],
                 provider=self._name,
                 success=False,
-                error_message=f"{self._name} 未配置 API Key"
+                error_message=self._disabled_reason or f"{self._name} 暂无可用 API Key"
             )
 
         start_time = time.time()
@@ -382,11 +447,17 @@ class TavilySearchProvider(BaseSearchProvider):
                 logger.info(f"[{self._name}] 搜索 '{query}' 成功，返回 {len(response.results)} 条结果，耗时 {response.search_time:.2f}s")
             else:
                 self._record_error(api_key)
+                cooldown_seconds = self._cooldown_seconds_for_error(response.error_message)
+                if cooldown_seconds:
+                    self._disable_provider(response.error_message or "provider error", cooldown_seconds)
 
             return response
 
         except Exception as e:
             self._record_error(api_key)
+            cooldown_seconds = self._cooldown_seconds_for_error(str(e))
+            if cooldown_seconds:
+                self._disable_provider(str(e), cooldown_seconds)
             elapsed = time.time() - start_time
             logger.error(f"[{self._name}] 搜索 '{query}' 失败: {e}")
             return SearchResponse(
@@ -1066,7 +1137,27 @@ class MCPWebSearchProvider(BaseSearchProvider):
     @property
     def is_available(self) -> bool:
         """检查 MCP provider 是否可用"""
-        return self._mcp_available
+        return self._mcp_available and time.time() >= self._disabled_until
+
+    def search(self, query: str, max_results: int = 5, days: int = 7) -> SearchResponse:
+        """MCP provider does not use API keys, so bypass BaseSearchProvider.search()."""
+        start_time = time.time()
+        if not self.is_available:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=self._disabled_reason or "Claude CLI 未安装或 MCP provider 暂时不可用",
+            )
+
+        response = self._do_search(query, None, max_results, days=days)
+        response.search_time = time.time() - start_time
+        if not response.success:
+            cooldown_seconds = self._cooldown_seconds_for_error(response.error_message)
+            if cooldown_seconds:
+                self._disable_provider(response.error_message or "MCP search failed", cooldown_seconds)
+        return response
 
     def _do_search(self, query: str, api_key: str = None, max_results: int = 5, days: int = 7) -> SearchResponse:
         """
@@ -1399,7 +1490,7 @@ class SearXNGSearchProvider(BaseSearchProvider):
 
     @property
     def is_available(self) -> bool:
-        return bool(self._base_urls) or self._use_public_instances
+        return (bool(self._base_urls) or self._use_public_instances) and time.time() >= self._disabled_until
 
     @classmethod
     def reset_public_instance_cache(cls) -> None:
@@ -1756,12 +1847,17 @@ class SearXNGSearchProvider(BaseSearchProvider):
             logger.warning("[%s] 实例 %s 搜索失败: %s", self.name, base_url, response.error_message)
 
         elapsed = time.time() - start_time
+        error_message = "；".join(errors[:3]) if errors else empty_error
+        if self._use_public_instances:
+            cooldown_seconds = min(self._cooldown_seconds_for_error(error_message), 600)
+            if cooldown_seconds:
+                self._disable_provider(error_message, cooldown_seconds)
         return SearchResponse(
             query=query,
             results=[],
             provider=self.name,
             success=False,
-            error_message="；".join(errors[:3]) if errors else empty_error,
+            error_message=error_message,
             search_time=elapsed,
         )
 
@@ -1907,6 +2003,8 @@ class SearchService:
         self._cache: Dict[str, Tuple[float, 'SearchResponse']] = {}
         self._cache_lock = threading.RLock()
         self._cache_inflight: Dict[str, threading.Event] = {}
+        self._provider_cursor = 0
+        self._provider_cursor_lock = threading.Lock()
         # Default cache TTL in seconds (10 minutes)
         self._cache_ttl: int = 600
         logger.info(
@@ -1932,6 +2030,14 @@ class SearchService:
         if code.isdigit() and len(code) == 5:
             return True
         return False
+
+    def _next_provider_start_index(self, provider_count: int) -> int:
+        if provider_count <= 0:
+            return 0
+        with self._provider_cursor_lock:
+            start_index = self._provider_cursor % provider_count
+            self._provider_cursor = (self._provider_cursor + 1) % provider_count
+        return start_index
 
     # A-share ETF code prefixes (Shanghai 51/52/56/58, Shenzhen 15/16/18)
     _A_ETF_PREFIXES = ('51', '52', '56', '58', '15', '16', '18')
@@ -2722,9 +2828,6 @@ class SearchService:
             provider_max_results,
         )
         
-        # 轮流使用不同的搜索引擎
-        provider_index = 0
-        
         for dim in search_dimensions:
             if search_count >= max_searches:
                 break
@@ -2734,8 +2837,9 @@ class SearchService:
             if not available_providers:
                 break
             
-            provider = available_providers[provider_index % len(available_providers)]
-            provider_index += 1
+            provider = available_providers[
+                self._next_provider_start_index(len(available_providers))
+            ]
             
             logger.info(f"[情报搜索] {dim['desc']}: 使用 {provider.name}")
 

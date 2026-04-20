@@ -160,13 +160,15 @@ class BaseAgent(ABC):
         ]
 
         history = ctx.meta.get("conversation_history")
-        if isinstance(history, list):
-            for message in history:
+        if self._should_include_conversation_history(ctx) and isinstance(history, list):
+            for message in history[-6:]:
                 if not isinstance(message, dict):
                     continue
                 role = message.get("role")
                 content = message.get("content")
                 if role in {"user", "assistant", "system"} and isinstance(content, str) and content:
+                    if len(content) > 600:
+                        content = content[:600] + "...(truncated)"
                     messages.append({"role": role, "content": content})
 
         # Inject pre-fetched data as a synthetic assistant context
@@ -178,24 +180,101 @@ class BaseAgent(ABC):
         messages.append({"role": "user", "content": self.build_user_message(ctx)})
         return messages
 
+    def _should_include_conversation_history(self, ctx: AgentContext) -> bool:
+        """Only the final chat synthesis should receive raw conversation history."""
+        return (
+            ctx.meta.get("response_mode") == "chat"
+            and self.agent_name == "decision"
+        )
+
+    def _allowed_cached_data_keys(self) -> List[str]:
+        """Return the per-agent whitelist for cached data injection."""
+        mapping = {
+            "technical": [
+                "analysis_bundle",
+                "realtime_quote",
+                "daily_history",
+                "trend_result",
+                "chip_distribution",
+                "analysis_context",
+            ],
+            "intel": [
+                "analysis_bundle",
+                "news_context",
+                "intel_opinion",
+            ],
+            "risk": [
+                "analysis_bundle",
+                "intel_opinion",
+                "realtime_quote",
+            ],
+            "decision": [
+                "analysis_bundle",
+                "intraday_result",
+                "skill_consensus",
+            ],
+        }
+        return mapping.get(self.agent_name, [])
+
+    def _serialize_cached_value(self, key: str, value: Any) -> str:
+        """Serialize cached data with aggressive compaction for prompt injection."""
+        import json
+
+        compact_value = value
+        if key == "analysis_bundle" and isinstance(value, dict):
+            compact_value = {
+                "stock_code": value.get("stock_code"),
+                "stock_name": value.get("stock_name"),
+                "realtime_quote": value.get("realtime_quote"),
+                "daily_history": value.get("daily_history"),
+                "trend_result": value.get("trend_result"),
+                "chip_distribution": value.get("chip_distribution"),
+                "stock_info": value.get("stock_info"),
+                "latest_news": value.get("latest_news"),
+                "risk_headlines": value.get("risk_headlines"),
+            }
+        elif key == "daily_history" and isinstance(value, dict):
+            compact_value = dict(value)
+            records = compact_value.get("data")
+            if isinstance(records, list):
+                compact_value["data"] = records[-10:]
+        elif key == "news_context" and isinstance(value, str):
+            compact_value = value[:1500] + ("...(truncated)" if len(value) > 1500 else "")
+
+        try:
+            serialized = json.dumps(compact_value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            serialized = str(compact_value)
+
+        if len(serialized) > 2500:
+            serialized = serialized[:2500] + "...(truncated)"
+        return serialized
+
     def _inject_cached_data(self, ctx: AgentContext) -> str:
         """Build a context string from already-fetched data in ``ctx.data``.
 
         This avoids redundant tool calls when earlier stages have already
         fetched the data this agent needs.
         """
-        import json
         parts: List[str] = []
-        for key, value in ctx.data.items():
+        allowed_keys = self._allowed_cached_data_keys()
+        if "analysis_bundle" in allowed_keys and ctx.data.get("analysis_bundle") is not None:
+            parts.append(
+                "[Pre-fetched: analysis_bundle]\n"
+                f"{self._serialize_cached_value('analysis_bundle', ctx.data.get('analysis_bundle'))}"
+            )
+            allowed_keys = [key for key in allowed_keys if key not in {
+                "realtime_quote",
+                "daily_history",
+                "trend_result",
+                "chip_distribution",
+                "news_context",
+            }]
+
+        for key in allowed_keys:
+            value = ctx.data.get(key)
             if value is not None:
-                try:
-                    serialised = json.dumps(value, ensure_ascii=False, default=str)
-                except (TypeError, ValueError):
-                    serialised = str(value)
-                # Cap per-field size to avoid overwhelming the context window
-                if len(serialised) > 8000:
-                    serialised = serialised[:8000] + "...(truncated)"
-                parts.append(f"[Pre-fetched: {key}]\n{serialised}")
+                parts.append(f"[Pre-fetched: {key}]\n{self._serialize_cached_value(key, value)}")
         memory_context = self._build_memory_context(ctx)
         if memory_context:
             parts.append(memory_context)

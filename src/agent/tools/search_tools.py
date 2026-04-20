@@ -15,6 +15,16 @@ from src.agent.tools.registry import ToolParameter, ToolDefinition
 logger = logging.getLogger(__name__)
 
 
+def _truncate(text: Optional[str], limit: int = 160) -> str:
+    """Trim verbose snippets before they enter the LLM context."""
+    if not text:
+        return ""
+    text = str(text).strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "..."
+
+
 def _get_search_service():
     """Return shared SearchService singleton."""
     from src.search_service import get_search_service
@@ -45,12 +55,12 @@ def _handle_search_stock_news(stock_code: str, stock_name: str) -> dict:
         "results": [
             {
                 "title": r.title,
-                "snippet": r.snippet,
                 "url": r.url,
                 "source": r.source,
                 "published_date": r.published_date,
+                "snippet": _truncate(r.snippet, 120),
             }
-            for r in response.results
+            for r in response.results[:3]
         ],
     }
 
@@ -97,8 +107,8 @@ def _handle_search_comprehensive_intel(stock_code: str, stock_name: str) -> dict
     if not intel_results:
         return {"error": "Comprehensive intel search returned no results"}
 
-    # Format into readable report
-    report = service.format_intel_report(intel_results, stock_name)
+    # Keep a short summary instead of feeding a large formatted report back to the LLM.
+    report = _truncate(service.format_intel_report(intel_results, stock_name), 1200)
 
     # Also return structured data
     dimensions = {}
@@ -110,10 +120,11 @@ def _handle_search_comprehensive_intel(stock_code: str, stock_name: str) -> dict
                 "results": [
                     {
                         "title": r.title,
-                        "snippet": r.snippet,
                         "source": r.source,
+                        "published_date": r.published_date,
+                        "snippet": _truncate(r.snippet, 120),
                     }
-                    for r in response.results[:3]  # limit to 3 per dimension to save tokens
+                    for r in response.results[:2]
                 ],
             }
 
