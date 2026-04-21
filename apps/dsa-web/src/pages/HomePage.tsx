@@ -6,12 +6,14 @@ import { DashboardStateBlock } from '../components/dashboard';
 import { ActionableSignalsPanel } from '../components/home/ActionableSignalsPanel';
 import { ReportFilePanel } from '../components/home/ReportFilePanel';
 import { ReportFileWorkspace } from '../components/home/ReportFileWorkspace';
+import { StockListBatchAnalyzeDrawer } from '../components/home/StockListBatchAnalyzeDrawer';
 import { StockListControlPanel, type StockListViewItem } from '../components/home/StockListControlPanel';
 import { StockAutocomplete } from '../components/StockAutocomplete';
 import { HistoryList } from '../components/history';
 import { ReportMarkdown, ReportSummary } from '../components/report';
 import { TaskPanel } from '../components/tasks';
 import { useDashboardLifecycle, useHomeDashboardState } from '../hooks';
+import { buildFutuGroupListId, type StockListCandidate } from '../stores/stockPoolStore';
 import { filterCodesByMarket, normalizeCodes } from '../utils/stockMarket';
 import { getReportText, normalizeReportLanguage } from '../utils/reportLanguage';
 
@@ -19,6 +21,11 @@ const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [batchAnalyzeDrawer, setBatchAnalyzeDrawer] = useState<{
+    listLabel: string;
+    candidates: StockListCandidate[];
+  } | null>(null);
+  const [selectedBatchCodes, setSelectedBatchCodes] = useState<string[]>([]);
 
   const {
     query,
@@ -37,6 +44,7 @@ const HomePage: React.FC = () => {
     activeTasks,
     markdownDrawerOpen,
     configuredStockList,
+    futuStockGroups,
     activeStockListId,
     customStockLists,
     reportFiles,
@@ -60,6 +68,7 @@ const HomePage: React.FC = () => {
     toggleSelectAllVisible,
     deleteSelectedHistory,
     submitAnalysis,
+    submitBatchAnalysis,
     notify,
     setNotify,
     syncTaskCreated,
@@ -75,6 +84,7 @@ const HomePage: React.FC = () => {
     removeCustomStockList,
     selectReportFile,
     focusLatestHistoryByStock,
+    getStockListCandidates,
     selectedIds,
   } = useHomeDashboardState();
 
@@ -88,6 +98,8 @@ const HomePage: React.FC = () => {
   useDashboardLifecycle({
     loadInitialHistory,
     refreshHistory,
+    refreshHomePanels,
+    focusLatestHistoryByStock,
     syncTaskCreated,
     syncTaskUpdated,
     syncTaskFailed,
@@ -172,7 +184,7 @@ const HomePage: React.FC = () => {
       {
         id: 'watch',
         label: '自选股',
-        description: '读取后端 STOCK_LIST，作为核心观察池。',
+        description: '优先读取富途自选股，读取失败时回退后端 STOCK_LIST。',
         count: configuredStockList.length,
         kind: 'builtin',
       },
@@ -214,8 +226,80 @@ const HomePage: React.FC = () => {
       kind: 'custom',
     }));
 
-    return [...builtins, ...customs];
-  }, [configuredStockList, customStockLists, historyItems.length, priceMonitorStatus?.monitoredStocks]);
+    const futuGroups: StockListViewItem[] = futuStockGroups.map((group) => ({
+      id: buildFutuGroupListId(group.groupName),
+      label: group.groupName,
+      description: group.groupType === 'CUSTOM'
+        ? '来自富途自定义自选分组，只读同步。'
+        : group.groupType === 'SYSTEM'
+          ? '来自富途系统分组，只读同步。'
+          : '来自富途同步分组，只读同步。',
+      count: group.items.length,
+      kind: 'futu',
+    }));
+
+    return [...builtins, ...futuGroups, ...customs];
+  }, [configuredStockList, customStockLists, futuStockGroups, historyItems.length, priceMonitorStatus?.monitoredStocks]);
+
+  const activeStockListItem = useMemo(
+    () => stockListItems.find((item) => item.id === activeStockListId) ?? null,
+    [activeStockListId, stockListItems],
+  );
+
+  const activeListCandidates = useMemo(
+    () => getStockListCandidates(activeStockListId),
+    [activeStockListId, getStockListCandidates],
+  );
+
+  const activeListLabel = activeStockListItem?.label ?? '当前列表';
+  const batchAnalyzeCandidates = batchAnalyzeDrawer?.candidates ?? [];
+  const batchAnalyzeLabel = batchAnalyzeDrawer?.listLabel ?? activeListLabel;
+  const canAnalyzeActiveList = activeStockListId !== 'all' && activeListCandidates.length > 0;
+
+  const handleAnalyzeActiveList = useCallback(() => {
+    if (!canAnalyzeActiveList) {
+      return;
+    }
+
+    void submitBatchAnalysis({
+      stockCodes: activeListCandidates.map((item) => item.stockCode),
+      originalQuery: activeListLabel,
+      selectionSource: 'manual',
+    });
+  }, [activeListCandidates, activeListLabel, canAnalyzeActiveList, submitBatchAnalysis]);
+
+  const handleOpenBatchAnalyzeDrawer = useCallback(() => {
+    if (!canAnalyzeActiveList) {
+      return;
+    }
+
+    setSelectedBatchCodes(activeListCandidates.map((item) => item.stockCode));
+    setBatchAnalyzeDrawer({
+      listLabel: activeListLabel,
+      candidates: activeListCandidates,
+    });
+  }, [activeListCandidates, activeListLabel, canAnalyzeActiveList]);
+
+  const handleConfirmBatchAnalyze = useCallback(() => {
+    if (selectedBatchCodes.length === 0) {
+      return;
+    }
+
+    void submitBatchAnalysis({
+      stockCodes: selectedBatchCodes,
+      originalQuery: batchAnalyzeLabel,
+      selectionSource: 'manual',
+    });
+    setBatchAnalyzeDrawer(null);
+  }, [batchAnalyzeLabel, selectedBatchCodes, submitBatchAnalysis]);
+
+  const handleToggleBatchCode = useCallback((stockCode: string) => {
+    setSelectedBatchCodes((current) => (
+      current.includes(stockCode)
+        ? current.filter((item) => item !== stockCode)
+        : [...current, stockCode]
+    ));
+  }, []);
 
   const sidebarContent = useMemo(
     () => (
@@ -309,7 +393,7 @@ const HomePage: React.FC = () => {
       <div className="flex h-full items-center justify-center">
         <EmptyState
           title="开始分析"
-          description="输入股票代码进行分析，或从左侧选择历史报告查看。"
+          description="输入股票代码进行分析，或切换股票列表后一键批量提交分析。"
           className="max-w-xl border-dashed"
           icon={(
             <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -387,6 +471,28 @@ const HomePage: React.FC = () => {
                 '分析'
               )}
             </button>
+            {activeStockListId !== 'all' ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={!canAnalyzeActiveList || isAnalyzing}
+                  onClick={handleAnalyzeActiveList}
+                  className="whitespace-nowrap"
+                >
+                  一键分析 {activeListLabel}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="md"
+                  disabled={!canAnalyzeActiveList || isAnalyzing}
+                  onClick={handleOpenBatchAnalyzeDrawer}
+                  className="whitespace-nowrap"
+                >
+                  选择后分析
+                </Button>
+              </>
+            ) : null}
           </div>
         </header>
 
@@ -477,6 +583,19 @@ const HomePage: React.FC = () => {
           onClose={closeMarkdownDrawer}
         />
       ) : null}
+
+      <StockListBatchAnalyzeDrawer
+        isOpen={batchAnalyzeDrawer !== null}
+        listLabel={batchAnalyzeLabel}
+        candidates={batchAnalyzeCandidates}
+        selectedCodes={selectedBatchCodes}
+        isAnalyzing={isAnalyzing}
+        onToggleCode={handleToggleBatchCode}
+        onSelectAll={() => setSelectedBatchCodes(batchAnalyzeCandidates.map((item) => item.stockCode))}
+        onClear={() => setSelectedBatchCodes([])}
+        onConfirm={handleConfirmBatchAnalyze}
+        onClose={() => setBatchAnalyzeDrawer(null)}
+      />
 
       <ConfirmDialog
         isOpen={showDeleteConfirm}

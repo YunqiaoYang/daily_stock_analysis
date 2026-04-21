@@ -13,26 +13,25 @@
 # ===================================
 
 model_list:
-  # --- Minimax M2.5 (最新最强) ---
-  - model_name: minimax/MiniMax-M2.7
-    litellm_params:
-      model: minimax/MiniMax-M2.7
-      api_key: "os.environ/OPENAI_API_KEY"
-      api_base: "os.environ/OPENAI_BASE_URL"
-
-  # --- DeepSeek 官方 API（作为跨模型 fallback） ---
+  # --- DeepSeek 官方 API（主模型） ---
   - model_name: deepseek/deepseek-chat
     litellm_params:
       model: deepseek/deepseek-chat
       api_key: "os.environ/DEEPSEEK_API_KEY"
       api_base: https://api.deepseek.com/v1
 
-
-  # --- Google Gemini (需要 VPN) ---
-  - model_name: gemini/gemini-2.5-flash
+  # --- MiniMax（第一 fallback，复用现有 OpenAI-compatible Key/Base URL） ---
+  - model_name: minimax/MiniMax-M2.7
     litellm_params:
-      model: gemini/gemini-2.5-flash
-      api_key: "os.environ/GEMINI_API_KEY"
+      model: minimax/MiniMax-M2.7
+      api_key: "os.environ/OPENAI_API_KEY"
+      api_base: "os.environ/OPENAI_BASE_URL"
+
+  # --- Google Gemini（如确实需要再手动启用，默认不参与当前主/副模型链路） ---
+  # - model_name: gemini/gemini-2.5-flash
+  #   litellm_params:
+  #     model: gemini/gemini-2.5-flash
+  #     api_key: "os.environ/GEMINI_API_KEY"
 
 # ===================================
 # Router 设置

@@ -1,4 +1,5 @@
 import type React from 'react';
+import { useCallback } from 'react';
 import { InlineAlert, ScrollArea } from '../common';
 import { DashboardPanelHeader, DashboardStateBlock } from '../dashboard';
 import type { ParsedApiError } from '../../api/error';
@@ -30,12 +31,17 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
   error = null,
   onSelectFile,
 }) => {
+  const openLogPage = useCallback((filename: string) => {
+    const targetUrl = new URL(`/logs/${encodeURIComponent(filename)}`, window.location.origin).toString();
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  }, []);
+
   return (
     <aside className="dashboard-card flex min-h-[18rem] flex-col overflow-hidden">
       <ScrollArea viewportClassName="p-4">
         <DashboardPanelHeader
-          eyebrow="Reports"
-          title="Markdown 文件"
+          eyebrow="Logs"
+          title="日志文件"
           accentEyebrow
           titleClassName="text-sm"
         />
@@ -55,8 +61,8 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
 
         {!isLoading && !items.length ? (
           <DashboardStateBlock
-            title="尚未发现 Markdown 报告"
-            description="后端写出到 reports/ 的完整 Markdown 报告会在这里列出。"
+            title="尚未发现日志文件"
+            description="后端写出的完整 Markdown 日志会列在这里，点击后会新开页面查看。"
             compact
           />
         ) : null}
@@ -66,7 +72,10 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
             <button
               key={item.filename}
               type="button"
-              onClick={() => onSelectFile(item.filename)}
+              onClick={() => {
+                onSelectFile(item.filename);
+                openLogPage(item.filename);
+              }}
               className={`home-history-item w-full p-3 text-left ${selectedFilename === item.filename ? 'home-history-item-selected' : ''}`}
             >
               <div className="flex items-start justify-between gap-3">

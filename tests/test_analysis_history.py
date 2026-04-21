@@ -33,6 +33,7 @@ except ModuleNotFoundError:
     get_history_detail = None
 
 from src.config import Config
+from src.notification import NotificationService
 from src.storage import DatabaseManager, AnalysisHistory, BacktestResult
 from src.analyzer import AnalysisResult
 from src.services.history_service import HistoryService
@@ -563,6 +564,48 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         self.assertEqual(report.summary.trend_prediction, "Bullish")
         self.assertEqual(report.summary.sentiment_label, "Bullish")
 
+    def test_history_detail_extracts_strategy_reasons_from_raw_result(self) -> None:
+        if get_history_detail is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        result = self._build_result()
+        result.buy_reason = "回踩均线后仍有承接，等待放量确认。"
+        result.dashboard = {
+            "battle_plan": {
+                "sniper_points": {
+                    "ideal_buy": "178.20（EMA8 附近）",
+                    "secondary_buy": "175.00（EMA21 附近）",
+                    "stop_loss": "171.80（跌破 EMA21）",
+                    "take_profit": "188.60（前高压力）",
+                }
+            }
+        }
+
+        saved = self.db.save_analysis_history(
+            result=result,
+            query_id="query_strategy_reason_001",
+            report_type="full",
+            news_content="news",
+            context_snapshot=None,
+            save_snapshot=False,
+        )
+        self.assertEqual(saved, 1)
+
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(
+                AnalysisHistory.query_id == "query_strategy_reason_001"
+            ).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            record_id = row.id
+
+        report = get_history_detail(str(record_id), db_manager=self.db)
+
+        self.assertEqual(report.strategy.ideal_buy, "178.20")
+        self.assertEqual(report.strategy.ideal_buy_reason, "EMA8 附近")
+        self.assertEqual(report.strategy.take_profit_reason, "前高压力")
+        self.assertEqual(report.strategy.decision_reason, "回踩均线后仍有承接，等待放量确认。")
+
     def test_history_markdown_uses_safe_bias_emoji_for_english_status(self) -> None:
         """English bias status should keep the correct non-risk emoji in markdown."""
         result = AnalysisResult(
@@ -724,15 +767,16 @@ class AnalysisHistoryTestCase(unittest.TestCase):
             self.skipTest("fastapi is not installed in this test environment")
 
         reports_dir = Path(self._temp_dir.name) / "reports"
-        reports_dir.mkdir(exist_ok=True)
-        report_path = reports_dir / "report_20260420_2325.md"
-        report_path.write_text("# 测试报告\n\n这里是完整内容。", encoding="utf-8")
-
         static_dir = Path(self._temp_dir.name) / "empty-static"
         static_dir.mkdir(exist_ok=True)
-        client = TestClient(create_app(static_dir=static_dir))
+        with patch.dict(os.environ, {"REPORT_DIR": str(reports_dir)}, clear=False):
+            Config.reset_instance()
+            NotificationService().save_report_to_file(
+                "# 测试报告\n\n这里是完整内容。",
+                filename="report_20260420_2325.md",
+            )
+            client = TestClient(create_app(static_dir=static_dir))
 
-        with patch("api.v1.endpoints.history.Path.cwd", return_value=Path(self._temp_dir.name)):
             list_response = client.get("/api/v1/history/report-files")
             self.assertEqual(list_response.status_code, 200)
             list_payload = list_response.json()
@@ -744,6 +788,7 @@ class AnalysisHistoryTestCase(unittest.TestCase):
             detail_payload = detail_response.json()
             self.assertEqual(detail_payload["filename"], "report_20260420_2325.md")
             self.assertIn("这里是完整内容", detail_payload["content"])
+            Config.reset_instance()
 
 
 if __name__ == "__main__":

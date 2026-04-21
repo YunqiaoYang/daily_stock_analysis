@@ -61,9 +61,14 @@ export interface ReportSummary {
 /** Strategy section */
 export interface ReportStrategy {
   idealBuy?: string;
+  idealBuyReason?: string;
   secondaryBuy?: string;
+  secondaryBuyReason?: string;
   stopLoss?: string;
+  stopLossReason?: string;
   takeProfit?: string;
+  takeProfitReason?: string;
+  decisionReason?: string;
 }
 
 export interface RelatedBoard {
@@ -254,6 +259,28 @@ export interface ReportFileContent {
   title: string;
   updatedAt?: string | null;
   content: string;
+}
+
+export interface FutuStockListItem {
+  stockCode: string;
+  stockName?: string | null;
+  market: string;
+  rawCode: string;
+}
+
+export interface FutuStockListGroup {
+  groupName: string;
+  groupType: string;
+  items: FutuStockListItem[];
+}
+
+export interface FutuStockListResponse {
+  source: 'futu_watchlist' | 'config_stock_list' | 'none' | string;
+  available: boolean;
+  connected: boolean;
+  message: string;
+  items: FutuStockListItem[];
+  groups: FutuStockListGroup[];
 }
 
 // ============ Error Types ============

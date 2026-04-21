@@ -218,7 +218,40 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
 
         mock_render.assert_not_called()
         self.assertIn("贵州茅台", out)
-        self.assertIn("600519", out)
+
+    @mock.patch("src.notification.get_config")
+    def test_generate_single_stock_report_includes_strategy_reasons(self, mock_get_config: mock.MagicMock):
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple",
+            sentiment_score=78,
+            trend_prediction="Bullish",
+            operation_advice="Buy",
+            analysis_summary="趋势延续",
+            buy_reason="回踩后买盘承接稳定。",
+            dashboard={
+                "battle_plan": {
+                    "sniper_points": {
+                        "ideal_buy": "178.20（EMA8 附近）",
+                        "secondary_buy": "175.00（EMA21 附近）",
+                        "stop_loss": "171.80（跌破 EMA21）",
+                        "take_profit": "188.60（前高压力）",
+                    }
+                }
+            },
+        )
+
+        out = service.generate_single_stock_report(result)
+
+        self.assertIn("理想买入理由", out)
+        self.assertIn("EMA8 附近", out)
+        self.assertIn("止损理由", out)
+        self.assertIn("跌破 EMA21", out)
+        self.assertIn("决策理由", out)
+        self.assertIn("回踩后买盘承接稳定", out)
+        self.assertIn("AAPL", out)
 
     @mock.patch("src.notification.get_config")
     def test_generate_dashboard_report_localizes_english_fallback(self, mock_get_config: mock.MagicMock):

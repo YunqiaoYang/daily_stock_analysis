@@ -5,6 +5,8 @@ import { useTaskStream } from './useTaskStream';
 type UseDashboardLifecycleOptions = {
   loadInitialHistory: () => Promise<void>;
   refreshHistory: (silent?: boolean) => Promise<void>;
+  refreshHomePanels?: (silent?: boolean) => Promise<void>;
+  focusLatestHistoryByStock?: (stockCode: string) => Promise<void>;
   syncTaskCreated: (task: TaskInfo) => void;
   syncTaskUpdated: (task: TaskInfo) => void;
   syncTaskFailed: (task: TaskInfo) => void;
@@ -15,6 +17,8 @@ type UseDashboardLifecycleOptions = {
 export function useDashboardLifecycle({
   loadInitialHistory,
   refreshHistory,
+  refreshHomePanels,
+  focusLatestHistoryByStock,
   syncTaskCreated,
   syncTaskUpdated,
   syncTaskFailed,
@@ -79,7 +83,11 @@ export function useDashboardLifecycle({
     onTaskStarted: syncTaskUpdated,
     onTaskCompleted: (task) => {
       syncTaskUpdated(task);
-      void refreshHistory(true);
+      void (async () => {
+        await refreshHistory(true);
+        await refreshHomePanels?.(true);
+        await focusLatestHistoryByStock?.(task.stockCode);
+      })();
       scheduleTaskRemoval(task.taskId, 2_000);
     },
     onTaskFailed: (task) => {

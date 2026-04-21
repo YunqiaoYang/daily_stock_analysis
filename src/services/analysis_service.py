@@ -12,7 +12,7 @@
 
 import logging
 import uuid
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
 
 from src.repositories.analysis_repo import AnalysisRepository
 from src.report_language import (
@@ -22,6 +22,7 @@ from src.report_language import (
     localize_trend_prediction,
     normalize_report_language,
 )
+from src.utils.analysis_output import extract_strategy_payload, round_numeric_payload
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,8 @@ class AnalysisService:
         report_type: str = "detailed",
         force_refresh: bool = False,
         query_id: Optional[str] = None,
-        send_notification: bool = True
+        send_notification: bool = True,
+        save_local_report: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
         执行股票分析
@@ -54,12 +56,37 @@ class AnalysisService:
             force_refresh: 是否强制刷新
             query_id: 查询 ID（可选）
             send_notification: 是否发送通知（API 触发默认发送）
+            save_local_report: 是否保存单股本地 Markdown 报告
             
         Returns:
             分析结果字典，包含:
             - stock_code: 股票代码
             - stock_name: 股票名称
             - report: 分析报告
+        """
+        response, _ = self.analyze_stock_with_result(
+            stock_code=stock_code,
+            report_type=report_type,
+            force_refresh=force_refresh,
+            query_id=query_id,
+            send_notification=send_notification,
+            save_local_report=save_local_report,
+        )
+        return response
+
+    def analyze_stock_with_result(
+        self,
+        stock_code: str,
+        report_type: str = "detailed",
+        force_refresh: bool = False,
+        query_id: Optional[str] = None,
+        send_notification: bool = True,
+        save_local_report: bool = True,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Any]]:
+        """
+        执行股票分析，并返回 API 响应与原始 AnalysisResult。
+
+        返回原始结果用于任务队列在批量分析结束后生成汇总 Markdown。
         """
         try:
             # 导入分析相关模块
@@ -89,19 +116,21 @@ class AnalysisService:
                 code=stock_code,
                 skip_analysis=False,
                 single_stock_notify=send_notification,
-                report_type=rt
+                report_type=rt,
+                save_local_report=save_local_report,
             )
             
             if result is None:
                 logger.warning(f"分析股票 {stock_code} 返回空结果")
-                return None
+                return None, None
             
             # 构建响应
-            return self._build_analysis_response(result, query_id, report_type=rt.value)
+            response = self._build_analysis_response(result, query_id, report_type=rt.value)
+            return response, result
             
         except Exception as e:
             logger.error(f"分析股票 {stock_code} 失败: {e}", exc_info=True)
-            return None
+            return None, None
     
     def _build_analysis_response(
         self, 
@@ -130,6 +159,13 @@ class AnalysisService:
         sentiment_label = get_sentiment_label(result.sentiment_score, report_language)
         stock_name = get_localized_stock_name(getattr(result, "name", None), result.code, report_language)
         
+        strategy = extract_strategy_payload(
+            {
+                "dashboard": getattr(result, "dashboard", None),
+                "buy_reason": getattr(result, "buy_reason", None),
+            }
+        )
+
         # 构建报告结构
         report = {
             "meta": {
@@ -138,8 +174,8 @@ class AnalysisService:
                 "stock_name": stock_name,
                 "report_type": report_type,
                 "report_language": report_language,
-                "current_price": result.current_price,
-                "change_pct": result.change_pct,
+                "current_price": round_numeric_payload(result.current_price),
+                "change_pct": round_numeric_payload(result.change_pct),
                 "model_used": getattr(result, "model_used", None),
             },
             "summary": {
@@ -150,10 +186,15 @@ class AnalysisService:
                 "sentiment_label": sentiment_label,
             },
             "strategy": {
-                "ideal_buy": sniper_points.get("ideal_buy"),
-                "secondary_buy": sniper_points.get("secondary_buy"),
-                "stop_loss": sniper_points.get("stop_loss"),
-                "take_profit": sniper_points.get("take_profit"),
+                "ideal_buy": strategy.get("ideal_buy") or sniper_points.get("ideal_buy"),
+                "ideal_buy_reason": strategy.get("ideal_buy_reason"),
+                "secondary_buy": strategy.get("secondary_buy") or sniper_points.get("secondary_buy"),
+                "secondary_buy_reason": strategy.get("secondary_buy_reason"),
+                "stop_loss": strategy.get("stop_loss") or sniper_points.get("stop_loss"),
+                "stop_loss_reason": strategy.get("stop_loss_reason"),
+                "take_profit": strategy.get("take_profit") or sniper_points.get("take_profit"),
+                "take_profit_reason": strategy.get("take_profit_reason"),
+                "decision_reason": strategy.get("decision_reason"),
             },
             "details": {
                 "news_summary": result.news_summary,

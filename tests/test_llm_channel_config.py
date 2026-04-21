@@ -7,12 +7,40 @@ from unittest.mock import patch
 
 from src.config import (
     Config,
+    get_effective_litellm_models_to_try,
     get_effective_agent_models_to_try,
     get_effective_agent_primary_model,
 )
 
 
 class LLMChannelConfigTestCase(unittest.TestCase):
+    @patch("src.config.setup_env")
+    @patch.object(Config, "_parse_litellm_yaml", return_value=[])
+    def test_effective_litellm_try_order_prefers_primary_then_fallbacks_over_channel_order(self, _mock_parse_yaml, _mock_setup_env) -> None:
+        env = {
+            "LLM_CHANNELS": "primary,backup,legacy",
+            "LLM_PRIMARY_PROTOCOL": "openai",
+            "LLM_PRIMARY_BASE_URL": "https://api.minimax.io/v1",
+            "LLM_PRIMARY_API_KEY": "sk-minimax-value",
+            "LLM_PRIMARY_MODELS": "minimax/MiniMax-M2.7",
+            "LLM_BACKUP_PROTOCOL": "deepseek",
+            "LLM_BACKUP_API_KEY": "sk-deepseek-value",
+            "LLM_BACKUP_MODELS": "deepseek-chat",
+            "LLM_LEGACY_PROTOCOL": "gemini",
+            "LLM_LEGACY_API_KEY": "sk-gemini-value",
+            "LLM_LEGACY_MODELS": "gemini-2.5-flash",
+            "LITELLM_MODEL": "deepseek/deepseek-chat",
+            "LITELLM_FALLBACK_MODELS": "minimax/MiniMax-M2.7",
+        }
+
+        with patch.dict(os.environ, env, clear=True):
+            config = Config._load_from_env()
+
+        self.assertEqual(
+            get_effective_litellm_models_to_try(config),
+            ["deepseek/deepseek-chat", "minimax/MiniMax-M2.7", "gemini/gemini-2.5-flash"],
+        )
+
     @patch("src.config.setup_env")
     @patch.object(Config, "_parse_litellm_yaml", return_value=[])
     def test_protocol_prefixes_bare_model_names(self, _mock_parse_yaml, _mock_setup_env) -> None:

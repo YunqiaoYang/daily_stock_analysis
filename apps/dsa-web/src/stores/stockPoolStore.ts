@@ -3,9 +3,12 @@ import { analysisApi, DuplicateTaskError } from '../api/analysis';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
 import { historyApi } from '../api/history';
+import { stocksApi } from '../api/stocks';
 import { systemConfigApi } from '../api/systemConfig';
 import type {
   AnalysisReport,
+  FutuStockListGroup,
+  FutuStockListItem,
   HistoryItem,
   HistoryListResponse,
   HomeMarket,
@@ -21,6 +24,7 @@ import { isObviouslyInvalidStockQuery, looksLikeStockCode, validateStockCode } f
 const PAGE_SIZE = 40;
 const REPORT_FILE_LIMIT = 24;
 const CUSTOM_LIST_STORAGE_KEY = 'dsa.home.custom-stock-lists.v1';
+const LEGACY_PLACEHOLDER_LIST_IDS = new Set(['us-watch', 'hk-watch']);
 
 type SelectionSource = 'manual' | 'autocomplete' | 'import' | 'image';
 type WorkspaceMode = 'history' | 'reportFile';
@@ -40,10 +44,28 @@ type SubmitAnalysisOptions = {
   notify?: boolean;
 };
 
+type SubmitBatchAnalysisOptions = {
+  stockCodes: string[];
+  originalQuery?: string;
+  selectionSource?: SelectionSource;
+  notify?: boolean;
+};
+
+type NormalizedBatchAnalysisPayload = {
+  stockCodes: string[];
+  skippedCodes: string[];
+};
+
 export interface CustomStockList {
   id: string;
   name: string;
   codes: string[];
+}
+
+export interface StockListCandidate {
+  stockCode: string;
+  stockName?: string | null;
+  market: string;
 }
 
 export interface ActionableSignalItem {
@@ -67,10 +89,11 @@ let reportFileRequestSeq = 0;
 let homePanelsRequestSeq = 0;
 const dismissedTaskIds = new Set<string>();
 
-const DEFAULT_CUSTOM_LISTS: CustomStockList[] = [
-  { id: 'us-watch', name: '美股自选', codes: [] },
-  { id: 'hk-watch', name: '港股自选', codes: [] },
-];
+const DEFAULT_CUSTOM_LISTS: CustomStockList[] = [];
+
+function stripLegacyPlaceholderLists(lists: CustomStockList[]): CustomStockList[] {
+  return lists.filter((item) => !(LEGACY_PLACEHOLDER_LIST_IDS.has(item.id) && item.codes.length === 0));
+}
 
 function loadCustomStockLists(): CustomStockList[] {
   if (typeof localStorage === 'undefined') {
@@ -107,7 +130,8 @@ function loadCustomStockLists(): CustomStockList[] {
       })
       .filter((item): item is CustomStockList => Boolean(item));
 
-    return lists.length > 0 ? lists : DEFAULT_CUSTOM_LISTS;
+    const normalizedLists = stripLegacyPlaceholderLists(lists);
+    return normalizedLists.length > 0 ? normalizedLists : DEFAULT_CUSTOM_LISTS;
   } catch {
     return DEFAULT_CUSTOM_LISTS;
   }
@@ -142,6 +166,8 @@ function createInitialState() {
     activeTasks: [] as TaskInfo[],
     markdownDrawerOpen: false,
     configuredStockList: [] as string[],
+    futuStockItems: [] as FutuStockListItem[],
+    futuStockGroups: [] as FutuStockListGroup[],
     activeStockListId: 'all' as string,
     customStockLists: loadCustomStockLists(),
     reportFiles: [] as ReportFileSummary[],
@@ -158,7 +184,10 @@ function createInitialState() {
   };
 }
 
-function buildBuiltinStockListCodes(state: Pick<StockPoolState, 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists'>, listId: BuiltinStockListId): string[] {
+function buildBuiltinStockListCodes(
+  state: Pick<StockPoolState, 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists'>,
+  listId: BuiltinStockListId,
+): string[] {
   const configured = normalizeCodes(state.configuredStockList);
   const monitored = normalizeCodes(state.priceMonitorStatus?.monitoredStocks ?? []);
   const custom = normalizeCodes(state.customStockLists.flatMap((item) => item.codes));
@@ -180,14 +209,130 @@ function buildBuiltinStockListCodes(state: Pick<StockPoolState, 'configuredStock
   }
 }
 
-function getActiveListCodes(state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists'>): string[] {
-  if (state.activeStockListId.startsWith('custom:')) {
-    const customId = state.activeStockListId.replace('custom:', '');
-    const customList = state.customStockLists.find((item) => item.id === customId);
-    return expandCodeList(normalizeCodes(customList?.codes ?? []));
+export function buildFutuGroupListId(groupName: string): string {
+  return `futu:${encodeURIComponent(groupName)}`;
+}
+
+function parseFutuGroupName(listId: string): string | null {
+  if (!listId.startsWith('futu:')) {
+    return null;
   }
 
-  return expandCodeList(buildBuiltinStockListCodes(state, state.activeStockListId as BuiltinStockListId));
+  try {
+    return decodeURIComponent(listId.slice(5));
+  } catch {
+    return listId.slice(5) || null;
+  }
+}
+
+function getFutuGroupCodes(
+  state: Pick<StockPoolState, 'futuStockGroups'>,
+  listId: string,
+): string[] {
+  const groupName = parseFutuGroupName(listId);
+  if (!groupName) {
+    return [];
+  }
+
+  const target = state.futuStockGroups.find((group) => group.groupName === groupName);
+  return normalizeCodes((target?.items ?? []).map((item) => item.stockCode));
+}
+
+function getRawListCodes(
+  state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists' | 'futuStockGroups'>,
+  listId: string,
+): string[] {
+  if (listId.startsWith('custom:')) {
+    const customId = listId.replace('custom:', '');
+    const customList = state.customStockLists.find((item) => item.id === customId);
+    return normalizeCodes(customList?.codes ?? []);
+  }
+
+  if (listId.startsWith('futu:')) {
+    return getFutuGroupCodes(state, listId);
+  }
+
+  return normalizeCodes(buildBuiltinStockListCodes(state, listId as BuiltinStockListId));
+}
+
+function getActiveListCodes(
+  state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists' | 'futuStockGroups'>,
+): string[] {
+  return expandCodeList(getRawListCodes(state, state.activeStockListId));
+}
+
+function buildKnownStockItemMap(
+  state: Pick<StockPoolState, 'futuStockItems' | 'futuStockGroups'>,
+): Map<string, StockListCandidate> {
+  const itemMap = new Map<string, StockListCandidate>();
+
+  for (const item of state.futuStockItems) {
+    itemMap.set(item.stockCode, {
+      stockCode: item.stockCode,
+      stockName: item.stockName,
+      market: item.market,
+    });
+  }
+
+  for (const group of state.futuStockGroups) {
+    for (const item of group.items) {
+      if (!itemMap.has(item.stockCode)) {
+        itemMap.set(item.stockCode, {
+          stockCode: item.stockCode,
+          stockName: item.stockName,
+          market: item.market,
+        });
+      }
+    }
+  }
+
+  return itemMap;
+}
+
+function normalizeBatchAnalysisPayload(rawCodes: string[]): NormalizedBatchAnalysisPayload {
+  const normalizedCodes = normalizeCodes(rawCodes);
+  const accepted: string[] = [];
+  const skipped: string[] = [];
+
+  for (const stockCode of normalizedCodes) {
+    const { valid, normalized } = validateStockCode(stockCode);
+    if (valid) {
+      accepted.push(normalized);
+    } else {
+      skipped.push(stockCode);
+    }
+  }
+
+  return {
+    stockCodes: accepted,
+    skippedCodes: skipped,
+  };
+}
+
+function getStockListCandidatesById(
+  state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists' | 'futuStockItems' | 'futuStockGroups'>,
+  listId: string,
+): StockListCandidate[] {
+  if (listId.startsWith('futu:')) {
+    const groupName = parseFutuGroupName(listId);
+    const target = state.futuStockGroups.find((group) => group.groupName === groupName);
+    return (target?.items ?? []).map((item) => ({
+      stockCode: item.stockCode,
+      stockName: item.stockName,
+      market: item.market,
+    }));
+  }
+
+  const codes = getRawListCodes(state, listId);
+  const knownMap = buildKnownStockItemMap(state);
+  return codes.map((stockCode) => {
+    const known = knownMap.get(stockCode);
+    return {
+      stockCode,
+      stockName: known?.stockName,
+      market: known?.market ?? detectStockMarket(stockCode),
+    } satisfies StockListCandidate;
+  });
 }
 
 function getActiveListMarket(activeStockListId: string): HomeMarket {
@@ -203,7 +348,24 @@ function getActiveListMarket(activeStockListId: string): HomeMarket {
   return 'ALL';
 }
 
-function filterHistoryItemsByActiveList(items: HistoryItem[], state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists'>): HistoryItem[] {
+function isCodeScopedEmptyHistoryList(
+  state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists' | 'futuStockGroups'>,
+): boolean {
+  if (state.activeStockListId === 'all') {
+    return false;
+  }
+
+  if (getActiveListMarket(state.activeStockListId) !== 'ALL') {
+    return false;
+  }
+
+  return getActiveListCodes(state).length === 0;
+}
+
+function filterHistoryItemsByActiveList(
+  items: HistoryItem[],
+  state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists' | 'futuStockGroups'>,
+): HistoryItem[] {
   const market = getActiveListMarket(state.activeStockListId);
   if (market !== 'ALL') {
     return items.filter((item) => detectStockMarket(item.stockCode) === market);
@@ -213,15 +375,18 @@ function filterHistoryItemsByActiveList(items: HistoryItem[], state: Pick<StockP
     return items;
   }
 
-  const codes = new Set(getActiveListCodes(state));
-  if (codes.size === 0) {
-    return items;
+  if (isCodeScopedEmptyHistoryList(state)) {
+    return [];
   }
 
+  const codes = new Set(getActiveListCodes(state));
   return items.filter((item) => codes.has(item.stockCode.toUpperCase()));
 }
 
-function buildHistoryParams(page: number, state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists'>) {
+function buildHistoryParams(
+  page: number,
+  state: Pick<StockPoolState, 'activeStockListId' | 'configuredStockList' | 'priceMonitorStatus' | 'customStockLists' | 'futuStockGroups'>,
+) {
   const stockCodes = getActiveListCodes(state);
   return {
     stockCodes: stockCodes.length > 0 ? stockCodes : undefined,
@@ -300,10 +465,11 @@ async function fetchHomePanels(
     });
   }
 
-  const [configResult, priceMonitorResult, reportFilesResult] = await Promise.allSettled([
+  const [configResult, priceMonitorResult, reportFilesResult, futuListResult] = await Promise.allSettled([
     systemConfigApi.getConfig(false),
     systemConfigApi.getPriceMonitorStatus(),
     historyApi.getReportFiles(REPORT_FILE_LIMIT),
+    stocksApi.getFutuStockList(),
   ]);
 
   if (requestId !== homePanelsRequestSeq) {
@@ -319,6 +485,17 @@ async function fetchHomePanels(
         .split(',')
         .map((entry) => entry.trim()),
     );
+  }
+
+  if (futuListResult.status === 'fulfilled') {
+    nextState.futuStockItems = futuListResult.value.items;
+    nextState.futuStockGroups = futuListResult.value.groups;
+
+    if (futuListResult.value.items.length > 0) {
+      nextState.configuredStockList = normalizeCodes(
+        futuListResult.value.items.map((item) => item.stockCode),
+      );
+    }
   }
 
   if (priceMonitorResult.status === 'fulfilled') {
@@ -369,6 +546,28 @@ async function fetchHistory(
   }
 
   try {
+    if (reset && isCodeScopedEmptyHistoryList(currentState)) {
+      if (requestId !== historyRequestSeq) {
+        return null;
+      }
+
+      set({
+        historyItems: [],
+        currentPage: 1,
+        hasMore: false,
+        selectedHistoryIds: [],
+        selectedReport: currentState.workspaceMode === 'history' ? null : currentState.selectedReport,
+        isLoadingHistory: false,
+        isLoadingMore: false,
+      });
+      return {
+        total: 0,
+        page,
+        limit: PAGE_SIZE,
+        items: [],
+      };
+    }
+
     const response = await historyApi.getList(buildHistoryParams(page, get()));
     if (requestId !== historyRequestSeq) {
       return null;
@@ -456,6 +655,8 @@ export interface StockPoolState {
   activeTasks: TaskInfo[];
   markdownDrawerOpen: boolean;
   configuredStockList: string[];
+  futuStockItems: FutuStockListItem[];
+  futuStockGroups: FutuStockListGroup[];
   activeStockListId: string;
   customStockLists: CustomStockList[];
   reportFiles: ReportFileSummary[];
@@ -482,6 +683,8 @@ export interface StockPoolState {
   toggleSelectAllVisible: () => void;
   deleteSelectedHistory: () => Promise<void>;
   submitAnalysis: (options?: SubmitAnalysisOptions) => Promise<void>;
+  submitBatchAnalysis: (options: SubmitBatchAnalysisOptions) => Promise<void>;
+  getStockListCandidates: (listId?: string) => StockListCandidate[];
   setNotify: (notify: boolean) => void;
   syncTaskCreated: (task: TaskInfo) => void;
   syncTaskUpdated: (task: TaskInfo) => void;
@@ -698,6 +901,92 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
         set({ isAnalyzing: false });
       }
     }
+  },
+
+  submitBatchAnalysis: async (options) => {
+    const state = get();
+    const { stockCodes, skippedCodes } = normalizeBatchAnalysisPayload(options.stockCodes);
+    const selectionSource = options.selectionSource ?? state.selectionSource;
+    const notify = options.notify ?? state.notify;
+    const preserveBatchMetadata = selectionSource === 'import' || selectionSource === 'image';
+
+    if (stockCodes.length === 0) {
+      set({
+        inputError: skippedCodes.length > 0
+          ? '当前列表里的条目不是有效股票代码，请先修正后再试'
+          : '当前列表没有可分析的股票',
+        duplicateError: null,
+      });
+      return;
+    }
+
+    set({
+      inputError: undefined,
+      duplicateError: skippedCodes.length > 0 ? `已跳过 ${skippedCodes.length} 条无效代码` : null,
+      error: null,
+      isAnalyzing: true,
+    });
+
+    const requestId = ++analyzeRequestSeq;
+    try {
+      const result = await analysisApi.analyzeAsync({
+        stockCodes,
+        reportType: 'detailed',
+        originalQuery: preserveBatchMetadata ? options.originalQuery : undefined,
+        selectionSource: preserveBatchMetadata ? selectionSource : undefined,
+        notify,
+      });
+
+      if (requestId !== analyzeRequestSeq) {
+        return;
+      }
+
+      if ('accepted' in result) {
+        const acceptedCount = result.accepted.length;
+        const duplicateCount = result.duplicates.length;
+
+        if (duplicateCount > 0) {
+          const suffix = acceptedCount > 0
+            ? `，另有 ${duplicateCount} 只已在分析中`
+            : `${duplicateCount} 只股票已在分析中`;
+          const skippedPrefix = skippedCodes.length > 0 ? `已跳过 ${skippedCodes.length} 条无效代码，` : '';
+          set({ duplicateError: acceptedCount > 0 ? `${skippedPrefix}已提交 ${acceptedCount} 只股票${suffix}` : `${skippedPrefix}${suffix}` });
+        } else {
+          set({
+            duplicateError: skippedCodes.length > 0
+              ? `已跳过 ${skippedCodes.length} 条无效代码，已提交 ${acceptedCount} 只股票`
+              : null,
+          });
+        }
+      }
+
+      set({
+        query: '',
+        selectionSource: 'manual',
+      });
+    } catch (error) {
+      if (requestId !== analyzeRequestSeq) {
+        return;
+      }
+
+      if (error instanceof DuplicateTaskError) {
+        set({
+          duplicateError: `股票 ${error.stockCode} 正在分析中，请等待完成`,
+        });
+        return;
+      }
+
+      set({ error: getParsedApiError(error) });
+    } finally {
+      if (requestId === analyzeRequestSeq) {
+        set({ isAnalyzing: false });
+      }
+    }
+  },
+
+  getStockListCandidates: (listId) => {
+    const state = get();
+    return getStockListCandidatesById(state, listId ?? state.activeStockListId);
   },
 
   syncTaskCreated: (task) => {

@@ -26,6 +26,7 @@ export function useHomeDashboardState() {
       markdownDrawerOpen: state.markdownDrawerOpen,
       notify: state.notify,
       configuredStockList: state.configuredStockList,
+      futuStockGroups: state.futuStockGroups,
       activeStockListId: state.activeStockListId,
       customStockLists: state.customStockLists,
       reportFiles: state.reportFiles,
@@ -50,6 +51,7 @@ export function useHomeDashboardState() {
       toggleSelectAllVisible: state.toggleSelectAllVisible,
       deleteSelectedHistory: state.deleteSelectedHistory,
       submitAnalysis: state.submitAnalysis,
+      submitBatchAnalysis: state.submitBatchAnalysis,
       syncTaskCreated: state.syncTaskCreated,
       syncTaskUpdated: state.syncTaskUpdated,
       syncTaskFailed: state.syncTaskFailed,
@@ -63,6 +65,7 @@ export function useHomeDashboardState() {
       removeCustomStockList: state.removeCustomStockList,
       selectReportFile: state.selectReportFile,
       focusLatestHistoryByStock: state.focusLatestHistoryByStock,
+      getStockListCandidates: state.getStockListCandidates,
     })),
   );
 

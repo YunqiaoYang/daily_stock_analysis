@@ -243,6 +243,7 @@
 ### 🎯 {{ labels.battle_plan_heading }}
 
 {% set sniper = battle.get('sniper_points', {}) %}
+{% set strategy = strategy_payload(result) %}
 {% set price_data = data_persp.get('price_position', {}) if data_persp else {} %}
 {% set current_price = price_data.get('current_price') if price_data else result.current_price if result.current_price else null %}
 {% if sniper and current_price %}
@@ -254,6 +255,16 @@
 | 🔵 {{ labels.secondary_buy_label }} | {{ clean_sniper(sniper.get('secondary_buy')) }} | {% if current_price and sniper.get('secondary_buy') and current_price <= sniper.get('secondary_buy') %}🟡 {{ labels.consider_secondary_label | default('可次优买入') }}{% elif current_price and sniper.get('secondary_buy') %}📍 {% endif %}|
 | 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss')) }} | {% if current_price and sniper.get('stop_loss') and current_price >= sniper.get('stop_loss') %}🔴 {{ labels.stop_loss_hit_label | default('触发止损') }}{% elif current_price and sniper.get('stop_loss') %}✅ {% endif %}|
 | 🎊 {{ labels.take_profit_label }} | {{ clean_sniper(sniper.get('take_profit')) }} | {% if current_price and sniper.get('take_profit') and current_price >= sniper.get('take_profit') %}🎯 {{ labels.take_profit_hit_label | default('可达目标') }}{% elif current_price and sniper.get('take_profit') %}📍 {% endif %}|
+{% endif %}
+
+{% if strategy.ideal_buy_reason or strategy.secondary_buy_reason or strategy.stop_loss_reason or strategy.take_profit_reason or strategy.decision_reason %}
+**🧠 {{ labels.strategy_reason_heading | default('点位理由') }}**
+
+{% if strategy.ideal_buy_reason %}- {{ labels.ideal_buy_reason_label | default('理想买入理由') }}: {{ strategy.ideal_buy_reason }}{% endif %}
+{% if strategy.secondary_buy_reason %}- {{ labels.secondary_buy_reason_label | default('二次买入理由') }}: {{ strategy.secondary_buy_reason }}{% endif %}
+{% if strategy.stop_loss_reason %}- {{ labels.stop_loss_reason_label | default('止损理由') }}: {{ strategy.stop_loss_reason }}{% endif %}
+{% if strategy.take_profit_reason %}- {{ labels.take_profit_reason_label | default('止盈理由') }}: {{ strategy.take_profit_reason }}{% endif %}
+{% if strategy.decision_reason %}- {{ labels.decision_reason_label | default('决策理由') }}: {{ strategy.decision_reason }}{% endif %}
 {% endif %}
 
 {% set position = battle.get('position_strategy', {}) %}

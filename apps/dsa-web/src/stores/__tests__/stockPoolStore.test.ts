@@ -152,6 +152,23 @@ describe('stockPoolStore', () => {
     expect(state.selectedReport?.meta.stockCode).toBe('AAPL');
   });
 
+  it('shows an empty history state for code-scoped lists without stocks', async () => {
+    useStockPoolStore.setState({
+      configuredStockList: [],
+      historyItems: [historyItem],
+      selectedReport: historyReport,
+      workspaceMode: 'history',
+    });
+
+    await useStockPoolStore.getState().selectStockList('watch');
+
+    const state = useStockPoolStore.getState();
+    expect(historyApi.getList).not.toHaveBeenCalled();
+    expect(state.historyItems).toEqual([]);
+    expect(state.selectedReport).toBeNull();
+    expect(state.hasMore).toBe(false);
+  });
+
   it('surfaces duplicate task errors without replacing the dashboard error state', async () => {
     vi.mocked(analysisApi.analyzeAsync).mockRejectedValue(
       new DuplicateTaskError('600519', 'task-1', '股票 600519 正在分析中'),
@@ -203,6 +220,75 @@ describe('stockPoolStore', () => {
       selectionSource: 'autocomplete',
       notify: true,
     });
+  });
+
+  it('supports batch analysis for a selected stock list', async () => {
+    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
+      accepted: [
+        { taskId: 'task-1', stockCode: 'AAPL', status: 'pending', message: 'accepted' },
+        { taskId: 'task-2', stockCode: 'NVDA', status: 'pending', message: 'accepted' },
+      ],
+      duplicates: [],
+      message: 'ok',
+    } as never);
+
+    await useStockPoolStore.getState().submitBatchAnalysis({
+      stockCodes: ['AAPL', 'NVDA'],
+      originalQuery: '美股自选',
+      selectionSource: 'manual',
+    });
+
+    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith({
+      stockCodes: ['AAPL', 'NVDA'],
+      reportType: 'detailed',
+      notify: true,
+    });
+    expect(useStockPoolStore.getState().isAnalyzing).toBe(false);
+  });
+
+  it('skips invalid batch entries instead of failing the whole request', async () => {
+    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
+      accepted: [
+        { taskId: 'task-1', stockCode: 'AAPL', status: 'pending', message: 'accepted' },
+        { taskId: 'task-2', stockCode: 'BRK-B', status: 'pending', message: 'accepted' },
+      ],
+      duplicates: [],
+      message: 'ok',
+    } as never);
+
+    await useStockPoolStore.getState().submitBatchAnalysis({
+      stockCodes: ['AAPL', 'bad input', 'BRK-B'],
+      originalQuery: '美股自选',
+      selectionSource: 'manual',
+    });
+
+    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith({
+      stockCodes: ['AAPL', 'BRK-B'],
+      reportType: 'detailed',
+      notify: true,
+    });
+    expect(useStockPoolStore.getState().duplicateError).toContain('已跳过 1 条无效代码');
+  });
+
+  it('returns futu group candidates for the active list', () => {
+    useStockPoolStore.setState({
+      activeStockListId: 'futu:%E7%BE%8E%E8%82%A1%E8%87%AA%E9%80%89',
+      futuStockGroups: [
+        {
+          groupName: '美股自选',
+          groupType: 'CUSTOM',
+          items: [
+            { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
+            { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
+          ],
+        },
+      ],
+    });
+
+    expect(useStockPoolStore.getState().getStockListCandidates()).toEqual([
+      { stockCode: 'AAPL', stockName: 'Apple', market: 'US' },
+      { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US' },
+    ]);
   });
 
   it('merges newly discovered history items during silent refresh', async () => {

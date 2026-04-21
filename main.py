@@ -23,7 +23,7 @@ A股自选股智能分析系统 - 主调度程序
 """
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from dotenv import dotenv_values
 from src.config import setup_env
@@ -42,13 +42,14 @@ if os.getenv("GITHUB_ACTIONS") != "true" and os.getenv("USE_PROXY", "false").low
     os.environ["https_proxy"] = proxy_url
 
 import argparse
+import asyncio
 import json
 import logging
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import List, Tuple
 
 from data_provider.base import canonical_stock_code
 from src.core.pipeline import StockAnalysisPipeline
@@ -60,6 +61,65 @@ from src.logging_config import setup_logging
 
 logger = logging.getLogger(__name__)
 _RUNTIME_ENV_FILE_KEYS = set()
+
+
+class BackgroundApiServer:
+    """Own the FastAPI server thread so it can be stopped on shutdown."""
+
+    def __init__(
+        self,
+        server: Any,
+        thread: threading.Thread,
+        *,
+        loop_getter: Optional[Callable[[], Optional[asyncio.AbstractEventLoop]]] = None,
+    ):
+        self._server = server
+        self._thread = thread
+        self._loop_getter = loop_getter or (lambda: None)
+
+    def _request_shutdown(self, *, force: bool = False) -> None:
+        """Signal the server thread to exit, waking the event loop when possible."""
+        self._server.should_exit = True
+        if force:
+            self._server.force_exit = True
+
+        loop = self._loop_getter()
+        if loop is None or not loop.is_running():
+            return
+
+        def _signal() -> None:
+            self._server.should_exit = True
+            if force:
+                self._server.force_exit = True
+                loop.stop()
+
+        try:
+            loop.call_soon_threadsafe(_signal)
+        except RuntimeError as exc:
+            logger.debug("FastAPI 事件循环已关闭，跳过退出信号: %s", exc)
+
+    def stop(self, timeout_seconds: float = 10.0) -> None:
+        """Request a graceful shutdown and wait briefly for the thread to exit."""
+        if not self._thread.is_alive():
+            return
+
+        logger.info("正在停止 FastAPI 服务...")
+        self._request_shutdown(force=False)
+        self._thread.join(timeout=timeout_seconds)
+
+        if self._thread.is_alive():
+            logger.warning(
+                "FastAPI 服务在 %.1f 秒内未完全退出，正在尝试强制停止...",
+                timeout_seconds,
+            )
+            self._request_shutdown(force=True)
+            self._thread.join(timeout=max(1.0, min(3.0, timeout_seconds / 3)))
+
+        if self._thread.is_alive():
+            logger.error("FastAPI 服务强制停止失败，仍有后台线程未退出")
+            return
+
+        logger.info("FastAPI 服务已停止")
 
 
 def _get_active_env_path() -> Path:
@@ -621,7 +681,7 @@ def run_full_analysis(
         logger.exception(f"分析流程执行失败: {e}")
 
 
-def start_api_server(host: str, port: int, config: Config) -> None:
+def start_api_server(host: str, port: int, config: Config) -> BackgroundApiServer:
     """
     在后台线程启动 FastAPI 服务
 
@@ -629,23 +689,59 @@ def start_api_server(host: str, port: int, config: Config) -> None:
         host: 监听地址
         port: 监听端口
         config: 配置对象
+
+    Returns:
+        可用于显式停止服务的后台句柄
     """
-    import threading
     import uvicorn
 
-    def run_server():
-        level_name = (config.log_level or "INFO").lower()
-        uvicorn.run(
+    level_name = (config.log_level or "INFO").lower()
+    server = uvicorn.Server(
+        uvicorn.Config(
             "api.app:app",
             host=host,
             port=port,
             log_level=level_name,
             log_config=None,
         )
+    )
 
-    thread = threading.Thread(target=run_server, daemon=True)
+    loop_box: Dict[str, asyncio.AbstractEventLoop] = {}
+
+    def _run_server() -> None:
+        loop = asyncio.new_event_loop()
+        loop_box["loop"] = loop
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(server.serve())
+        except RuntimeError as exc:
+            if server.force_exit and "Event loop stopped before Future completed" in str(exc):
+                logger.debug("FastAPI 服务事件循环已强制中止")
+            else:
+                raise
+        finally:
+            try:
+                pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                loop.run_until_complete(loop.shutdown_asyncgens())
+                try:
+                    loop.run_until_complete(loop.shutdown_default_executor(timeout=0.0))
+                except TypeError:
+                    loop.run_until_complete(loop.shutdown_default_executor())
+            except Exception as exc:
+                logger.debug("FastAPI 服务事件循环收尾时忽略异常: %s", exc)
+            finally:
+                asyncio.set_event_loop(None)
+                loop_box.pop("loop", None)
+                loop.close()
+
+    thread = threading.Thread(target=_run_server, daemon=True, name="FastAPIServer")
     thread.start()
     logger.info(f"FastAPI 服务已启动: http://{host}:{port}")
+    return BackgroundApiServer(server, thread, loop_getter=lambda: loop_box.get("loop"))
 
 
 def _is_truthy_env(var_name: str, default: str = "true") -> bool:
@@ -654,14 +750,19 @@ def _is_truthy_env(var_name: str, default: str = "true") -> bool:
     return value not in {"0", "false", "no", "off"}
 
 
-def start_bot_stream_clients(config: Config) -> None:
-    """Start bot stream clients when enabled in config."""
+def start_bot_stream_clients(config: Config) -> List[Callable[[], None]]:
+    """Start bot stream clients when enabled and return stop callbacks."""
+    stop_callbacks: List[Callable[[], None]] = []
+
     # 启动钉钉 Stream 客户端
     if config.dingtalk_stream_enabled:
         try:
-            from bot.platforms import start_dingtalk_stream_background, DINGTALK_STREAM_AVAILABLE
+            from bot.platforms import get_dingtalk_stream_client, DINGTALK_STREAM_AVAILABLE
             if DINGTALK_STREAM_AVAILABLE:
-                if start_dingtalk_stream_background():
+                client = get_dingtalk_stream_client()
+                if client is not None:
+                    client.start_background()
+                    stop_callbacks.append(client.stop)
                     logger.info("[Main] Dingtalk Stream client started in background.")
                 else:
                     logger.warning("[Main] Dingtalk Stream client failed to start.")
@@ -674,9 +775,12 @@ def start_bot_stream_clients(config: Config) -> None:
     # 启动飞书 Stream 客户端
     if getattr(config, 'feishu_stream_enabled', False):
         try:
-            from bot.platforms import start_feishu_stream_background, FEISHU_SDK_AVAILABLE
+            from bot.platforms import get_feishu_stream_client, FEISHU_SDK_AVAILABLE
             if FEISHU_SDK_AVAILABLE:
-                if start_feishu_stream_background():
+                client = get_feishu_stream_client()
+                if client is not None:
+                    client.start_background()
+                    stop_callbacks.append(client.stop)
                     logger.info("[Main] Feishu Stream client started in background.")
                 else:
                     logger.warning("[Main] Feishu Stream client failed to start.")
@@ -685,6 +789,26 @@ def start_bot_stream_clients(config: Config) -> None:
                 logger.warning("[Main] Run: pip install lark-oapi")
         except Exception as exc:
             logger.error(f"[Main] Failed to start Feishu Stream client: {exc}")
+
+    return stop_callbacks
+
+
+def stop_bot_stream_clients(stop_callbacks: List[Callable[[], None]]) -> None:
+    """Stop any previously started bot stream clients."""
+    for stop_callback in reversed(stop_callbacks):
+        try:
+            stop_callback()
+        except Exception as exc:
+            logger.warning("[Main] Failed to stop background bot client: %s", exc)
+
+
+def _wait_until_interrupted() -> None:
+    """Keep the current process alive until Ctrl+C is pressed."""
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        logger.info("\n用户中断，准备停止后台服务...")
 
 
 def _resolve_scheduled_stock_codes(stock_codes: Optional[List[str]]) -> Optional[List[str]]:
@@ -779,6 +903,80 @@ def _build_price_monitor_background_task(
     }
 
 
+def _build_runtime_configurable_price_monitor_background_task(
+    config: Config,
+    *,
+    runtime_mode: str = "schedule",
+) -> Dict[str, Any]:
+    """Build a controller task that can enable or disable price monitoring at runtime."""
+    from src.agent.events import run_event_monitor_once
+    from src.services.price_monitor_service import (
+        build_price_signal_monitor,
+        mark_price_monitor_cycle_failed,
+        mark_price_monitor_cycle_finished,
+        mark_price_monitor_cycle_started,
+        register_price_monitor_runtime,
+        refresh_price_signal_monitor,
+        reset_price_monitor_runtime_state,
+    )
+
+    controller_state: Dict[str, Any] = {
+        "monitor": None,
+        "next_poll_at": 0.0,
+    }
+
+    def price_monitor_task() -> None:
+        runtime_config = _reload_runtime_config()
+        interval_seconds = max(30, int(getattr(runtime_config, "price_monitor_interval_seconds", 60) or 60))
+        enabled = bool(getattr(runtime_config, "price_monitor_enabled", False))
+        monitor = controller_state.get("monitor")
+
+        if not enabled:
+            if monitor is not None:
+                logger.info("PriceMonitor 已从运行时配置关闭，停止后台轮询。")
+                controller_state["monitor"] = None
+                controller_state["next_poll_at"] = 0.0
+                reset_price_monitor_runtime_state()
+            return
+
+        if monitor is None:
+            monitor = build_price_signal_monitor(config=runtime_config)
+            if monitor is None:
+                reset_price_monitor_runtime_state()
+                return
+            controller_state["monitor"] = monitor
+            controller_state["next_poll_at"] = 0.0
+            if not getattr(monitor, "rules", []):
+                logger.info("PriceMonitor 已启用，但当前没有可用点位；后台轮询会等待后续分析结果。")
+            logger.info("PriceMonitor 已根据最新运行时配置注册后台轮询。")
+
+        register_price_monitor_runtime(monitor, interval_seconds=interval_seconds, runtime_mode=runtime_mode)
+
+        now = time.time()
+        if now < float(controller_state.get("next_poll_at") or 0.0):
+            return
+
+        mark_price_monitor_cycle_started()
+        try:
+            rule_count = refresh_price_signal_monitor(monitor, config=runtime_config)
+            triggered = run_event_monitor_once(monitor)
+            mark_price_monitor_cycle_finished(rule_count=rule_count, triggered_count=len(triggered))
+            if triggered:
+                logger.info("[PriceMonitor] 本轮触发 %d 条提醒（有效规则=%d）", len(triggered), rule_count)
+        except Exception as exc:
+            mark_price_monitor_cycle_failed(str(exc))
+            raise
+        finally:
+            controller_state["next_poll_at"] = time.time() + interval_seconds
+
+    return {
+        "task": price_monitor_task,
+        "interval_seconds": 30,
+        "run_immediately": True,
+        "name": "price_monitor",
+    }
+
+
 def main() -> int:
     """
     主入口函数
@@ -831,34 +1029,31 @@ def main() -> int:
         if args.port == 8000 and os.getenv('WEBUI_PORT'):
             args.port = int(os.getenv('WEBUI_PORT'))
 
-    bot_clients_started = False
-    if start_serve:
-        if not prepare_webui_frontend_assets():
-            logger.warning("前端静态资源未就绪，继续启动 FastAPI 服务（Web 页面可能不可用）")
-        try:
-            start_api_server(host=args.host, port=args.port, config=config)
-            bot_clients_started = True
-        except Exception as e:
-            logger.error(f"启动 FastAPI 服务失败: {e}")
-
-    if bot_clients_started:
-        start_bot_stream_clients(config)
-
-    # === 仅 Web 服务模式：不自动执行分析 ===
-    if args.serve_only:
-        logger.info("模式: 仅 Web 服务")
-        logger.info(f"Web 服务运行中: http://{args.host}:{args.port}")
-        logger.info("通过 /api/v1/analysis/analyze 接口触发分析")
-        logger.info(f"API 文档: http://{args.host}:{args.port}/docs")
-        logger.info("按 Ctrl+C 退出...")
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            logger.info("\n用户中断，程序退出")
-        return 0
+    api_server_handle: Optional[BackgroundApiServer] = None
+    bot_stop_callbacks: List[Callable[[], None]] = []
 
     try:
+        if start_serve:
+            if not prepare_webui_frontend_assets():
+                logger.warning("前端静态资源未就绪，继续启动 FastAPI 服务（Web 页面可能不可用）")
+            try:
+                api_server_handle = start_api_server(host=args.host, port=args.port, config=config)
+            except Exception as e:
+                logger.error(f"启动 FastAPI 服务失败: {e}")
+
+        if api_server_handle is not None:
+            bot_stop_callbacks = start_bot_stream_clients(config)
+
+        # === 仅 Web 服务模式：不自动执行分析 ===
+        if args.serve_only:
+            logger.info("模式: 仅 Web 服务")
+            logger.info(f"Web 服务运行中: http://{args.host}:{args.port}")
+            logger.info("通过 /api/v1/analysis/analyze 接口触发分析")
+            logger.info(f"API 文档: http://{args.host}:{args.port}/docs")
+            logger.info("按 Ctrl+C 退出...")
+            _wait_until_interrupted()
+            return 0
+
         # 模式0: 回测
         if getattr(args, 'backtest', False):
             logger.info("模式: 回测")
@@ -918,13 +1113,13 @@ def main() -> int:
                     news_strategy_profile=getattr(config, "news_strategy_profile", "short"),
                 )
 
-            if config.gemini_api_key or config.openai_api_key:
-                analyzer = GeminiAnalyzer(api_key=config.gemini_api_key)
+            if getattr(config, "litellm_model", ""):
+                analyzer = GeminiAnalyzer(config=config)
                 if not analyzer.is_available():
-                    logger.warning("AI 分析器初始化后不可用，请检查 API Key 配置")
+                    logger.warning("AI 分析器初始化后不可用，请检查当前 LiteLLM / 渠道模型配置")
                     analyzer = None
             else:
-                logger.warning("未检测到 API Key (Gemini/OpenAI)，将仅使用模板生成报告")
+                logger.warning("未检测到有效 LLM 运行时配置，将仅使用模板生成报告")
 
             run_market_review(
                 notifier=notifier,
@@ -978,9 +1173,12 @@ def main() -> int:
                 run_full_analysis(runtime_config, args, scheduled_stock_codes)
 
             background_tasks = []
-            price_monitor_task = _build_price_monitor_background_task(config, runtime_mode="schedule")
-            if price_monitor_task is not None:
-                background_tasks.append(price_monitor_task)
+            background_tasks.append(
+                _build_runtime_configurable_price_monitor_background_task(
+                    config,
+                    runtime_mode="schedule",
+                )
+            )
 
             if getattr(config, 'agent_event_monitor_enabled', False):
                 from src.agent.events import build_event_monitor_from_config, run_event_monitor_once
@@ -1024,11 +1222,7 @@ def main() -> int:
         keep_running = start_serve and not (args.schedule or config.schedule_enabled)
         if keep_running:
             logger.info("API 服务运行中 (按 Ctrl+C 退出)...")
-            try:
-                while True:
-                    time.sleep(1)
-            except KeyboardInterrupt:
-                pass
+            _wait_until_interrupted()
 
         return 0
 
@@ -1039,6 +1233,17 @@ def main() -> int:
     except Exception as e:
         logger.exception(f"程序执行失败: {e}")
         return 1
+
+    finally:
+        stop_bot_stream_clients(bot_stop_callbacks)
+        if api_server_handle is not None:
+            api_server_handle.stop()
+        try:
+            from src.services.task_queue import shutdown_task_queue_if_initialized
+
+            shutdown_task_queue_if_initialized(wait=False, cancel_futures=True)
+        except Exception as exc:
+            logger.warning("停止任务队列失败: %s", exc)
 
 
 if __name__ == "__main__":

@@ -71,6 +71,7 @@ class TaskInfo:
     completed_at: Optional[datetime] = None
     original_query: Optional[str] = None
     selection_source: Optional[str] = None
+    batch_id: Optional[str] = None
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert task info into an API-friendly dictionary."""
@@ -107,7 +108,22 @@ class TaskInfo:
             completed_at=self.completed_at,
             original_query=self.original_query,
             selection_source=self.selection_source,
+            batch_id=self.batch_id,
         )
+
+
+@dataclass
+class BatchInfo:
+    """Track a submitted async batch until its aggregate report is finalized."""
+
+    batch_id: str
+    report_type: str
+    task_ids: List[str] = field(default_factory=list)
+    pending_task_ids: set[str] = field(default_factory=set)
+    successful_results: Dict[str, Any] = field(default_factory=dict)
+    failed_task_ids: set[str] = field(default_factory=set)
+    finalized: bool = False
+    aggregate_report_path: Optional[str] = None
 
 
 class DuplicateTaskError(Exception):
@@ -157,6 +173,7 @@ class AnalysisTaskQueue:
         self._tasks: Dict[str, TaskInfo] = {}           # task_id -> TaskInfo
         self._analyzing_stocks: Dict[str, str] = {}     # dedupe_key -> task_id
         self._futures: Dict[str, Future] = {}           # task_id -> Future
+        self._batches: Dict[str, BatchInfo] = {}        # batch_id -> BatchInfo
         
         # SSE 订阅者列表（asyncio.Queue 实例）
         self._subscribers: List['AsyncQueue'] = []
@@ -362,13 +379,24 @@ class AnalysisTaskQueue:
         ]
 
         with self._data_lock:
+            submission_candidates: List[Tuple[str, str]] = []
             for stock_code in canonical_codes:
                 dedupe_key = _dedupe_stock_code_key(stock_code)
                 if dedupe_key in self._analyzing_stocks:
                     existing_task_id = self._analyzing_stocks[dedupe_key]
                     duplicates.append(DuplicateTaskError(stock_code, existing_task_id))
                     continue
+                submission_candidates.append((stock_code, dedupe_key))
 
+            batch_info: Optional[BatchInfo] = None
+            if len(submission_candidates) > 1:
+                batch_id = uuid.uuid4().hex
+                batch_info = BatchInfo(batch_id=batch_id, report_type=report_type)
+                self._batches[batch_id] = batch_info
+            else:
+                batch_id = None
+
+            for stock_code, dedupe_key in submission_candidates:
                 task_id = uuid.uuid4().hex
                 task_info = TaskInfo(
                     task_id=task_id,
@@ -379,9 +407,13 @@ class AnalysisTaskQueue:
                     report_type=report_type,
                     original_query=original_query,
                     selection_source=selection_source,
+                    batch_id=batch_id,
                 )
                 self._tasks[task_id] = task_info
                 self._analyzing_stocks[dedupe_key] = task_id
+                if batch_info is not None:
+                    batch_info.task_ids.append(task_id)
+                    batch_info.pending_task_ids.add(task_id)
 
                 try:
                     future = self.executor.submit(
@@ -391,10 +423,14 @@ class AnalysisTaskQueue:
                         report_type,
                         force_refresh,
                         notify,
+                        batch_id,
+                        batch_info is None,
                     )
                 except Exception:
                     # Roll back the current batch to avoid partial submission.
                     self._rollback_submitted_tasks_locked(created_task_ids + [task_id])
+                    if batch_id is not None:
+                        self._batches.pop(batch_id, None)
                     raise
 
                 self._futures[task_id] = future
@@ -422,6 +458,74 @@ class AnalysisTaskQueue:
                 dedupe_key = _dedupe_stock_code_key(task.stock_code)
                 if self._analyzing_stocks.get(dedupe_key) == task_id:
                     del self._analyzing_stocks[dedupe_key]
+
+    def _mark_batch_task_terminal_locked(
+        self,
+        *,
+        batch_id: Optional[str],
+        task_id: str,
+        analysis_result: Optional[Any] = None,
+    ) -> Optional[Tuple[str, str, List[Any]]]:
+        """
+        Update batch bookkeeping and return aggregate-save payload when ready.
+
+        The aggregate report is produced once, after every task in the batch
+        reaches a terminal state.
+        """
+        if not batch_id:
+            return None
+
+        batch = self._batches.get(batch_id)
+        if batch is None:
+            return None
+
+        batch.pending_task_ids.discard(task_id)
+        if analysis_result is not None:
+            batch.successful_results[task_id] = analysis_result
+        else:
+            batch.failed_task_ids.add(task_id)
+
+        if batch.finalized or batch.pending_task_ids:
+            return None
+
+        batch.finalized = True
+        if not batch.successful_results:
+            logger.warning("[TaskQueue] 批次 %s 未生成汇总报告：全部任务失败", batch_id)
+            return None
+
+        ordered_results = [
+            batch.successful_results[current_task_id]
+            for current_task_id in batch.task_ids
+            if current_task_id in batch.successful_results
+        ]
+        return batch_id, batch.report_type, ordered_results
+
+    def _save_batch_aggregate_report(
+        self,
+        batch_id: str,
+        report_type: str,
+        results: List[Any],
+    ) -> Optional[str]:
+        """Save a single aggregate markdown report for a completed async batch."""
+        try:
+            from src.enums import ReportType
+            from src.notification import NotificationService
+
+            notifier = NotificationService()
+            report_content = notifier.generate_aggregate_report(
+                results,
+                ReportType.from_str(report_type),
+            )
+            filepath = notifier.save_report_to_file(report_content)
+            with self._data_lock:
+                batch = self._batches.get(batch_id)
+                if batch is not None:
+                    batch.aggregate_report_path = filepath
+            logger.info("[TaskQueue] 批量汇总报告已保存: %s (batch=%s)", filepath, batch_id)
+            return filepath
+        except Exception as exc:
+            logger.error("[TaskQueue] 保存批量汇总报告失败 (batch=%s): %s", batch_id, exc)
+            return None
     
     def get_task(self, task_id: str) -> Optional[TaskInfo]:
         """
@@ -496,6 +600,8 @@ class AnalysisTaskQueue:
         report_type: str,
         force_refresh: bool,
         notify: bool = True,
+        batch_id: Optional[str] = None,
+        save_local_report: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
         执行分析任务（在线程池中运行）
@@ -527,16 +633,18 @@ class AnalysisTaskQueue:
             
             # 执行分析
             service = AnalysisService()
-            result = service.analyze_stock(
+            result, analysis_result = service.analyze_stock_with_result(
                 stock_code=stock_code,
                 report_type=report_type,
                 force_refresh=force_refresh,
                 query_id=task_id,
                 send_notification=notify,
+                save_local_report=save_local_report,
             )
             
             if result:
                 # 更新任务状态为完成
+                batch_finalize_payload = None
                 with self._data_lock:
                     task = self._tasks.get(task_id)
                     if task:
@@ -551,9 +659,17 @@ class AnalysisTaskQueue:
                         dedupe_key = _dedupe_stock_code_key(task.stock_code)
                         if dedupe_key in self._analyzing_stocks:
                             del self._analyzing_stocks[dedupe_key]
+                        batch_finalize_payload = self._mark_batch_task_terminal_locked(
+                            batch_id=batch_id,
+                            task_id=task_id,
+                            analysis_result=analysis_result,
+                        )
                 
                 self._broadcast_event("task_completed", task.to_dict())
                 logger.info(f"[TaskQueue] 任务完成: {task_id} ({stock_code})")
+
+                if batch_finalize_payload is not None:
+                    self._save_batch_aggregate_report(*batch_finalize_payload)
                 
                 # 清理过期任务
                 self._cleanup_old_tasks()
@@ -567,6 +683,7 @@ class AnalysisTaskQueue:
             error_msg = str(e)
             logger.error(f"[TaskQueue] 任务失败: {task_id} ({stock_code}), 错误: {error_msg}")
             
+            batch_finalize_payload = None
             with self._data_lock:
                 task = self._tasks.get(task_id)
                 if task:
@@ -579,8 +696,16 @@ class AnalysisTaskQueue:
                     dedupe_key = _dedupe_stock_code_key(task.stock_code)
                     if dedupe_key in self._analyzing_stocks:
                         del self._analyzing_stocks[dedupe_key]
+                    batch_finalize_payload = self._mark_batch_task_terminal_locked(
+                        batch_id=batch_id,
+                        task_id=task_id,
+                        analysis_result=None,
+                    )
             
             self._broadcast_event("task_failed", task.to_dict())
+
+            if batch_finalize_payload is not None:
+                self._save_batch_aggregate_report(*batch_finalize_payload)
             
             # 清理过期任务
             self._cleanup_old_tasks()
@@ -615,11 +740,24 @@ class AnalysisTaskQueue:
                 if task.task_id in self._futures:
                     del self._futures[task.task_id]
                 removed += 1
+
+            self._cleanup_finished_batches_locked()
             
             if removed > 0:
                 logger.debug(f"[TaskQueue] 清理了 {removed} 个过期任务")
             
             return removed
+
+    def _cleanup_finished_batches_locked(self) -> int:
+        """Drop batch bookkeeping once all of its tasks leave in-memory history."""
+        stale_batch_ids = [
+            batch_id
+            for batch_id, batch in self._batches.items()
+            if batch.task_ids and all(task_id not in self._tasks for task_id in batch.task_ids)
+        ]
+        for batch_id in stale_batch_ids:
+            del self._batches[batch_id]
+        return len(stale_batch_ids)
     
     # ========== SSE 事件广播 ==========
     
@@ -691,12 +829,21 @@ class AnalysisTaskQueue:
     
     # ========== 清理方法 ==========
     
-    def shutdown(self) -> None:
-        """关闭任务队列"""
+    def shutdown(
+        self,
+        *,
+        wait: bool = True,
+        cancel_futures: bool = False,
+    ) -> None:
+        """关闭任务队列。"""
         if self._executor:
-            self._executor.shutdown(wait=True)
+            self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
             self._executor = None
-            logger.info("[TaskQueue] 线程池已关闭")
+            logger.info(
+                "[TaskQueue] 线程池已关闭 (wait=%s, cancel_futures=%s)",
+                wait,
+                cancel_futures,
+            )
 
 
 # ========== 便捷函数 ==========
@@ -719,3 +866,20 @@ def get_task_queue() -> AnalysisTaskQueue:
         logger.debug("[TaskQueue] 读取 MAX_WORKERS 失败，使用当前并发设置: %s", exc)
 
     return queue
+
+
+def get_task_queue_if_initialized() -> Optional[AnalysisTaskQueue]:
+    """Return the singleton task queue only when it already exists."""
+    return AnalysisTaskQueue._instance
+
+
+def shutdown_task_queue_if_initialized(
+    *,
+    wait: bool = False,
+    cancel_futures: bool = True,
+) -> None:
+    """Shutdown the singleton queue without creating a new instance."""
+    queue = get_task_queue_if_initialized()
+    if queue is None:
+        return
+    queue.shutdown(wait=wait, cancel_futures=cancel_futures)

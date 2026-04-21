@@ -16,7 +16,7 @@ import time
 import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import List, Dict, Any, Optional, Tuple
 
 import pandas as pd
@@ -46,6 +46,7 @@ from bot.models import BotMessage
 from src.stock_classifier import build_stock_profile, get_profile_description, StockProfile
 from src.chan_analyzer import ChanTheoryAnalyzer, ChanTheoryResult
 from src.analysis_config import get_stock_config, StockTypeConfig
+from src.utils.analysis_output import round_numeric_payload
 
 
 logger = logging.getLogger(__name__)
@@ -947,7 +948,7 @@ class StockAnalysisPipeline:
             )
         )
 
-        return enhanced
+        return round_numeric_payload(enhanced)
 
     def _attach_belong_boards_to_fundamental_context(
         self,
@@ -1370,7 +1371,7 @@ class StockAnalysisPipeline:
         构建分析上下文快照
         """
         return {
-            "enhanced_context": enhanced_context,
+            "enhanced_context": round_numeric_payload(enhanced_context),
             "news_content": news_content,
             "realtime_quote_raw": self._safe_to_dict(realtime_quote),
             "chip_distribution_raw": self._safe_to_dict(chip_data),
@@ -1385,12 +1386,12 @@ class StockAnalysisPipeline:
             return None
         if hasattr(value, "to_dict"):
             try:
-                return value.to_dict()
+                return round_numeric_payload(value.to_dict())
             except Exception:
                 return None
         if hasattr(value, "__dict__"):
             try:
-                return dict(value.__dict__)
+                return round_numeric_payload(dict(value.__dict__))
             except Exception:
                 return None
         return None
@@ -1449,6 +1450,7 @@ class StockAnalysisPipeline:
         single_stock_notify: bool = False,
         report_type: ReportType = ReportType.SIMPLE,
         analysis_query_id: Optional[str] = None,
+        save_local_report: bool = True,
     ) -> Optional[AnalysisResult]:
         """
         处理单只股票的完整流程
@@ -1467,6 +1469,7 @@ class StockAnalysisPipeline:
             skip_analysis: 是否跳过 AI 分析
             single_stock_notify: 是否启用单股推送模式（每分析完一只立即推送）
             report_type: 报告类型枚举（从配置读取，Issue #119）
+            save_local_report: 是否保存单股本地 Markdown 报告
 
         Returns:
             AnalysisResult 或 None
@@ -1498,6 +1501,13 @@ class StockAnalysisPipeline:
                     logger.info(
                         f"[{code}] 分析完成: {result.operation_advice}, "
                         f"评分 {result.sentiment_score}"
+                    )
+
+                if save_local_report and self.query_source in {"api", "web"}:
+                    self._save_single_stock_local_report(
+                        result=result,
+                        report_type=report_type,
+                        query_id=effective_query_id,
                     )
                 
                 # 单股推送模式（#55）：每分析完一只股票立即推送
@@ -1686,6 +1696,28 @@ class StockAnalysisPipeline:
             logger.info(f"决策仪表盘日报已保存: {filepath}")
         except Exception as e:
             logger.error(f"保存本地报告失败: {e}")
+
+    def _save_single_stock_local_report(
+        self,
+        *,
+        result: AnalysisResult,
+        report_type: ReportType,
+        query_id: str,
+    ) -> None:
+        """Persist a single-stock markdown report for API/Web-triggered runs."""
+        try:
+            if report_type == ReportType.SIMPLE:
+                report_content = self.notifier.generate_single_stock_report(result)
+            else:
+                report_content = self._generate_aggregate_report([result], report_type)
+
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_code = normalize_stock_code(result.code or "stock").replace("/", "_")
+            filename = f"report_{timestamp}_{safe_code}_{query_id[:8]}.md"
+            filepath = self.notifier.save_report_to_file(report_content, filename=filename)
+            logger.info("[%s] 单股分析报告已保存: %s", result.code, filepath)
+        except Exception as e:
+            logger.error("[%s] 保存单股分析报告失败: %s", getattr(result, "code", "unknown"), e)
 
     def _send_notifications(
         self,

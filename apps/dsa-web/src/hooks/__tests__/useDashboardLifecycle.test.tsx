@@ -90,8 +90,10 @@ describe('useDashboardLifecycle', () => {
     expect(removeTask).not.toHaveBeenCalled();
   });
 
-  it('refreshes history and removes completed tasks after the grace window', () => {
+  it('refreshes history and removes completed tasks after the grace window', async () => {
     const refreshHistory = vi.fn().mockResolvedValue(undefined);
+    const refreshHomePanels = vi.fn().mockResolvedValue(undefined);
+    const focusLatestHistoryByStock = vi.fn().mockResolvedValue(undefined);
     const syncTaskUpdated = vi.fn();
     const removeTask = vi.fn();
 
@@ -99,6 +101,8 @@ describe('useDashboardLifecycle', () => {
       useDashboardLifecycle({
         loadInitialHistory: vi.fn().mockResolvedValue(undefined),
         refreshHistory,
+        refreshHomePanels,
+        focusLatestHistoryByStock,
         syncTaskCreated: vi.fn(),
         syncTaskUpdated,
         syncTaskFailed: vi.fn(),
@@ -109,12 +113,15 @@ describe('useDashboardLifecycle', () => {
     const taskStreamOptions = vi.mocked(useTaskStream).mock.calls[0]?.[0];
     const completedTask = createTask();
 
-    act(() => {
+    await act(async () => {
       taskStreamOptions?.onTaskCompleted?.(completedTask);
+      await Promise.resolve();
     });
 
     expect(syncTaskUpdated).toHaveBeenCalledWith(completedTask);
     expect(refreshHistory).toHaveBeenCalledWith(true);
+    expect(refreshHomePanels).toHaveBeenCalledWith(true);
+    expect(focusLatestHistoryByStock).toHaveBeenCalledWith(completedTask.stockCode);
 
     act(() => {
       vi.advanceTimersByTime(2_000);

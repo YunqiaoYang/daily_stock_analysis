@@ -23,6 +23,7 @@ from enum import Enum
 from src.config import get_config
 from src.analyzer import AnalysisResult
 from src.enums import ReportType
+from src.report_paths import get_reports_directory
 from src.report_language import (
     get_localized_stock_name,
     get_report_labels,
@@ -33,6 +34,7 @@ from src.report_language import (
     normalize_report_language,
 )
 from bot.models import BotMessage
+from src.utils.analysis_output import extract_strategy_payload
 from src.utils.data_processing import normalize_model_used
 from src.notification_sender import (
     AstrbotSender,
@@ -1171,8 +1173,9 @@ class NotificationService(
                      'Ideal Entry:', 'Secondary Entry:', 'Breakout Entry:', 'Pullback Entry:', 'Stop Loss:', 'Target:']
         for prefix in prefixes:
             if value.startswith(prefix):
-                return value[len(prefix):]
-        return value
+                value = value[len(prefix):]
+                break
+        return re.sub(r'\s*[（(][^()（）]+[)）]\s*$', '', value).strip()
 
     @staticmethod
     def _is_us_style_dashboard(price_data: Dict[str, Any], sniper: Dict[str, Any]) -> bool:
@@ -1923,6 +1926,12 @@ class NotificationService(
         core = dashboard.get('core_conclusion', {}) if dashboard else {}
         battle = dashboard.get('battle_plan', {}) if dashboard else {}
         intel = dashboard.get('intelligence', {}) if dashboard else {}
+        strategy_payload = extract_strategy_payload(
+            {
+                "dashboard": dashboard,
+                "buy_reason": getattr(result, "buy_reason", None),
+            }
+        )
         
         # 股票名称（转义 *ST 等特殊字符）
         stock_name = self._get_display_name(result, report_language)
@@ -1990,19 +1999,37 @@ class NotificationService(
         sniper = battle.get('sniper_points', {}) if battle else {}
         if sniper:
             is_us_style = self._is_us_style_dashboard({}, sniper)
-            primary_label, _, = self._get_action_point_labels(is_us_style, report_language)
+            primary_label, secondary_label = self._get_action_point_labels(is_us_style, report_language)
             lines.extend([
                 f"### 🎯 {labels['action_points_heading']}",
                 "",
-                f"| {primary_label} | {labels['stop_loss_label']} | {labels['take_profit_label']} |",
-                "|------|------|------|",
+                f"| {primary_label} | {secondary_label} | {labels['stop_loss_label']} | {labels['take_profit_label']} |",
+                "|------|------|------|------|",
             ])
-            ideal_buy = self._get_sniper_value(sniper, 'breakout_buy', 'ideal_buy') if is_us_style else self._get_sniper_value(sniper, 'ideal_buy', 'breakout_buy')
-            stop_loss = sniper.get('stop_loss', '-')
-            take_profit = sniper.get('take_profit', '-')
-            lines.append(f"| {ideal_buy} | {stop_loss} | {take_profit} |")
+            ideal_buy = self._clean_sniper_value(strategy_payload.get("ideal_buy") or (self._get_sniper_value(sniper, 'breakout_buy', 'ideal_buy') if is_us_style else self._get_sniper_value(sniper, 'ideal_buy', 'breakout_buy')))
+            secondary_buy = self._clean_sniper_value(strategy_payload.get("secondary_buy") or (self._get_sniper_value(sniper, 'pullback_buy', 'secondary_buy') if is_us_style else self._get_sniper_value(sniper, 'secondary_buy', 'pullback_buy')))
+            stop_loss = self._clean_sniper_value(strategy_payload.get("stop_loss") or sniper.get('stop_loss', '-'))
+            take_profit = self._clean_sniper_value(strategy_payload.get("take_profit") or sniper.get('take_profit', '-'))
+            lines.append(f"| {ideal_buy} | {secondary_buy} | {stop_loss} | {take_profit} |")
             lines.append("")
-        
+
+        strategy_reasons = [
+            (labels["ideal_buy_reason_label"], strategy_payload.get("ideal_buy_reason")),
+            (labels["secondary_buy_reason_label"], strategy_payload.get("secondary_buy_reason")),
+            (labels["stop_loss_reason_label"], strategy_payload.get("stop_loss_reason")),
+            (labels["take_profit_reason_label"], strategy_payload.get("take_profit_reason")),
+            (labels["decision_reason_label"], strategy_payload.get("decision_reason")),
+        ]
+        if any(reason for _, reason in strategy_reasons):
+            lines.extend([
+                f"### 🧠 {labels['strategy_reason_heading']}",
+                "",
+            ])
+            for label, reason in strategy_reasons:
+                if reason:
+                    lines.append(f"- **{label}**: {reason}")
+            lines.append("")
+
         # 持仓建议
         pos_advice = self._normalize_position_advice(
             core.get('position_advice', {}) if core else {},
@@ -2250,14 +2277,11 @@ class NotificationService(
         Returns:
             保存的文件路径
         """
-        from pathlib import Path
-        
         if filename is None:
             date_str = datetime.now().strftime('%Y%m%d_%H%M')
             filename = f"report_{date_str}.md"
         
-        # 确保 reports 目录存在（使用项目根目录下的 reports）
-        reports_dir = Path(__file__).parent.parent / 'reports'
+        reports_dir = get_reports_directory()
         reports_dir.mkdir(parents=True, exist_ok=True)
         
         filepath = reports_dir / filename

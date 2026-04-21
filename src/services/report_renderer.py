@@ -10,6 +10,7 @@ Any expensive data preparation should be injected by the caller via extra_contex
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -24,6 +25,7 @@ from src.report_language import (
     localize_trend_prediction,
     normalize_report_language,
 )
+from src.utils.analysis_output import extract_strategy_payload
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +53,9 @@ def _clean_sniper_value(val: Any) -> str:
     ]
     for prefix in prefixes:
         if s.startswith(prefix):
-            return s[len(prefix):]
-    return s
+            s = s[len(prefix):].strip()
+            break
+    return re.sub(r"\s*[（(][^()（）]+[)）]\s*$", "", s).strip()
 
 
 def _resolve_templates_dir() -> Path:
@@ -137,6 +140,14 @@ def render(
     def failed_checks(checklist: List[str]) -> List[str]:
         return [c for c in (checklist or []) if c.startswith("❌") or c.startswith("⚠️")]
 
+    def strategy_payload(result: AnalysisResult) -> Dict[str, Any]:
+        return extract_strategy_payload(
+            {
+                "dashboard": getattr(result, "dashboard", None),
+                "buy_reason": getattr(result, "buy_reason", None),
+            }
+        )
+
     context: Dict[str, Any] = {
         "report_date": report_date,
         "report_timestamp": report_timestamp,
@@ -151,6 +162,7 @@ def render(
         "escape_md": _escape_md,
         "clean_sniper": _clean_sniper_value,
         "failed_checks": failed_checks,
+        "strategy_payload": strategy_payload,
         "history_by_code": {},
         "localize_operation_advice": localize_operation_advice,
         "localize_trend_prediction": localize_trend_prediction,

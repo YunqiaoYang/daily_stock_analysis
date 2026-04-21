@@ -1,4 +1,6 @@
 import apiClient from './index';
+import { toCamelCase } from './utils';
+import type { FutuStockListResponse } from '../types/analysis';
 
 export type ExtractItem = {
   code?: string | null;
@@ -50,5 +52,10 @@ export const stocksApi = {
       return { codes: data.codes ?? [], items: data.items };
     }
     throw new Error('请提供文件或粘贴文本');
+  },
+
+  async getFutuStockList(): Promise<FutuStockListResponse> {
+    const response = await apiClient.get<Record<string, unknown>>('/api/v1/stocks/futu/list');
+    return toCamelCase<FutuStockListResponse>(response.data);
   },
 };

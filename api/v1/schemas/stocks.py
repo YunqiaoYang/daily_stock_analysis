@@ -109,3 +109,31 @@ class StockHistoryResponse(BaseModel):
                 "data": []
             }
         }
+
+
+class FutuStockListItem(BaseModel):
+    """单条富途股票列表项。"""
+
+    stock_code: str = Field(..., description="供前端/分析系统使用的规范代码")
+    stock_name: Optional[str] = Field(None, description="股票名称")
+    market: str = Field(..., description="市场标识，如 HK/US/CN")
+    raw_code: str = Field(..., description="富途返回的原始代码")
+
+
+class FutuStockListGroup(BaseModel):
+    """富途自选分组。"""
+
+    group_name: str = Field(..., description="分组名称")
+    group_type: str = Field(..., description="分组类型，如 CUSTOM/SYSTEM/UNKNOWN")
+    items: List[FutuStockListItem] = Field(default_factory=list, description="该分组下的股票列表")
+
+
+class FutuStockListResponse(BaseModel):
+    """富途股票列表响应。"""
+
+    source: str = Field(..., description="数据来源：futu_watchlist/config_stock_list/none")
+    available: bool = Field(..., description="运行环境是否支持 futu-api")
+    connected: bool = Field(..., description="本次请求是否成功连上富途 OpenD")
+    message: str = Field(..., description="面向前端的状态说明")
+    items: List[FutuStockListItem] = Field(default_factory=list, description="有效股票列表")
+    groups: List[FutuStockListGroup] = Field(default_factory=list, description="富途命名分组（不含 All/全部 总分组）")

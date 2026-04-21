@@ -32,6 +32,7 @@ from api.middlewares.auth import add_auth_middleware
 from api.middlewares.error_handler import add_error_handlers
 from api.v1.schemas.common import HealthResponse
 from src.services.system_config_service import SystemConfigService
+from src.services.task_queue import shutdown_task_queue_if_initialized
 
 
 @asynccontextmanager
@@ -41,6 +42,7 @@ async def app_lifespan(app: FastAPI):
     try:
         yield
     finally:
+        shutdown_task_queue_if_initialized(wait=False, cancel_futures=True)
         if hasattr(app.state, "system_config_service"):
             delattr(app.state, "system_config_service")
 

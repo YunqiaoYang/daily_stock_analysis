@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 from src.config import get_config
+from src.report_paths import get_reports_directory
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +41,7 @@ class StockLogger:
             log_dir: 日志目录（默认 stock_logs/）
         """
         if log_dir is None:
-            config = get_config()
-            base_dir = getattr(config, 'report_dir', './reports')
-            log_dir = os.path.join(base_dir, 'stock_logs')
+            log_dir = os.path.join(str(get_reports_directory(get_config())), 'stock_logs')
         
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)

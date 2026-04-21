@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { historyApi } from '../../api/history';
+import { stocksApi } from '../../api/stocks';
 import { systemConfigApi } from '../../api/systemConfig';
 import { useStockPoolStore } from '../../stores';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
@@ -77,6 +78,51 @@ vi.mock('../../api/systemConfig', () => ({
           analysisTime: '2026-04-20T23:00:00Z',
           referencePrice: 211,
           queryId: 'q-1',
+        },
+      ],
+    }),
+  },
+}));
+
+vi.mock('../../api/stocks', () => ({
+  stocksApi: {
+    getFutuStockList: vi.fn().mockResolvedValue({
+      source: 'futu_watchlist',
+      available: true,
+      connected: true,
+      message: 'ok',
+      items: [
+        {
+          stockCode: '00700.HK',
+          stockName: '腾讯控股',
+          market: 'HK',
+          rawCode: 'HK.00700',
+        },
+        {
+          stockCode: 'AAPL',
+          stockName: 'Apple',
+          market: 'US',
+          rawCode: 'US.AAPL',
+        },
+      ],
+      groups: [
+        {
+          groupName: '美股自选',
+          groupType: 'CUSTOM',
+          items: [
+            {
+              stockCode: 'AAPL',
+              stockName: 'Apple',
+              market: 'US',
+              rawCode: 'US.AAPL',
+            },
+            {
+              stockCode: 'NVDA',
+              stockName: 'NVIDIA',
+              market: 'US',
+              rawCode: 'US.NVDA',
+            },
+          ],
         },
       ],
     }),
@@ -162,7 +208,7 @@ describe('HomePage', () => {
     expect(await screen.findByText('趋势维持强势')).toBeInTheDocument();
     expect(await screen.findByText('股票列表')).toBeInTheDocument();
     expect(await screen.findByText('可立刻操作')).toBeInTheDocument();
-    expect(await screen.findByText('Markdown 文件')).toBeInTheDocument();
+    expect(await screen.findByText('日志文件')).toBeInTheDocument();
     expect(
       screen.getByRole('button', {
         name: getReportText(normalizeReportLanguage(historyReport.meta.reportLanguage)).fullReport,
@@ -186,7 +232,7 @@ describe('HomePage', () => {
 
     expect(await screen.findByText('开始分析')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '开始分析', level: 3 })).toBeInTheDocument();
-    expect(screen.getByText('输入股票代码进行分析，或从左侧选择历史报告查看。')).toBeInTheDocument();
+    expect(screen.getByText('输入股票代码进行分析，或切换股票列表后一键批量提交分析。')).toBeInTheDocument();
     expect(screen.getByText('暂无历史分析记录')).toBeInTheDocument();
   });
 
@@ -362,9 +408,121 @@ describe('HomePage', () => {
     );
 
     expect(await screen.findByText('自选股')).toBeInTheDocument();
+    expect(await screen.findByText('美股自选')).toBeInTheDocument();
     expect(await screen.findByText('AAPL')).toBeInTheDocument();
     expect(await screen.findByText('report_20260420_2325.md')).toBeInTheDocument();
     expect(systemConfigApi.getConfig).toHaveBeenCalledTimes(1);
     expect(systemConfigApi.getPriceMonitorStatus).toHaveBeenCalledTimes(1);
+    expect(stocksApi.getFutuStockList).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports one-click analysis for the currently selected stock list', async () => {
+    vi.mocked(historyApi.getList).mockResolvedValue({
+      total: 0,
+      page: 1,
+      limit: 20,
+      items: [],
+    });
+    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
+      accepted: [
+        { taskId: 'task-1', stockCode: 'AAPL', status: 'pending', message: 'accepted' },
+        { taskId: 'task-2', stockCode: 'NVDA', status: 'pending', message: 'accepted' },
+      ],
+      duplicates: [],
+      message: 'ok',
+    });
+
+    render(
+      <MemoryRouter>
+        <HomePage />
+      </MemoryRouter>,
+    );
+
+    const futuGroupLabel = await screen.findByText('美股自选');
+    const futuGroupButton = futuGroupLabel.closest('button');
+    expect(futuGroupButton).toBeTruthy();
+    fireEvent.click(futuGroupButton as HTMLButtonElement);
+    fireEvent.click(await screen.findByRole('button', { name: '一键分析 美股自选' }));
+
+    await waitFor(() => {
+      expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
+        stockCodes: ['AAPL', 'NVDA'],
+      }));
+    });
+  });
+
+  it('supports selecting part of a stock list before analysis', async () => {
+    vi.mocked(historyApi.getList).mockResolvedValue({
+      total: 0,
+      page: 1,
+      limit: 20,
+      items: [],
+    });
+    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
+      accepted: [
+        { taskId: 'task-1', stockCode: 'NVDA', status: 'pending', message: 'accepted' },
+      ],
+      duplicates: [],
+      message: 'ok',
+    });
+
+    render(
+      <MemoryRouter>
+        <HomePage />
+      </MemoryRouter>,
+    );
+
+    const futuGroupLabel = await screen.findByText('美股自选');
+    const futuGroupButton = futuGroupLabel.closest('button');
+    expect(futuGroupButton).toBeTruthy();
+    fireEvent.click(futuGroupButton as HTMLButtonElement);
+    fireEvent.click(await screen.findByRole('button', { name: '选择后分析' }));
+
+    expect(await screen.findByText('当前列表共 2 只股票')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Apple · AAPL'));
+    fireEvent.click(screen.getByRole('button', { name: '分析选中 (1)' }));
+
+    await waitFor(() => {
+      expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
+        stockCodes: ['NVDA'],
+      }));
+    });
+  });
+
+  it('opens the log viewer page in a new tab when clicking a log file', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    vi.mocked(historyApi.getList).mockResolvedValue({
+      total: 0,
+      page: 1,
+      limit: 20,
+      items: [],
+    });
+    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
+      total: 1,
+      items: [
+        {
+          filename: 'report_20260420_2325.md',
+          title: '分析报告 20260420 2325',
+          fileSize: 1024,
+          updatedAt: '2026-04-20T23:25:00Z',
+          preview: '完整日报内容',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <HomePage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByText('report_20260420_2325.md'));
+
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/logs/report_20260420_2325.md'),
+      '_blank',
+      'noopener,noreferrer',
+    );
+    openSpy.mockRestore();
   });
 });

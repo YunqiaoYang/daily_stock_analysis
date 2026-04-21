@@ -396,6 +396,24 @@ def get_effective_agent_models_to_try(config: "Config") -> List[str]:
     return ordered_models
 
 
+def get_effective_litellm_models_to_try(config: "Config") -> List[str]:
+    """Return analyzer model try-order honoring explicit primary/fallback selection."""
+    raw_models = [getattr(config, "litellm_model", "")] + (
+        getattr(config, "litellm_fallback_models", []) or []
+    )
+    raw_models.extend(get_configured_llm_models(getattr(config, "llm_model_list", []) or []))
+
+    seen = set()
+    ordered_models: List[str] = []
+    for model in raw_models:
+        normalized_model = (model or "").strip()
+        if not normalized_model or normalized_model in seen:
+            continue
+        seen.add(normalized_model)
+        ordered_models.append(normalized_model)
+    return ordered_models
+
+
 def setup_env(override: bool = False):
     """
     Initialize environment variables from .env file.

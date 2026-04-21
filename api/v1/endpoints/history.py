@@ -38,6 +38,7 @@ from api.v1.schemas.history import (
 )
 from api.v1.schemas.common import ErrorResponse
 from src.storage import DatabaseManager
+from src.report_paths import get_reports_directory
 from src.report_language import (
     get_sentiment_label,
     get_localized_stock_name,
@@ -46,6 +47,7 @@ from src.report_language import (
     normalize_report_language,
 )
 from src.services.history_service import HistoryService, MarkdownReportGenerationError
+from src.utils.analysis_output import extract_strategy_payload, round_numeric_payload
 from src.utils.data_processing import (
     normalize_model_used,
     extract_fundamental_detail_fields,
@@ -68,7 +70,7 @@ def _parse_stock_codes_param(stock_codes: Optional[str]) -> List[str]:
 
 
 def _get_reports_directory() -> Path:
-    return Path.cwd() / "reports"
+    return get_reports_directory()
 
 
 def _build_report_file_title(filename: str) -> str:
@@ -380,6 +382,10 @@ def get_history_detail(
         raw_result = result.get("raw_result")
         if not isinstance(raw_result, dict):
             raw_result = {}
+        if current_price is None:
+            current_price = raw_result.get("current_price")
+            change_pct = raw_result.get("change_pct")
+        strategy_payload = extract_strategy_payload(raw_result)
         report_language = normalize_report_language(
             result.get("report_language")
             or raw_result.get("report_language")
@@ -404,8 +410,8 @@ def get_history_detail(
             report_type=result.get("report_type"),
             report_language=report_language,
             created_at=result.get("created_at"),
-            current_price=current_price,
-            change_pct=change_pct,
+            current_price=round_numeric_payload(current_price),
+            change_pct=round_numeric_payload(change_pct),
             model_used=normalize_model_used(result.get("model_used"))
         )
         
@@ -428,10 +434,15 @@ def get_history_detail(
         )
         
         strategy = ReportStrategy(
-            ideal_buy=result.get("ideal_buy"),
-            secondary_buy=result.get("secondary_buy"),
-            stop_loss=result.get("stop_loss"),
-            take_profit=result.get("take_profit")
+            ideal_buy=strategy_payload.get("ideal_buy") or result.get("ideal_buy"),
+            ideal_buy_reason=strategy_payload.get("ideal_buy_reason"),
+            secondary_buy=strategy_payload.get("secondary_buy") or result.get("secondary_buy"),
+            secondary_buy_reason=strategy_payload.get("secondary_buy_reason"),
+            stop_loss=strategy_payload.get("stop_loss") or result.get("stop_loss"),
+            stop_loss_reason=strategy_payload.get("stop_loss_reason"),
+            take_profit=strategy_payload.get("take_profit") or result.get("take_profit"),
+            take_profit_reason=strategy_payload.get("take_profit_reason"),
+            decision_reason=strategy_payload.get("decision_reason"),
         )
         
         fallback_fundamental = db_manager.get_latest_fundamental_snapshot(

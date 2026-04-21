@@ -113,7 +113,14 @@ class MainScheduleModeTestCase(unittest.TestCase):
             {
                 "schedule_time": "18:00",
                 "run_immediately": True,
-                "background_tasks": [],
+                "background_tasks": [
+                    {
+                        "task": scheduled_call["background_tasks"][0]["task"],
+                        "interval_seconds": 30,
+                        "run_immediately": True,
+                        "name": "price_monitor",
+                    }
+                ],
                 "resolved_schedule_time": "18:00",
             },
         )
@@ -157,7 +164,7 @@ class MainScheduleModeTestCase(unittest.TestCase):
         )
         run_full_analysis.assert_called_once_with(runtime_config, args, None)
 
-    def test_schedule_mode_registers_price_monitor_background_task(self) -> None:
+    def test_schedule_mode_registers_runtime_configurable_price_monitor_background_task(self) -> None:
         args = self._make_args(schedule=True)
         config = self._make_config(
             schedule_enabled=True,
@@ -192,9 +199,51 @@ class MainScheduleModeTestCase(unittest.TestCase):
         )
         self.assertEqual(
             scheduled_call["background_tasks"][0]["interval_seconds"],
-            45,
+            30,
         )
         self.assertTrue(scheduled_call["background_tasks"][0]["run_immediately"])
+
+    def test_schedule_price_monitor_controller_enables_runtime_after_config_change(self) -> None:
+        startup_config = self._make_config(
+            schedule_enabled=True,
+            price_monitor_enabled=False,
+            price_monitor_interval_seconds=60,
+        )
+        runtime_config = self._make_config(
+            schedule_enabled=True,
+            price_monitor_enabled=True,
+            price_monitor_interval_seconds=60,
+        )
+        monitor = object()
+
+        with patch("main._reload_runtime_config", side_effect=[startup_config, runtime_config]), \
+             patch("main.time.time", return_value=100.0), \
+             patch("src.services.price_monitor_service.build_price_signal_monitor", return_value=monitor) as build_monitor, \
+             patch("src.services.price_monitor_service.register_price_monitor_runtime") as register_runtime, \
+             patch("src.services.price_monitor_service.refresh_price_signal_monitor", return_value=2) as refresh_monitor, \
+             patch("src.services.price_monitor_service.reset_price_monitor_runtime_state") as reset_runtime, \
+             patch("src.services.price_monitor_service.mark_price_monitor_cycle_started") as cycle_started, \
+             patch("src.services.price_monitor_service.mark_price_monitor_cycle_finished") as cycle_finished, \
+             patch("src.services.price_monitor_service.mark_price_monitor_cycle_failed") as cycle_failed, \
+             patch("src.agent.events.run_event_monitor_once", return_value=[]):
+            task_def = main._build_runtime_configurable_price_monitor_background_task(
+                startup_config,
+                runtime_mode="schedule",
+            )
+            task_def["task"]()
+            task_def["task"]()
+
+        build_monitor.assert_called_once_with(config=runtime_config)
+        register_runtime.assert_called_once_with(
+            monitor,
+            interval_seconds=60,
+            runtime_mode="schedule",
+        )
+        refresh_monitor.assert_called_once_with(monitor, config=runtime_config)
+        reset_runtime.assert_not_called()
+        cycle_started.assert_called_once_with()
+        cycle_finished.assert_called_once_with(rule_count=2, triggered_count=0)
+        cycle_failed.assert_not_called()
 
     def test_price_monitor_only_runs_scheduler_without_daily_analysis(self) -> None:
         args = self._make_args(price_monitor_only=True)

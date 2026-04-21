@@ -30,6 +30,7 @@ from src.config import (
     extra_litellm_params,
     get_api_keys_for_model,
     get_config,
+    get_effective_litellm_models_to_try,
     get_configured_llm_models,
     resolve_news_window_days,
 )
@@ -47,6 +48,7 @@ from src.report_language import (
 )
 from src.schemas.report_schema import AnalysisReportSchema
 from src.market_context import detect_market, get_market_role, get_market_guidelines
+from src.utils.analysis_output import round_numeric_payload
 
 logger = logging.getLogger(__name__)
 
@@ -607,7 +609,7 @@ class AnalysisResult:
             'decision_type': self.decision_type,
             'confidence_level': self.confidence_level,
             'report_language': self.report_language,
-            'dashboard': self.dashboard,  # 决策仪表盘数据
+            'dashboard': round_numeric_payload(self.dashboard),  # 决策仪表盘数据
             'trend_analysis': self.trend_analysis,
             'short_term_outlook': self.short_term_outlook,
             'medium_term_outlook': self.medium_term_outlook,
@@ -625,12 +627,12 @@ class AnalysisResult:
             'key_points': self.key_points,
             'risk_warning': self.risk_warning,
             'buy_reason': self.buy_reason,
-            'market_snapshot': self.market_snapshot,
+            'market_snapshot': round_numeric_payload(self.market_snapshot),
             'search_performed': self.search_performed,
             'success': self.success,
             'error_message': self.error_message,
-            'current_price': self.current_price,
-            'change_pct': self.change_pct,
+            'current_price': round_numeric_payload(self.current_price),
+            'change_pct': round_numeric_payload(self.change_pct),
             'model_used': self.model_used,
             'trade_review': self.trade_review,
         }
@@ -1571,17 +1573,7 @@ class GeminiAnalyzer:
         temperature = generation_config.get('temperature', 0.7)
 
         use_channel_router = self._has_channel_config(config)
-        if use_channel_router:
-            models_to_try = []
-            for entry in (config.llm_model_list or []):
-                model_name = (entry.get("litellm_params") or {}).get("model")
-                if model_name and model_name not in models_to_try:
-                    models_to_try.append(model_name)
-            if config.litellm_model and config.litellm_model not in models_to_try:
-                models_to_try.insert(0, config.litellm_model)
-        else:
-            models_to_try = [config.litellm_model] + (config.litellm_fallback_models or [])
-            models_to_try = [m for m in models_to_try if m]
+        models_to_try = get_effective_litellm_models_to_try(config)
 
         last_error = None
         effective_system_prompt = system_prompt or self.TEXT_SYSTEM_PROMPT
@@ -1661,8 +1653,13 @@ class GeminiAnalyzer:
         if not api_key:
             keys = get_api_keys_for_model(model, config)
             api_key = keys[0] if keys else ""
+        if not api_key and getattr(config, "openai_base_url", "") and "minimax.io" in str(config.openai_base_url):
+            api_key = getattr(config, "openai_api_key", "") or ""
 
         base_url = config.minimax_llm_base_url
+        if not base_url:
+            if getattr(config, "openai_base_url", "") and "minimax.io" in str(config.openai_base_url):
+                base_url = str(config.openai_base_url)
         if not base_url:
             # Default MiniMax API endpoints
             base_url = "https://api.minimax.io/v1"

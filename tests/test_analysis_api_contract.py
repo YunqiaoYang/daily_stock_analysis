@@ -103,6 +103,53 @@ class AnalysisApiContractTestCase(unittest.TestCase):
         self.assertEqual(result["stock_name"], "Unnamed Stock")
         self.assertEqual(result["report"]["meta"]["stock_name"], "Unnamed Stock")
 
+    def test_build_analysis_response_rounds_meta_and_exposes_strategy_reasons(self) -> None:
+        service = AnalysisService()
+        result = service._build_analysis_response(
+            SimpleNamespace(
+                code="AAPL",
+                name="Apple",
+                current_price=180.3456,
+                change_pct=1.036,
+                model_used="test-model",
+                analysis_summary="Momentum remains constructive.",
+                operation_advice="Buy",
+                trend_prediction="Bullish",
+                sentiment_score=78,
+                news_summary="news",
+                technical_analysis="tech",
+                fundamental_analysis="fundamental",
+                risk_warning="risk",
+                buy_reason="回踩均线后承接稳定。",
+                dashboard={
+                    "battle_plan": {
+                        "sniper_points": {
+                            "ideal_buy": "178.20（EMA8 附近）",
+                            "secondary_buy": "175.00（EMA21 附近）",
+                            "stop_loss": "171.80（跌破 EMA21）",
+                            "take_profit": "188.60（前高压力）",
+                        }
+                    }
+                },
+                report_language="en",
+                get_sniper_points=lambda: {
+                    "ideal_buy": "178.20（EMA8 附近）",
+                    "secondary_buy": "175.00（EMA21 附近）",
+                    "stop_loss": "171.80（跌破 EMA21）",
+                    "take_profit": "188.60（前高压力）",
+                },
+            ),
+            "q1",
+            report_type="full",
+        )
+
+        self.assertEqual(result["report"]["meta"]["current_price"], 180.35)
+        self.assertEqual(result["report"]["meta"]["change_pct"], 1.04)
+        self.assertEqual(result["report"]["strategy"]["ideal_buy"], "178.20")
+        self.assertEqual(result["report"]["strategy"]["ideal_buy_reason"], "EMA8 附近")
+        self.assertEqual(result["report"]["strategy"]["take_profit_reason"], "前高压力")
+        self.assertEqual(result["report"]["strategy"]["decision_reason"], "回踩均线后承接稳定。")
+
     def test_build_analysis_report_extracts_fundamental_fields_from_snapshot(self) -> None:
         if _build_analysis_report is None:
             self.skipTest("analysis endpoint helpers unavailable in this environment")
@@ -134,6 +181,40 @@ class AnalysisApiContractTestCase(unittest.TestCase):
 
         self.assertEqual(report.details.financial_report["report_date"], "2025-12-31")
         self.assertEqual(report.details.dividend_metrics["ttm_dividend_yield_pct"], 2.5)
+
+    def test_build_analysis_report_preserves_strategy_reasons_and_rounds_meta(self) -> None:
+        if _build_analysis_report is None:
+            self.skipTest("analysis endpoint helpers unavailable in this environment")
+
+        report = _build_analysis_report(
+            report_data={
+                "meta": {
+                    "current_price": 180.3456,
+                    "change_pct": 1.036,
+                },
+                "summary": {},
+                "strategy": {
+                    "ideal_buy": "178.20（EMA8 附近）",
+                    "secondary_buy": "175.00（EMA21 附近）",
+                    "stop_loss": "171.80（跌破 EMA21）",
+                    "take_profit": "188.60（前高压力）",
+                    "decision_reason": "回踩均线后承接稳定。",
+                },
+                "details": {},
+            },
+            query_id="q1",
+            stock_code="AAPL",
+            stock_name="Apple",
+            context_snapshot=None,
+            fallback_fundamental_payload=None,
+        )
+
+        self.assertEqual(report.meta.current_price, 180.35)
+        self.assertEqual(report.meta.change_pct, 1.04)
+        self.assertEqual(report.strategy.ideal_buy, "178.20")
+        self.assertEqual(report.strategy.ideal_buy_reason, "EMA8 附近")
+        self.assertEqual(report.strategy.stop_loss_reason, "跌破 EMA21")
+        self.assertEqual(report.strategy.decision_reason, "回踩均线后承接稳定。")
 
     def test_build_analysis_report_extracts_related_board_fields_from_snapshot(self) -> None:
         if _build_analysis_report is None:
@@ -418,6 +499,42 @@ class AnalysisApiContractTestCase(unittest.TestCase):
             stock_codes=["AAPL.US"],
             stock_name=None,
             original_query="AAPL.US",
+            selection_source="manual",
+            report_type="detailed",
+            force_refresh=False,
+            notify=True,
+        )
+
+    def test_trigger_analysis_accepts_hyphenated_us_ticker(self) -> None:
+        if trigger_analysis is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        queue = MagicMock()
+        queue.submit_tasks_batch.return_value = ([], [])
+
+        with patch("api.v1.endpoints.analysis.get_task_queue", return_value=queue), \
+             patch("api.v1.endpoints.analysis.resolve_name_to_code") as resolve_mock:
+            response = trigger_analysis(
+                request=SimpleNamespace(
+                    stock_code="BRK-B",
+                    stock_codes=None,
+                    stock_name=None,
+                    original_query="BRK-B",
+                    selection_source="manual",
+                    report_type="detailed",
+                    force_refresh=False,
+                    async_mode=True,
+                    notify=True,
+                ),
+                config=SimpleNamespace(),
+            )
+
+        self.assertEqual(response.status_code, 202)
+        resolve_mock.assert_not_called()
+        queue.submit_tasks_batch.assert_called_once_with(
+            stock_codes=["BRK-B"],
+            stock_name=None,
+            original_query="BRK-B",
             selection_source="manual",
             report_type="detailed",
             force_refresh=False,
@@ -800,6 +917,62 @@ class BatchTaskQueueContractTestCase(unittest.TestCase):
         self.assertEqual(len(accepted), 2)
         self.assertEqual(duplicates, [])
         self.assertEqual(lock_states, [True, True])
+
+    def test_batch_submit_tracks_shared_batch_context_for_multi_stock_runs(self) -> None:
+        queue = AnalysisTaskQueue(max_workers=1)
+        submitted_args = []
+
+        class ExecutorStub:
+            def submit(self, *args, **kwargs):
+                submitted_args.append(args)
+                return Future()
+
+        queue._executor = ExecutorStub()
+
+        accepted, duplicates = queue.submit_tasks_batch(["600519", "000858"], report_type="detailed")
+
+        self.assertEqual(len(accepted), 2)
+        self.assertEqual(duplicates, [])
+        batch_ids = {task.batch_id for task in accepted}
+        self.assertEqual(len(batch_ids), 1)
+        batch_id = accepted[0].batch_id
+        self.assertIsNotNone(batch_id)
+        self.assertIn(batch_id, queue._batches)
+        self.assertEqual(queue._batches[batch_id].task_ids, [task.task_id for task in accepted])
+        self.assertTrue(all(args[-1] is False for args in submitted_args))
+
+    def test_batch_execute_generates_one_aggregate_report_after_last_task(self) -> None:
+        queue = AnalysisTaskQueue(max_workers=1)
+        queue._executor = type("ExecutorStub", (), {"submit": lambda self, *args, **kwargs: Future()})()
+        accepted, duplicates = queue.submit_tasks_batch(["600519", "000858"], report_type="detailed")
+
+        self.assertEqual(len(accepted), 2)
+        self.assertEqual(duplicates, [])
+        batch_id = accepted[0].batch_id
+        self.assertIsNotNone(batch_id)
+
+        first_payload = {"stock_code": "600519", "stock_name": "贵州茅台"}
+        second_payload = {"stock_code": "000858", "stock_name": "五粮液"}
+        first_result = SimpleNamespace(code="600519", name="贵州茅台")
+        second_result = SimpleNamespace(code="000858", name="五粮液")
+
+        with patch("src.services.analysis_service.AnalysisService.analyze_stock_with_result") as analyze_mock, \
+             patch.object(queue, "_save_batch_aggregate_report", return_value="/tmp/report.md") as save_batch_mock:
+            analyze_mock.side_effect = [
+                (first_payload, first_result),
+                (second_payload, second_result),
+            ]
+
+            queue._execute_task(accepted[0].task_id, "600519", "detailed", False, True, batch_id, False)
+            save_batch_mock.assert_not_called()
+
+            queue._execute_task(accepted[1].task_id, "000858", "detailed", False, True, batch_id, False)
+
+        save_batch_mock.assert_called_once()
+        saved_batch_id, saved_report_type, saved_results = save_batch_mock.call_args.args
+        self.assertEqual(saved_batch_id, batch_id)
+        self.assertEqual(saved_report_type, "detailed")
+        self.assertEqual([result.code for result in saved_results], ["600519", "000858"])
 
 
 class ImageStockExtractorContractTestCase(unittest.TestCase):

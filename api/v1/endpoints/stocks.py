@@ -19,6 +19,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from api.v1.schemas.stocks import (
     ExtractFromImageResponse,
     ExtractItem,
+    FutuStockListResponse,
     KLineData,
     StockHistoryResponse,
     StockQuote,
@@ -35,6 +36,7 @@ from src.services.import_parser import (
     parse_import_from_text,
 )
 from src.services.stock_service import StockService
+from src.services.futu_stock_list_service import get_futu_stock_list_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,28 @@ router = APIRouter()
 
 # 须在 /{stock_code} 路由之前定义
 ALLOWED_MIME_STR = ", ".join(ALLOWED_MIME)
+
+
+@router.get(
+    "/futu/list",
+    response_model=FutuStockListResponse,
+    responses={
+        200: {"description": "富途自选股或回退股票列表"},
+        500: {"description": "服务器错误", "model": ErrorResponse},
+    },
+    summary="获取首页股票列表",
+    description="优先读取富途自选股与自定义分组，失败时回退到后端 STOCK_LIST。",
+)
+def get_futu_stock_list() -> FutuStockListResponse:
+    try:
+        payload = get_futu_stock_list_snapshot()
+        return FutuStockListResponse.model_validate(payload)
+    except Exception as exc:
+        logger.error("读取富途股票列表失败: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail={"error": "internal_error", "message": "读取富途股票列表失败"},
+        )
 
 
 @router.post(

@@ -209,6 +209,19 @@ class FutuDataFetcher:
             FutuMarket.SG: TrdMarket.SG,
         }
         return market_map.get(self.market, TrdMarket.CN)
+
+    def _ensure_quote_ctx(self) -> bool:
+        """Ensure the quote context is available for watchlist queries."""
+        if self._quote_ctx is not None:
+            return True
+
+        try:
+            self._quote_ctx = OpenQuoteContext(host=self.host, port=self.port)
+            logger.info("富途行情上下文创建成功")
+            return True
+        except Exception as e:
+            logger.error(f"创建富途行情上下文失败: {e}")
+            return False
     
     def connect(self) -> bool:
         """
@@ -389,6 +402,81 @@ class FutuDataFetcher:
         """
         positions = self.get_positions()
         return [pos.to_analysis_code() for pos in positions]
+
+    def get_watchlist_groups(self) -> Optional[List[Dict[str, str]]]:
+        """
+        获取富途自选股分组列表。
+
+        Returns:
+            分组列表，每项包含 group_name 与 group_type
+        """
+        if not self._ensure_quote_ctx():
+            return None
+
+        try:
+            ret, data = self._quote_ctx.get_user_security_group()
+            if ret != RET_OK:
+                logger.error(f"获取富途自选分组失败: {data}")
+                return None
+
+            groups: List[Dict[str, str]] = []
+            for _, row in data.iterrows():
+                group_name = str(row.get('group_name', '') or '').strip()
+                if not group_name:
+                    continue
+                groups.append(
+                    {
+                        "group_name": group_name,
+                        "group_type": str(row.get('group_type', '') or '').strip().upper() or "UNKNOWN",
+                    }
+                )
+
+            logger.info(f"获取富途自选分组成功，共 {len(groups)} 个")
+            return groups
+        except Exception as e:
+            logger.error(f"获取富途自选分组异常: {e}")
+            return None
+
+    def get_watchlist(self, group_name: str) -> Optional[List[Dict[str, Any]]]:
+        """
+        获取指定富途自选分组下的股票列表。
+
+        Args:
+            group_name: 分组名称
+
+        Returns:
+            股票列表，每项至少包含 code/name
+        """
+        group_name = str(group_name or "").strip()
+        if not group_name:
+            return []
+
+        if not self._ensure_quote_ctx():
+            return None
+
+        try:
+            ret, data = self._quote_ctx.get_user_security(group_name)
+            if ret != RET_OK:
+                logger.warning("读取富途自选分组 %s 失败: %s", group_name, data)
+                return None
+
+            items: List[Dict[str, Any]] = []
+            for _, row in data.iterrows():
+                code = str(row.get('code', '') or '').strip()
+                if not code:
+                    continue
+                items.append(
+                    {
+                        "code": code,
+                        "name": str(row.get('name', '') or '').strip() or None,
+                    }
+                )
+
+            logger.info("读取富途自选分组成功: %s (%d 只)", group_name, len(items))
+            return items
+        except Exception as e:
+            logger.error("读取富途自选分组异常 [%s]: %s", group_name, e)
+            return None
     
     def get_orders(
         self,

@@ -67,6 +67,28 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
       tone: '--home-strategy-take',
     },
   ];
+  const strategyReasons = [
+    {
+      label: text.idealBuyReason,
+      value: strategy.idealBuyReason,
+    },
+    {
+      label: text.secondaryBuyReason,
+      value: strategy.secondaryBuyReason,
+    },
+    {
+      label: text.stopLossReason,
+      value: strategy.stopLossReason,
+    },
+    {
+      label: text.takeProfitReason,
+      value: strategy.takeProfitReason,
+    },
+    {
+      label: text.decisionReason,
+      value: strategy.decisionReason,
+    },
+  ].filter((item) => Boolean(item.value));
 
   return (
     <Card variant="bordered" padding="md" className="home-panel-card">
@@ -80,6 +102,21 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
           <StrategyItem key={item.label} {...item} />
         ))}
       </div>
+      {strategyReasons.length > 0 ? (
+        <div className="mt-4 rounded-2xl border border-white/10 bg-black/10 p-4">
+          <div className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-[var(--text-muted-text)]">
+            {text.levelRationale}
+          </div>
+          <div className="space-y-2">
+            {strategyReasons.map((item) => (
+              <div key={item.label} className="text-sm leading-6 text-[var(--text-primary)]">
+                <span className="font-semibold text-[var(--text-secondary)]">{item.label}:</span>{' '}
+                <span>{item.value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </Card>
   );
 };

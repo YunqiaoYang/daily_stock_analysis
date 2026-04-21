@@ -25,6 +25,9 @@ _SUFFIX_DIGIT_LENS: dict = {
     ".HK": (1, 2, 3, 4, 5),
 }
 
+_US_TICKER_PATTERN = re.compile(r"^[A-Z]{1,5}(?:[.-][A-Z0-9]{1,5})?$")
+_US_TICKER_WITH_MARKET_SUFFIX_PATTERN = re.compile(r"^[A-Z]{1,5}\.US$")
+
 
 def _strip_exchange_prefix(text: str) -> Optional[str]:
     """Strip leading exchange prefix (SH/SZ/HK etc.) and return the bare digits, or None."""
@@ -55,7 +58,7 @@ def is_code_like(value: str) -> bool:
         return True
     if _strip_exchange_suffix(text) is not None:
         return True
-    if re.match(r"^[A-Z]{1,5}(?:\.(?:US|[A-Z]))?$", text):
+    if _US_TICKER_PATTERN.match(text) or _US_TICKER_WITH_MARKET_SUFFIX_PATTERN.match(text):
         return True
     # Support exchange-prefixed codes: SH600519, SZ000001, HK00700
     if _strip_exchange_prefix(text) is not None:
@@ -77,7 +80,7 @@ def normalize_code(raw: str) -> Optional[str]:
         return None
     if text.isdigit() and len(text) in (5, 6):
         return text
-    if re.match(r"^[A-Z]{1,5}(?:\.(?:US|[A-Z]))?$", text):
+    if _US_TICKER_PATTERN.match(text) or _US_TICKER_WITH_MARKET_SUFFIX_PATTERN.match(text):
         return text
     stripped_suffix = _strip_exchange_suffix(text)
     if stripped_suffix is not None:

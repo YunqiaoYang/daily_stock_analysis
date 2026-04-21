@@ -9,7 +9,7 @@ export interface StockListViewItem {
   label: string;
   description: string;
   count: number;
-  kind: 'builtin' | 'custom';
+  kind: 'builtin' | 'custom' | 'futu';
 }
 
 interface StockListControlPanelProps {

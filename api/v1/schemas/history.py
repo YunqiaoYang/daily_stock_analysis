@@ -171,9 +171,14 @@ class ReportStrategy(BaseModel):
     """策略点位区"""
     
     ideal_buy: Optional[str] = Field(None, description="理想买入价")
+    ideal_buy_reason: Optional[str] = Field(None, description="理想买入点理由")
     secondary_buy: Optional[str] = Field(None, description="第二买入价")
+    secondary_buy_reason: Optional[str] = Field(None, description="第二买入点理由")
     stop_loss: Optional[str] = Field(None, description="止损价")
+    stop_loss_reason: Optional[str] = Field(None, description="止损位理由")
     take_profit: Optional[str] = Field(None, description="止盈价")
+    take_profit_reason: Optional[str] = Field(None, description="止盈位理由")
+    decision_reason: Optional[str] = Field(None, description="整体决策理由")
 
 
 class ReportDetails(BaseModel):
