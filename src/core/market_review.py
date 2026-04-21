@@ -14,7 +14,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from src.config import get_config
+from src.config import Config, get_config
 from src.notification import NotificationService
 from src.market_analyzer import MarketAnalyzer
 from src.search_service import SearchService
@@ -31,6 +31,7 @@ def run_market_review(
     send_notification: bool = True,
     merge_notification: bool = False,
     override_region: Optional[str] = None,
+    config: Optional[Config] = None,
 ) -> Optional[str]:
     """
     执行大盘复盘分析
@@ -42,12 +43,13 @@ def run_market_review(
         send_notification: 是否发送通知
         merge_notification: 是否合并推送（跳过本次推送，由 main 层合并个股+大盘后统一发送，Issue #190）
         override_region: 覆盖 config 的 market_review_region（Issue #373 交易日过滤后有效子集）
+        config: 显式传入的运行时配置（可选）
 
     Returns:
         复盘报告文本
     """
     logger.info("开始执行大盘复盘分析...")
-    config = get_config()
+    config = config or get_config()
     region = (
         override_region
         if override_region is not None

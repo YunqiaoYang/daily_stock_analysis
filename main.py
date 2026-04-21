@@ -53,7 +53,8 @@ from datetime import datetime, timezone, timedelta
 
 from data_provider.base import canonical_stock_code
 from src.core.pipeline import StockAnalysisPipeline
-from src.core.market_review import run_market_review
+import src.core.market_review as market_review_module
+from src.core.runtime_factory import build_market_review_runtime
 from src.webui_frontend import prepare_webui_frontend_assets
 from src.config import get_config, Config
 from src.logging_config import setup_logging
@@ -575,13 +576,14 @@ def run_full_analysis(
             and not args.no_market_review
             and effective_region != ''
         ):
-            review_result = run_market_review(
+            review_result = market_review_module.run_market_review(
                 notifier=pipeline.notifier,
                 analyzer=pipeline.analyzer,
                 search_service=pipeline.search_service,
                 send_notification=not args.no_notify,
                 merge_notification=merge_notification,
                 override_region=effective_region,
+                config=config,
             )
             # 如果有结果，赋值给 market_report 用于后续飞书文档生成
             if review_result:
@@ -1073,11 +1075,6 @@ def main() -> int:
 
         # 模式1: 仅大盘复盘
         if args.market_review:
-            from src.analyzer import GeminiAnalyzer
-            from src.core.market_review import run_market_review
-            from src.notification import NotificationService
-            from src.search_service import SearchService
-
             # Issue #373: Trading day check for market-review-only mode.
             # Do NOT use _compute_trading_day_filter here: that helper checks
             # config.market_review_enabled, which would wrongly block an
@@ -1094,39 +1091,15 @@ def main() -> int:
                     return 0
 
             logger.info("模式: 仅大盘复盘")
-            notifier = NotificationService()
+            market_runtime = build_market_review_runtime(config=config)
 
-            # 初始化搜索服务和分析器（如果有配置）
-            search_service = None
-            analyzer = None
-
-            if config.has_search_capability_enabled():
-                search_service = SearchService(
-                    bocha_keys=config.bocha_api_keys,
-                    tavily_keys=config.tavily_api_keys,
-                    brave_keys=config.brave_api_keys,
-                    serpapi_keys=config.serpapi_keys,
-                    minimax_keys=config.minimax_api_keys,
-                    searxng_base_urls=config.searxng_base_urls,
-                    searxng_public_instances_enabled=config.searxng_public_instances_enabled,
-                    news_max_age_days=config.news_max_age_days,
-                    news_strategy_profile=getattr(config, "news_strategy_profile", "short"),
-                )
-
-            if getattr(config, "litellm_model", ""):
-                analyzer = GeminiAnalyzer(config=config)
-                if not analyzer.is_available():
-                    logger.warning("AI 分析器初始化后不可用，请检查当前 LiteLLM / 渠道模型配置")
-                    analyzer = None
-            else:
-                logger.warning("未检测到有效 LLM 运行时配置，将仅使用模板生成报告")
-
-            run_market_review(
-                notifier=notifier,
-                analyzer=analyzer,
-                search_service=search_service,
+            market_review_module.run_market_review(
+                notifier=market_runtime.notifier,
+                analyzer=market_runtime.analyzer,
+                search_service=market_runtime.search_service,
                 send_notification=not args.no_notify,
                 override_region=effective_region,
+                config=config,
             )
             return 0
 

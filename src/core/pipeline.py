@@ -46,6 +46,13 @@ from bot.models import BotMessage
 from src.stock_classifier import build_stock_profile, get_profile_description, StockProfile
 from src.chan_analyzer import ChanTheoryAnalyzer, ChanTheoryResult
 from src.analysis_config import get_stock_config, StockTypeConfig
+from src.core.runtime_factory import (
+    build_analyzer,
+    build_fetcher_manager,
+    build_notification_service,
+    build_search_service,
+    build_social_sentiment_service,
+)
 from src.utils.analysis_output import round_numeric_payload
 
 
@@ -69,7 +76,12 @@ class StockAnalysisPipeline:
         source_message: Optional[BotMessage] = None,
         query_id: Optional[str] = None,
         query_source: Optional[str] = None,
-        save_context_snapshot: Optional[bool] = None
+        save_context_snapshot: Optional[bool] = None,
+        fetcher_manager: Optional[DataFetcherManager] = None,
+        analyzer: Optional[GeminiAnalyzer] = None,
+        notifier: Optional[NotificationService] = None,
+        search_service: Optional[SearchService] = None,
+        social_sentiment_service: Optional[SocialSentimentService] = None,
     ):
         """
         初始化调度器
@@ -89,29 +101,17 @@ class StockAnalysisPipeline:
         
         # 初始化各模块
         self.db = get_db()
-        self.fetcher_manager = DataFetcherManager()
+        self.fetcher_manager = fetcher_manager or build_fetcher_manager()
         # 不再单独创建 akshare_fetcher，统一使用 fetcher_manager 获取增强数据
         self.trend_analyzer = StockTrendAnalyzer()  # 技术分析器
         self.us_momentum_analyzer = USStockMomentumAnalyzer()  # 美股动量分析器
         self.chan_analyzer = ChanTheoryAnalyzer()  # 缠论分析器
-        self.analyzer = GeminiAnalyzer(config=self.config)
+        self.analyzer = analyzer or build_analyzer(self.config)
         self.enable_chan_theory = getattr(self.config, 'enable_chan_theory', True)  # 启用缠论分析
-        self.notifier = NotificationService(source_message=source_message)
-        
+        self.notifier = notifier or build_notification_service(source_message=source_message)
+
         # 初始化搜索服务
-        self.search_service = SearchService(
-            bocha_keys=self.config.bocha_api_keys,
-            tavily_keys=self.config.tavily_api_keys,
-            brave_keys=self.config.brave_api_keys,
-            serpapi_keys=self.config.serpapi_keys,
-            minimax_keys=self.config.minimax_api_keys,
-            searxng_base_urls=self.config.searxng_base_urls,
-            searxng_public_instances_enabled=self.config.searxng_public_instances_enabled,
-            news_max_age_days=self.config.news_max_age_days,
-            news_strategy_profile=getattr(self.config, "news_strategy_profile", "short"),
-            enable_relevance_filter=getattr(self.config, "enable_relevance_filter", True),
-            min_relevance_score=getattr(self.config, "min_relevance_score", 0.3),
-        )
+        self.search_service = search_service or build_search_service(self.config)
         self.stock_logger = get_stock_logger()
         self.news_cache_hours = getattr(self.config, 'news_cache_hours', 4)
         self.enable_news_cache = getattr(self.config, 'enable_news_cache', True)
@@ -137,10 +137,7 @@ class StockAnalysisPipeline:
             logger.warning("搜索服务未启用（未配置搜索能力）")
 
         # 初始化社交舆情服务（仅美股）
-        self.social_sentiment_service = SocialSentimentService(
-            api_key=self.config.social_sentiment_api_key,
-            api_url=self.config.social_sentiment_api_url,
-        )
+        self.social_sentiment_service = social_sentiment_service or build_social_sentiment_service(self.config)
         if self.social_sentiment_service.is_available:
             logger.info("Social sentiment service enabled (Reddit/X/Polymarket, US stocks only)")
 
