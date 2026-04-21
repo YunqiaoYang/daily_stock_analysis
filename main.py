@@ -235,7 +235,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         '--workers',
         type=int,
-        default=4,
+        default=None,
         help='并发线程数（默认使用配置值）'
     )
 
@@ -445,7 +445,11 @@ def run_full_analysis(
         position_tracker = None
         position_changes = []
         snapshots = []
-        if getattr(args, 'futu', False) or config.futu_enabled:
+        load_futu_context = (
+            getattr(args, 'futu', False)
+            or getattr(config, 'futu_context_auto_load', False)
+        )
+        if load_futu_context:
             logger.info("正在从富途牛牛获取持仓数据...")
             try:
                 from data_provider.futu_fetcher import get_futu_fetcher, FUTU_AVAILABLE
@@ -527,9 +531,9 @@ def run_full_analysis(
         if getattr(args, 'no_context_snapshot', False):
             save_context_snapshot = False
         query_id = uuid.uuid4().hex
-        if getattr(args, 'futu', False) and not getattr(config, 'searxng_base_urls', None):
+        if load_futu_context and not getattr(config, 'searxng_base_urls', None):
             config.searxng_public_instances_enabled = False
-            logger.info("检测到 --futu 且未配置自建 SearXNG，已禁用公共实例以减少 429 噪声")
+            logger.info("检测到富途上下文加载且未配置自建 SearXNG，已禁用公共实例以减少 429 噪声")
         pipeline = StockAnalysisPipeline(
             config=config,
             max_workers=args.workers,
@@ -661,7 +665,10 @@ def run_full_analysis(
 
         # === Auto backtest ===
         try:
-            if getattr(config, 'backtest_enabled', False):
+            if (
+                getattr(config, 'backtest_enabled', False)
+                and getattr(config, 'backtest_auto_run', False)
+            ):
                 from src.services.backtest_service import BacktestService
 
                 logger.info("开始自动回测...")

@@ -18,6 +18,7 @@ import csv
 import logging
 from datetime import datetime
 from io import StringIO
+from threading import Thread
 from typing import Optional, List, Dict, Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -76,7 +77,55 @@ class YfinanceFetcher(BaseFetcher):
 
     def __init__(self):
         """初始化 YfinanceFetcher"""
-        pass
+        self.history_timeout_seconds = 8.0
+        self.realtime_timeout_seconds = 10.0
+        self.stooq_timeout_seconds = 8.0
+
+        try:
+            from src.config import get_config
+
+            config = get_config()
+            self.history_timeout_seconds = max(
+                0.0,
+                float(getattr(config, 'yfinance_history_timeout_seconds', self.history_timeout_seconds)),
+            )
+            self.realtime_timeout_seconds = max(
+                0.0,
+                float(getattr(config, 'yfinance_realtime_timeout_seconds', self.realtime_timeout_seconds)),
+            )
+            self.stooq_timeout_seconds = max(
+                0.0,
+                float(getattr(config, 'yfinance_stooq_timeout_seconds', self.stooq_timeout_seconds)),
+            )
+        except Exception as exc:
+            logger.debug(f"[Yfinance] 读取超时配置失败，使用默认值: {exc}")
+
+    @staticmethod
+    def _run_with_timeout(task, timeout_seconds: float, task_name: str):
+        timeout_value = max(0.0, float(timeout_seconds or 0.0))
+        if timeout_value <= 0:
+            return task()
+
+        result_holder: Dict[str, Any] = {}
+        error_holder: Dict[str, Exception] = {}
+
+        def runner() -> None:
+            try:
+                result_holder["value"] = task()
+            except Exception as exc:
+                error_holder["value"] = exc
+
+        worker = Thread(target=runner, daemon=True, name=f"yfinance-{task_name}")
+        worker.start()
+        worker.join(timeout=timeout_value)
+        if worker.is_alive():
+            raise TimeoutError(f"{task_name} timeout after {timeout_value:.1f}s")
+        if "value" in error_holder:
+            raise error_holder["value"]
+        return result_holder.get("value")
+
+    def _metadata_timeout_seconds(self) -> float:
+        return min(self.realtime_timeout_seconds, 3.0)
 
     def _convert_stock_code(self, stock_code: str) -> str:
         """
@@ -176,13 +225,17 @@ class YfinanceFetcher(BaseFetcher):
 
         try:
             # 使用 yfinance 下载数据
-            df = yf.download(
-                tickers=yf_code,
-                start=start_date,
-                end=end_date,
-                progress=False,  # 禁止进度条
-                auto_adjust=True,  # 自动调整价格（复权）
-                multi_level_index=True
+            df = self._run_with_timeout(
+                lambda: yf.download(
+                    tickers=yf_code,
+                    start=start_date,
+                    end=end_date,
+                    progress=False,  # 禁止进度条
+                    auto_adjust=True,  # 自动调整价格（复权）
+                    multi_level_index=True,
+                ),
+                self.history_timeout_seconds,
+                f"{yf_code}-download",
             )
 
             # 筛选出 yf_code 的列, 避免多只股票数据混淆
@@ -276,7 +329,11 @@ class YfinanceFetcher(BaseFetcher):
         """
         ticker = yf.Ticker(yf_code)
         # 取近两日数据以计算涨跌幅
-        hist = ticker.history(period='2d')
+        hist = self._run_with_timeout(
+            lambda: ticker.history(period='2d'),
+            self.realtime_timeout_seconds,
+            f"{yf_code}-history",
+        )
         if hist.empty:
             return None
         today_row = hist.iloc[-1]
@@ -398,7 +455,7 @@ class YfinanceFetcher(BaseFetcher):
         )
 
         try:
-            with urlopen(request, timeout=15) as response:
+            with urlopen(request, timeout=self.stooq_timeout_seconds) as response:
                 payload = response.read().decode("utf-8", "ignore").strip()
         except (HTTPError, URLError, TimeoutError) as exc:
             logger.warning(f"[Stooq] 获取美股 {symbol} 实时行情失败: {exc}")
@@ -418,7 +475,7 @@ class YfinanceFetcher(BaseFetcher):
                 },
             )
             try:
-                with urlopen(history_request, timeout=15) as response:
+                with urlopen(history_request, timeout=self.stooq_timeout_seconds) as response:
                     history_payload = response.read().decode("utf-8", "ignore").strip()
             except (HTTPError, URLError, TimeoutError) as exc:
                 logger.debug(f"[Stooq] 获取美股 {symbol} 日线历史失败: {exc}")
@@ -554,7 +611,11 @@ class YfinanceFetcher(BaseFetcher):
             ticker = yf.Ticker(yf_symbol)
 
             try:
-                info = ticker.fast_info
+                info = self._run_with_timeout(
+                    lambda: ticker.fast_info,
+                    self.realtime_timeout_seconds,
+                    f"{user_code}-fast-info",
+                )
                 if info is None:
                     raise ValueError("fast_info is None")
                 price = getattr(info, 'lastPrice', None) or getattr(info, 'last_price', None)
@@ -565,7 +626,11 @@ class YfinanceFetcher(BaseFetcher):
                 volume = getattr(info, 'lastVolume', None) or getattr(info, 'last_volume', None)
             except Exception:
                 logger.debug("[Yfinance] fast_info 失败，尝试 history 方法")
-                hist = ticker.history(period='2d')
+                hist = self._run_with_timeout(
+                    lambda: ticker.history(period='2d'),
+                    self.realtime_timeout_seconds,
+                    f"{user_code}-history",
+                )
                 if hist.empty:
                     logger.warning(f"[Yfinance] 无法获取 {yf_symbol} 的数据")
                     return None
@@ -652,7 +717,11 @@ class YfinanceFetcher(BaseFetcher):
 
             # 尝试获取 fast_info（更快，但字段较少）
             try:
-                info = ticker.fast_info
+                info = self._run_with_timeout(
+                    lambda: ticker.fast_info,
+                    self.realtime_timeout_seconds,
+                    f"{symbol}-fast-info",
+                )
                 if info is None:
                     raise ValueError("fast_info is None")
 
@@ -667,7 +736,11 @@ class YfinanceFetcher(BaseFetcher):
             except Exception:
                 # 回退到 history 方法获取最新数据
                 logger.debug("[Yfinance] fast_info 失败，尝试 history 方法")
-                hist = ticker.history(period='2d')
+                hist = self._run_with_timeout(
+                    lambda: ticker.history(period='2d'),
+                    self.realtime_timeout_seconds,
+                    f"{symbol}-history",
+                )
                 if hist.empty:
                     logger.warning(f"[Yfinance] 无法获取 {symbol} 的数据，尝试 Stooq 兜底")
                     return self._get_us_stock_quote_from_stooq(symbol)
@@ -697,7 +770,12 @@ class YfinanceFetcher(BaseFetcher):
 
             # 获取股票名称
             try:
-                info_name = ticker.info.get('shortName', '') or ticker.info.get('longName', '') or ''
+                ticker_info = self._run_with_timeout(
+                    lambda: ticker.info,
+                    self._metadata_timeout_seconds(),
+                    f"{symbol}-info",
+                ) or {}
+                info_name = ticker_info.get('shortName', '') or ticker_info.get('longName', '') or ''
                 name = info_name if is_meaningful_stock_name(info_name, symbol) else STOCK_NAME_MAP.get(symbol, '')
             except Exception:
                 name = STOCK_NAME_MAP.get(symbol, '')

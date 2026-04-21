@@ -17,7 +17,8 @@ import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
-from typing import List, Dict, Any, Optional, Tuple
+from threading import BoundedSemaphore, Thread
+from typing import Callable, List, Dict, Any, Optional, Tuple
 
 import pandas as pd
 
@@ -115,6 +116,8 @@ class StockAnalysisPipeline:
         self.stock_logger = get_stock_logger()
         self.news_cache_hours = getattr(self.config, 'news_cache_hours', 4)
         self.enable_news_cache = getattr(self.config, 'enable_news_cache', True)
+        self._stage_timeout_worker_limit = max(1, min(8, int(self.max_workers)))
+        self._stage_timeout_slots = BoundedSemaphore(self._stage_timeout_worker_limit)
         self.futu_positions_context = None
         self._stock_name_cache: Dict[str, str] = {}
         self._stock_name_miss_cache: set[str] = set()
@@ -140,6 +143,61 @@ class StockAnalysisPipeline:
         self.social_sentiment_service = social_sentiment_service or build_social_sentiment_service(self.config)
         if self.social_sentiment_service.is_available:
             logger.info("Social sentiment service enabled (Reddit/X/Polymarket, US stocks only)")
+
+    def _ensure_stage_timeout_guards(self) -> None:
+        if not getattr(self, "_stage_timeout_worker_limit", None):
+            max_workers = max(1, int(getattr(self, "max_workers", 1) or 1))
+            self._stage_timeout_worker_limit = max(1, min(8, max_workers))
+        if not hasattr(self, "_stage_timeout_slots") or self._stage_timeout_slots is None:
+            self._stage_timeout_slots = BoundedSemaphore(self._stage_timeout_worker_limit)
+
+    def _run_with_stage_timeout(
+        self,
+        task: Callable[[], Any],
+        timeout_seconds: float,
+        task_name: str,
+    ) -> Tuple[Optional[Any], Optional[str]]:
+        timeout_value = max(0.0, float(timeout_seconds or 0.0))
+        if timeout_value <= 0:
+            try:
+                return task(), None
+            except Exception as exc:
+                return None, str(exc)
+
+        self._ensure_stage_timeout_guards()
+        result_holder: Dict[str, Any] = {}
+        error_holder: Dict[str, Exception] = {}
+
+        if not self._stage_timeout_slots.acquire(blocking=False):
+            return None, f"{task_name} timeout worker pool exhausted"
+
+        def runner() -> None:
+            try:
+                result_holder["value"] = task()
+            except Exception as exc:
+                error_holder["value"] = exc
+            finally:
+                try:
+                    self._stage_timeout_slots.release()
+                except ValueError:
+                    pass
+
+        worker = Thread(target=runner, daemon=True, name=f"pipeline-{task_name}")
+        try:
+            worker.start()
+        except Exception as exc:
+            try:
+                self._stage_timeout_slots.release()
+            except ValueError:
+                pass
+            return None, str(exc)
+
+        worker.join(timeout=timeout_value)
+        if worker.is_alive():
+            return None, f"{task_name} timeout after {timeout_value:.1f}s"
+        if "value" in error_holder:
+            return None, str(error_holder["value"])
+        return result_holder.get("value"), None
 
     def fetch_and_save_stock_data(
         self, 
@@ -508,16 +566,23 @@ class StockAnalysisPipeline:
             if not news_from_cache and self.search_service.is_available:
                 logger.info(f"{stock_name}({code}) 开始多维度情报搜索...")
                 max_searches = self._intel_search_budget(code)
+                search_timeout_seconds = getattr(self.config, 'search_stage_timeout_seconds', 12.0)
 
                 # 使用多维度搜索（按市场收紧搜索预算）
-                intel_results = self.search_service.search_comprehensive_intel(
-                    stock_code=code,
-                    stock_name=stock_name,
-                    max_searches=max_searches
+                intel_results, search_error = self._run_with_stage_timeout(
+                    lambda: self.search_service.search_comprehensive_intel(
+                        stock_code=code,
+                        stock_name=stock_name,
+                        max_searches=max_searches,
+                    ),
+                    search_timeout_seconds,
+                    f"{code}-intel-search",
                 )
 
                 # 格式化情报报告
-                if intel_results:
+                if search_error:
+                    logger.warning(f"{stock_name}({code}) 情报搜索已跳过: {search_error}")
+                elif intel_results:
                     news_context = self.search_service.format_intel_report(intel_results, stock_name)
                     total_results = sum(
                         len(r.results) for r in intel_results.values() if r.success
@@ -540,6 +605,8 @@ class StockAnalysisPipeline:
                                 )
                     except Exception as e:
                         logger.warning(f"{stock_name}({code}) 保存新闻情报失败: {e}")
+                else:
+                    logger.info(f"{stock_name}({code}) 情报搜索未返回有效结果")
             elif not news_from_cache:
                 logger.info(f"{stock_name}({code}) 搜索服务不可用，跳过情报搜索")
 

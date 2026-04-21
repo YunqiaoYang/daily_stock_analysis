@@ -664,9 +664,11 @@ class Config:
     save_context_snapshot: bool = True
     enable_news_cache: bool = True  # 是否启用新闻缓存复用（短时间重复分析优化）
     news_cache_hours: int = 4  # 新闻缓存有效期（小时）
+    search_stage_timeout_seconds: float = 12.0  # 单股联网搜索阶段总预算（秒）
 
     # === 回测配置 ===
     backtest_enabled: bool = True
+    backtest_auto_run: bool = False
     backtest_eval_window_days: int = 10
     backtest_min_age_days: int = 14
     backtest_engine_version: str = "v1"
@@ -714,7 +716,11 @@ class Config:
     realtime_cache_ttl: int = 600
     # 熔断器冷却时间（秒）
     circuit_breaker_cooldown: int = 300
+    yfinance_history_timeout_seconds: float = 8.0
+    yfinance_realtime_timeout_seconds: float = 10.0
+    yfinance_stooq_timeout_seconds: float = 8.0
     futu_enabled: bool = False                  # 是否启用富途数据
+    futu_context_auto_load: bool = False        # 是否在主流程中自动加载富途持仓上下文
     futu_host: str = "127.0.0.1"               # OpenD 主机地址
     futu_port: int = 11111                      # OpenD 端口
     futu_trade_pwd: Optional[str] = None        # 交易密码（解锁交易用）
@@ -1311,7 +1317,14 @@ class Config:
             save_context_snapshot=os.getenv('SAVE_CONTEXT_SNAPSHOT', 'true').lower() == 'true',
             enable_news_cache=os.getenv('ENABLE_NEWS_CACHE', 'true').lower() == 'true',
             news_cache_hours=parse_env_int(os.getenv('NEWS_CACHE_HOURS'), 4, field_name='NEWS_CACHE_HOURS', minimum=1),
+            search_stage_timeout_seconds=parse_env_float(
+                os.getenv('SEARCH_STAGE_TIMEOUT_SECONDS'),
+                12.0,
+                field_name='SEARCH_STAGE_TIMEOUT_SECONDS',
+                minimum=0.0,
+            ),
             backtest_enabled=os.getenv('BACKTEST_ENABLED', 'true').lower() == 'true',
+            backtest_auto_run=parse_env_bool(os.getenv('BACKTEST_AUTO_RUN'), False),
             backtest_eval_window_days=parse_env_int(os.getenv('BACKTEST_EVAL_WINDOW_DAYS'), 10, field_name='BACKTEST_EVAL_WINDOW_DAYS', minimum=1),
             backtest_min_age_days=parse_env_int(os.getenv('BACKTEST_MIN_AGE_DAYS'), 14, field_name='BACKTEST_MIN_AGE_DAYS', minimum=1),
             backtest_engine_version=os.getenv('BACKTEST_ENGINE_VERSION', 'v1'),
@@ -1380,7 +1393,26 @@ class Config:
             realtime_source_priority=cls._resolve_realtime_source_priority(),
             realtime_cache_ttl=parse_env_int(os.getenv('REALTIME_CACHE_TTL'), 600, field_name='REALTIME_CACHE_TTL', minimum=0),
             circuit_breaker_cooldown=parse_env_int(os.getenv('CIRCUIT_BREAKER_COOLDOWN'), 300, field_name='CIRCUIT_BREAKER_COOLDOWN', minimum=0),
+            yfinance_history_timeout_seconds=parse_env_float(
+                os.getenv('YFINANCE_HISTORY_TIMEOUT_SECONDS'),
+                8.0,
+                field_name='YFINANCE_HISTORY_TIMEOUT_SECONDS',
+                minimum=0.0,
+            ),
+            yfinance_realtime_timeout_seconds=parse_env_float(
+                os.getenv('YFINANCE_REALTIME_TIMEOUT_SECONDS'),
+                10.0,
+                field_name='YFINANCE_REALTIME_TIMEOUT_SECONDS',
+                minimum=0.0,
+            ),
+            yfinance_stooq_timeout_seconds=parse_env_float(
+                os.getenv('YFINANCE_STOOQ_TIMEOUT_SECONDS'),
+                8.0,
+                field_name='YFINANCE_STOOQ_TIMEOUT_SECONDS',
+                minimum=0.0,
+            ),
             futu_enabled=os.getenv('FUTU_ENABLED', 'false').lower() == 'true',
+            futu_context_auto_load=parse_env_bool(os.getenv('FUTU_CONTEXT_AUTO_LOAD'), False),
             futu_host=os.getenv('FUTU_HOST', '127.0.0.1'),
             futu_port=parse_env_int(os.getenv('FUTU_PORT'), 11111, field_name='FUTU_PORT', minimum=1, maximum=65535),
             futu_trade_pwd=os.getenv('FUTU_TRADE_PWD'),

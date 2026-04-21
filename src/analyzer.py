@@ -1787,7 +1787,7 @@ class GeminiAnalyzer:
         system_prompt = self._get_analysis_system_prompt(report_language, stock_code=code)
         
         # 请求前增加延时（防止连续请求触发限流）
-        request_delay = config.gemini_request_delay
+        request_delay = self._resolve_request_delay(config)
         if request_delay > 0:
             logger.debug(f"[LLM] 请求前等待 {request_delay:.1f} 秒...")
             time.sleep(request_delay)
@@ -1907,9 +1907,8 @@ class GeminiAnalyzer:
             persist_llm_usage(llm_usage, model_used, call_type="analysis", stock_code=code)
 
             logger.info(f"[LLM解析] {name}({code}) 分析完成: {result.trend_prediction}, 评分 {result.sentiment_score}")
-
             return result
-            
+
         except Exception as e:
             logger.error(f"AI 分析 {name}({code}) 失败: {e}")
             return AnalysisResult(
@@ -1926,6 +1925,18 @@ class GeminiAnalyzer:
                 model_used=None,
                 report_language=report_language,
             )
+
+    @staticmethod
+    def _resolve_request_delay(config: Config) -> float:
+        request_delay = max(0.0, float(getattr(config, "gemini_request_delay", 0.0) or 0.0))
+        if request_delay <= 0:
+            return 0.0
+
+        for model in get_effective_litellm_models_to_try(config):
+            provider = str(model or "").split("/", 1)[0].strip().lower()
+            if provider in {"gemini", "vertex_ai"}:
+                return request_delay
+        return 0.0
     
     def _format_prompt(
         self, 
