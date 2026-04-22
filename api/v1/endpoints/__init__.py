@@ -14,11 +14,13 @@ from api.v1.endpoints import (
     history,
     stocks,
     backtest,
+    tasks,
     system_config,
     auth,
     agent,
     usage,
     portfolio,
+    screener,
 )
 __all__ = [
     "health",
@@ -26,9 +28,11 @@ __all__ = [
     "history",
     "stocks",
     "backtest",
+    "tasks",
     "system_config",
     "auth",
     "agent",
     "usage",
     "portfolio",
+    "screener",
 ]

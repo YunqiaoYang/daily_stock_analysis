@@ -9,6 +9,7 @@ import NotFoundPage from './pages/NotFoundPage';
 import ChatPage from './pages/ChatPage';
 import PortfolioPage from './pages/PortfolioPage';
 import ReportFilePage from './pages/ReportFilePage';
+import ScreenerPage from './pages/ScreenerPage';
 import { ApiErrorAlert, Shell } from './components/common';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { useAgentChatStore } from './stores/agentChatStore';
@@ -63,6 +64,7 @@ const AppContent: React.FC = () => {
     <Routes>
       <Route element={<Shell />}>
         <Route path="/" element={<HomePage />} />
+        <Route path="/screener" element={<ScreenerPage />} />
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/logs/:filename" element={<ReportFilePage />} />
         <Route path="/portfolio" element={<PortfolioPage />} />

@@ -274,6 +274,25 @@ class BacktestServiceTestCase(unittest.TestCase):
             self.assertEqual(overall.completed_count, 2)
             self.assertEqual(overall.win_count, 2)
 
+    def test_run_backtest_reports_progress_updates(self) -> None:
+        service = BacktestService(self.db)
+        progress_events = []
+
+        stats = service.run_backtest(
+            code="600519",
+            force=False,
+            eval_window_days=3,
+            min_age_days=0,
+            limit=10,
+            progress_callback=lambda progress, message: progress_events.append((progress, message)),
+        )
+
+        self.assertEqual(stats["processed"], 1)
+        self.assertTrue(progress_events)
+        self.assertEqual(progress_events[0][0], 8)
+        self.assertGreaterEqual(progress_events[-1][0], 98)
+        self.assertTrue(any("回测" in (message or "") for _, message in progress_events))
+
 
 if __name__ == "__main__":
     unittest.main()

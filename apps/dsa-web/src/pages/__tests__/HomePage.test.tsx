@@ -5,7 +5,7 @@ import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { historyApi } from '../../api/history';
 import { stocksApi } from '../../api/stocks';
 import { systemConfigApi } from '../../api/systemConfig';
-import { useStockPoolStore } from '../../stores';
+import { useStockPoolStore, useTaskManagerStore } from '../../stores';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import HomePage from '../HomePage';
 
@@ -139,10 +139,6 @@ vi.mock('../../api/analysis', async () => {
   };
 });
 
-vi.mock('../../hooks/useTaskStream', () => ({
-  useTaskStream: vi.fn(),
-}));
-
 const historyItem = {
   id: 1,
   queryId: 'q-1',
@@ -177,6 +173,7 @@ describe('HomePage', () => {
     navigateMock.mockReset();
     localStorage.clear();
     useStockPoolStore.getState().resetDashboardState();
+    useTaskManagerStore.getState().clear();
   });
 
   it('renders the dashboard workspace and auto-loads the first report', async () => {
@@ -348,7 +345,7 @@ describe('HomePage', () => {
     });
   });
 
-  it('renders active task panel content from dashboard state', async () => {
+  it('renders active task panel content from the global task manager', async () => {
     vi.mocked(historyApi.getList).mockResolvedValue({
       total: 0,
       page: 1,
@@ -356,19 +353,15 @@ describe('HomePage', () => {
       items: [],
     });
 
-    useStockPoolStore.setState({
-      activeTasks: [
-        {
-          taskId: 'task-1',
-          stockCode: '600519',
-          stockName: '贵州茅台',
-          status: 'processing',
-          progress: 45,
-          message: '正在抓取最新行情',
-          reportType: 'detailed',
-          createdAt: '2026-03-18T08:00:00Z',
-        },
-      ],
+    useTaskManagerStore.getState().upsertAnalysisTask({
+      taskId: 'task-1',
+      stockCode: '600519',
+      stockName: '贵州茅台',
+      status: 'processing',
+      progress: 45,
+      message: '正在抓取最新行情',
+      reportType: 'detailed',
+      createdAt: '2026-03-18T08:00:00Z',
     });
 
     render(

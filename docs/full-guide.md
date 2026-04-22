@@ -34,6 +34,7 @@ daily_stock_analysis/
 - [通知渠道详细配置](#通知渠道详细配置)
 - [数据源配置](#数据源配置)
 - [高级功能](#高级功能)
+- [多策略选股系统](#多策略选股系统mvp)
 - [回测功能](#回测功能)
 - [本地 WebUI 管理界面](#本地-webui-管理界面)
 
@@ -289,7 +290,7 @@ daily_stock_analysis/
 
 | 变量名 | 说明 | 默认值 |
 |--------|------|--------|
-| `STOCK_LIST` | 自选股代码（逗号分隔） | - |
+| `STOCK_LIST` | 自选股代码（逗号分隔）；除每日分析外，也可作为多策略选股系统 `universe_type=stock_list` 的候选股票池 | - |
 | `ADMIN_AUTH_ENABLED` | Web 登录：设为 `true` 启用密码保护；首次访问在网页设置初始密码，可在「系统设置 > 修改密码」修改；忘记密码执行 `python -m src.auth reset_password` | `false` |
 | `TRUST_X_FORWARDED_FOR` | 单层可信反向代理部署时设为 `true`，取 `X-Forwarded-For` 最右值作为真实客户端 IP（用于登录限流等）；直连公网时保持 `false` 防伪造。多级代理/CDN 场景下限流 key 可能退化为边缘代理 IP，需额外评估 | `false` |
 | `MAX_WORKERS` | 并发线程数 | `3` |
@@ -741,6 +742,56 @@ STOCK_LIST=600519,hk00700,hk01810
 
 针对指数跟踪型 ETF 和美股指数（如 VOO、QQQ、SPY、510050、SPX、DJI、IXIC），分析仅关注**指数走势、跟踪误差、市场流动性**，不纳入基金管理人/发行方的公司层面风险（诉讼、声誉、高管变动等）。风险警报与业绩预期均基于指数成分股整体表现，避免将基金公司新闻误判为标的本身利空。详见 Issue #274。
 
+### 多策略选股系统（MVP）
+
+项目现已新增多策略选股能力。除了 FastAPI 接口外，Web 工作台也已经接入独立的选股页面，可直接在侧边栏进入 `选股` 页运行筛选。
+
+当前支持的策略：
+
+- `ultra_short`：超短线，偏 1-5 日量价爆发、突破与短新闻催化
+- `short_term`：短线，偏趋势延续、量能确认、靠近均线/前高
+- `long_term`：长线，偏估值、盈利质量、中长期趋势
+- `hot_theme`：近期热点，偏涨幅、量能、资金、板块/龙虎榜、新闻密度
+- `popular`：热门股，偏成交活跃、振幅和关注度
+- `undervalued`：低估值，偏 PE/PB/股息/ROE/增长与趋势下限
+
+当前支持的市场：
+
+- `cn`
+- `hk`
+- `us`
+- `all`
+
+当前支持的股票池来源：
+
+- `custom`：请求里直接传 `codes`
+- `watchlist`：优先读取富途自选股/分组，失败时沿用现有回退逻辑退到 `STOCK_LIST`
+- `stock_list`：直接使用后端 `STOCK_LIST`
+- `local_history`：使用本地数据库中已有较完整历史行情的股票池
+
+实现特点：
+
+- 先用 `行情 + 历史 K 线 + 技术分析 + 可用基本面` 生成 `data_score`
+- 再只给前排候选补新闻，生成 `news_score`
+- 最终按策略类型混合成 `total_score`
+- 返回 `排序 / 信号 / 因子快照 / 选中理由 / 风险点 / 新闻证据`
+
+当前能力边界：
+
+- 现已提供 Web 选股工作台（路由 `/screener`）和 FastAPI 接口；但暂未新增独立 CLI 命令
+- A 股的基本面、资金、板块支持最完整；港股和美股目前更多依赖价格、技术结构、可用估值字段和新闻
+- 本次没有新增专用环境变量，直接复用现有 `STOCK_LIST`、富途自选、新闻搜索和数据源配置
+
+Web 端使用方式：
+
+- 启动服务后进入侧边栏 `选股`
+- 选择策略、市场和股票池来源
+- 可直接在页面里切换 `STOCK_LIST / 富途自选 / 本地历史池 / 自定义股票池`
+- 点击“运行选股”后，任务会提交到后台异步执行；即使切换到其它页面也不会中断
+- 可通过右下角 `任务中心` 实时查看进度，完成后会同步看到榜单、因子、风险点和新闻证据
+
+如果需要更完整的调研结论、设计思路和 API 样例，可继续阅读 [多策略选股系统专题说明](stock-screener.md)。
+
 ### 多模型切换
 
 配置多个模型，系统自动切换：
@@ -848,6 +899,14 @@ python main.py --debug
 
 回测在每日分析流程完成后自动触发（非阻塞，失败不影响通知推送）。也可通过 API 手动触发。
 
+### Web 后台运行
+
+Web 回测页现在默认走后台任务模式：
+
+- 点击 `Run Backtest` 后，页面会立即返回可交互状态，不会因长回测阻塞整个前端
+- 即使切换到首页、问股、持仓或设置页，后台回测任务仍会继续执行
+- 右下角 `任务中心` 会持续显示回测进度；任务完成后，回测页会自动刷新结果列表与表现汇总
+
 ### 评估指标
 
 | 指标 | 说明 |
@@ -876,7 +935,8 @@ FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 
 - 📝 **配置管理** - 查看/修改自选股列表
 - 🚀 **快速分析** - 通过 API 接口触发分析
-- 📊 **实时进度** - 分析任务状态实时更新，支持多任务并行
+- 🎯 **多策略选股** - 按市场、股票池来源与策略运行选股筛选，并返回量化因子、风险点和新闻证据
+- 📊 **后台任务中心** - 分析 / 选股 / 回测现在都可后台运行，并通过统一任务流实时查看进度
 - 📈 **回测验证** - 评估历史分析准确率，查询方向胜率与模拟收益
 - 🔗 **API 文档** - 访问 `/docs` 查看 Swagger UI
 
@@ -887,9 +947,13 @@ FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 | `/api/v1/analysis/analyze` | POST | 触发股票分析 |
 | `/api/v1/analysis/tasks` | GET | 查询任务列表 |
 | `/api/v1/analysis/status/{task_id}` | GET | 查询任务状态 |
+| `/api/v1/tasks` | GET | 查询后台任务列表（回测 / 选股） |
+| `/api/v1/tasks/{task_id}` | GET | 查询单个后台任务详情 |
+| `/api/v1/tasks/stream` | GET | 后台任务 SSE 流 |
 | `/api/v1/history` | GET | 查询分析历史（支持 `stock_codes` 多代码筛选） |
 | `/api/v1/history/report-files` | GET | 列出 `reports/` 目录下的 Markdown 报告文件 |
 | `/api/v1/history/report-files/{filename}` | GET | 读取单个 Markdown 报告文件内容 |
+| `/api/v1/screener/run` | POST | 运行多策略选股系统，支持 `market + universe_type + strategy` 组合筛选 |
 | `/api/v1/backtest/run` | POST | 触发回测 |
 | `/api/v1/backtest/results` | GET | 查询回测结果（分页） |
 | `/api/v1/backtest/performance` | GET | 获取整体回测表现 |
@@ -900,6 +964,7 @@ FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 | `/docs` | GET | API Swagger 文档 |
 
 > 说明：`POST /api/v1/analysis/analyze` 在 `async_mode=false` 时仅支持单只股票；批量 `stock_codes` 需使用 `async_mode=true`。异步 `202` 响应对单股返回 `task_id`，对批量返回 `accepted` / `duplicates` 汇总结构。
+> 说明：`POST /api/v1/screener/run` 与 `POST /api/v1/backtest/run` 现在也支持 `async_mode=true`。启用后接口会立即返回 `202` 和任务信息，实际结果通过 `/api/v1/tasks/{task_id}` 或 `/api/v1/tasks/stream` 获取。
 
 **调用示例**：
 ```bash
@@ -914,15 +979,37 @@ curl -X POST http://127.0.0.1:8000/api/v1/analysis/analyze \
 # 查询任务状态
 curl http://127.0.0.1:8000/api/v1/analysis/status/<task_id>
 
-# 触发回测（全部股票）
-curl -X POST http://127.0.0.1:8000/api/v1/backtest/run \
+# 运行多策略选股（后台模式：A股热点股）
+curl -X POST http://127.0.0.1:8000/api/v1/screener/run \
   -H 'Content-Type: application/json' \
-  -d '{"force": false}'
+  -d '{
+    "strategy": "hot_theme",
+    "market": "cn",
+    "universe_type": "custom",
+    "codes": ["600519", "300750", "002594"],
+    "candidate_limit": 30,
+    "result_limit": 10,
+    "include_news": true,
+    "news_top_k": 8,
+    "news_per_stock": 3,
+    "async_mode": true
+  }'
 
-# 触发回测（指定股票）
+# 查询后台任务列表
+curl http://127.0.0.1:8000/api/v1/tasks
+
+# 触发回测（全部股票，后台模式）
 curl -X POST http://127.0.0.1:8000/api/v1/backtest/run \
   -H 'Content-Type: application/json' \
-  -d '{"code": "600519", "force": false}'
+  -d '{"force": false, "async_mode": true}'
+
+# 触发回测（指定股票，后台模式）
+curl -X POST http://127.0.0.1:8000/api/v1/backtest/run \
+  -H 'Content-Type: application/json' \
+  -d '{"code": "600519", "force": false, "async_mode": true}'
+
+# 查询某个后台任务详情
+curl http://127.0.0.1:8000/api/v1/tasks/<task_id>
 
 # 查询整体回测表现
 curl http://127.0.0.1:8000/api/v1/backtest/performance
@@ -956,6 +1043,11 @@ python main.py --serve-only --host 0.0.0.0 --port 8888
 
 - 浏览器访问：`http://127.0.0.1:8000`（或您配置的端口）
 - 首页工作台支持切换 `全部 / A股 / 港股 / 美股 / 自选股 / 监控中` 以及前端本地自定义列表；自定义列表仅影响首页展示，不会覆盖后端 `STOCK_LIST`
+- Web 壳层右下角现已内置全局 `任务中心`；分析、选股、回测提交后都会在这里统一显示，不受页面切换影响
+- 首页左侧“分析任务”卡片与右下角 `任务中心` 现在共用同一份后台任务状态，不再维护首页私有任务流；页面切换、刷新历史和重置工作台都不会影响后台任务继续执行
+- 如果 `任务中心` 的 SSE 连接短暂断开，重连后会自动补拉并重放当前后台任务快照；断线期间已完成或失败的回测/选股任务也会追平到前端状态
+- 选股系统现在同时提供 Web 页面入口（`/screener`）与 API 入口（`POST /api/v1/screener/run`）；若使用 `watchlist` 模式但本机未安装/未连接富途环境，会按现有逻辑回退到 `STOCK_LIST`
+- 选股系统的 `local_history` 模式依赖本地数据库已有足够历史行情；如果数据库里几乎没有历史数据，该模式可能返回空结果或 `400`
 - 首页右侧工作区现在可以直接读取并展示 `reports/*.md` 的完整 Markdown 内容，适合回看类似 `reports/report_20260420_2325.md` 的离线报告文件
 - 首页“可立刻操作”栏会联动 `/api/v1/system/config/price-monitor/status`，优先展示已触发或接近触发的买点 / 止盈 / 止损项目，并可一键跳转到对应股票的最新历史报告
 - 在云服务器上部署后，不知道浏览器该输入什么地址？请看 [云服务器 Web 界面访问指南](deploy-webui-cloud.md)

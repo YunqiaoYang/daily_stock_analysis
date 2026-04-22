@@ -5,6 +5,7 @@ import { getParsedApiError } from '../api/error';
 import { historyApi } from '../api/history';
 import { stocksApi } from '../api/stocks';
 import { systemConfigApi } from '../api/systemConfig';
+import { useTaskManagerStore } from './taskManagerStore';
 import type {
   AnalysisReport,
   FutuStockListGroup,
@@ -14,7 +15,6 @@ import type {
   HomeMarket,
   ReportFileContent,
   ReportFileSummary,
-  TaskInfo,
 } from '../types/analysis';
 import type { PriceMonitorStatusResponse } from '../types/systemConfig';
 import { getRecentStartDate, getTodayInShanghai } from '../utils/format';
@@ -87,7 +87,6 @@ let analyzeRequestSeq = 0;
 let historyRequestSeq = 0;
 let reportFileRequestSeq = 0;
 let homePanelsRequestSeq = 0;
-const dismissedTaskIds = new Set<string>();
 
 const DEFAULT_CUSTOM_LISTS: CustomStockList[] = [];
 
@@ -163,7 +162,6 @@ function createInitialState() {
     currentPage: 1,
     selectedReport: null as AnalysisReport | null,
     isLoadingReport: false,
-    activeTasks: [] as TaskInfo[],
     markdownDrawerOpen: false,
     configuredStockList: [] as string[],
     futuStockItems: [] as FutuStockListItem[],
@@ -652,7 +650,6 @@ export interface StockPoolState {
   currentPage: number;
   selectedReport: AnalysisReport | null;
   isLoadingReport: boolean;
-  activeTasks: TaskInfo[];
   markdownDrawerOpen: boolean;
   configuredStockList: string[];
   futuStockItems: FutuStockListItem[];
@@ -686,10 +683,6 @@ export interface StockPoolState {
   submitBatchAnalysis: (options: SubmitBatchAnalysisOptions) => Promise<void>;
   getStockListCandidates: (listId?: string) => StockListCandidate[];
   setNotify: (notify: boolean) => void;
-  syncTaskCreated: (task: TaskInfo) => void;
-  syncTaskUpdated: (task: TaskInfo) => void;
-  syncTaskFailed: (task: TaskInfo) => void;
-  removeTask: (taskId: string) => void;
   loadHomePanels: () => Promise<void>;
   refreshHomePanels: (silent?: boolean) => Promise<void>;
   selectStockList: (listId: string) => Promise<void>;
@@ -866,7 +859,8 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
 
     const requestId = ++analyzeRequestSeq;
     try {
-      await analysisApi.analyzeAsync({
+      const acceptedAt = new Date().toISOString();
+      const acceptedResponse = await analysisApi.analyzeAsync({
         stockCode: normalizedStockCode,
         reportType: 'detailed',
         stockName,
@@ -874,6 +868,21 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
         selectionSource,
         notify,
       });
+
+      if ('taskId' in acceptedResponse) {
+        useTaskManagerStore.getState().upsertAnalysisTask({
+          taskId: acceptedResponse.taskId,
+          stockCode: normalizedStockCode,
+          stockName,
+          status: acceptedResponse.status,
+          progress: 0,
+          message: acceptedResponse.message || '分析任务已加入队列',
+          reportType: 'detailed',
+          createdAt: acceptedAt,
+          originalQuery: originalQuery || stockCodeInput,
+          selectionSource,
+        });
+      }
 
       if (requestId !== analyzeRequestSeq) {
         return;
@@ -929,6 +938,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
 
     const requestId = ++analyzeRequestSeq;
     try {
+      const acceptedAt = new Date().toISOString();
       const result = await analysisApi.analyzeAsync({
         stockCodes,
         reportType: 'detailed',
@@ -944,6 +954,20 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
       if ('accepted' in result) {
         const acceptedCount = result.accepted.length;
         const duplicateCount = result.duplicates.length;
+
+        result.accepted.forEach((task) => {
+          useTaskManagerStore.getState().upsertAnalysisTask({
+            taskId: task.taskId,
+            stockCode: task.stockCode,
+            status: task.status,
+            progress: 0,
+            message: task.message || '分析任务已加入队列',
+            reportType: 'detailed',
+            createdAt: acceptedAt,
+            originalQuery: preserveBatchMetadata ? options.originalQuery : undefined,
+            selectionSource: preserveBatchMetadata ? selectionSource : undefined,
+          });
+        });
 
         if (duplicateCount > 0) {
           const suffix = acceptedCount > 0
@@ -987,38 +1011,6 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
   getStockListCandidates: (listId) => {
     const state = get();
     return getStockListCandidatesById(state, listId ?? state.activeStockListId);
-  },
-
-  syncTaskCreated: (task) => {
-    if (dismissedTaskIds.has(task.taskId)) {
-      return;
-    }
-    if (get().activeTasks.some((item) => item.taskId === task.taskId)) {
-      return;
-    }
-    set({ activeTasks: [...get().activeTasks, task] });
-  },
-
-  syncTaskUpdated: (task) => {
-    if (dismissedTaskIds.has(task.taskId)) {
-      return;
-    }
-    const nextTasks = [...get().activeTasks];
-    const index = nextTasks.findIndex((item) => item.taskId === task.taskId);
-    if (index >= 0) {
-      nextTasks[index] = task;
-      set({ activeTasks: nextTasks });
-    }
-  },
-
-  syncTaskFailed: (task) => {
-    get().syncTaskUpdated(task);
-    set({ error: getParsedApiError(task.error || '分析失败') });
-  },
-
-  removeTask: (taskId) => {
-    dismissedTaskIds.add(taskId);
-    set({ activeTasks: get().activeTasks.filter((task) => task.taskId !== taskId) });
   },
 
   loadHomePanels: async () => {
@@ -1134,7 +1126,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
     reportFileRequestSeq = 0;
     reportRequestSeq = 0;
     analyzeRequestSeq = 0;
-    dismissedTaskIds.clear();
+    useTaskManagerStore.getState().clear();
     set({ ...createInitialState() });
   },
 }));

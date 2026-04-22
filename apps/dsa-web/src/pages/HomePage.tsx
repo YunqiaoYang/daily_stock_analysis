@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ApiErrorAlert, ConfirmDialog, Button, EmptyState, InlineAlert } from '../components/common';
 import { DashboardStateBlock } from '../components/dashboard';
@@ -13,7 +13,9 @@ import { HistoryList } from '../components/history';
 import { ReportMarkdown, ReportSummary } from '../components/report';
 import { TaskPanel } from '../components/tasks';
 import { useDashboardLifecycle, useHomeDashboardState } from '../hooks';
+import { useTaskManagerStore } from '../stores';
 import { buildFutuGroupListId, type StockListCandidate } from '../stores/stockPoolStore';
+import type { TaskInfo } from '../types/analysis';
 import { filterCodesByMarket, normalizeCodes } from '../utils/stockMarket';
 import { getReportText, normalizeReportLanguage } from '../utils/reportLanguage';
 
@@ -41,7 +43,6 @@ const HomePage: React.FC = () => {
     hasMore,
     selectedReport,
     isLoadingReport,
-    activeTasks,
     markdownDrawerOpen,
     configuredStockList,
     futuStockGroups,
@@ -71,10 +72,6 @@ const HomePage: React.FC = () => {
     submitBatchAnalysis,
     notify,
     setNotify,
-    syncTaskCreated,
-    syncTaskUpdated,
-    syncTaskFailed,
-    removeTask,
     openMarkdownDrawer,
     closeMarkdownDrawer,
     loadHomePanels,
@@ -87,6 +84,8 @@ const HomePage: React.FC = () => {
     getStockListCandidates,
     selectedIds,
   } = useHomeDashboardState();
+  const handledAnalysisTaskMarkersRef = useRef<Record<string, string>>({});
+  const managedTasks = useTaskManagerStore((state) => state.tasks);
 
   useEffect(() => {
     document.title = '每日选股分析 - DSA';
@@ -98,13 +97,57 @@ const HomePage: React.FC = () => {
   useDashboardLifecycle({
     loadInitialHistory,
     refreshHistory,
-    refreshHomePanels,
-    focusLatestHistoryByStock,
-    syncTaskCreated,
-    syncTaskUpdated,
-    syncTaskFailed,
-    removeTask,
   });
+
+  const activeAnalysisTasks = useMemo<TaskInfo[]>(() => (
+    managedTasks
+      .filter((task) => task.taskType === 'analysis' && (task.status === 'pending' || task.status === 'processing'))
+      .map((task) => ({
+        taskId: task.taskId,
+        stockCode: task.stockCode || '',
+        stockName: task.stockName,
+        status: task.status,
+        progress: task.progress,
+        message: task.message,
+        reportType: task.reportType || 'detailed',
+        createdAt: task.createdAt,
+        startedAt: task.startedAt,
+        completedAt: task.completedAt,
+        error: task.error,
+        originalQuery: typeof task.metadata.originalQuery === 'string' ? task.metadata.originalQuery : undefined,
+        selectionSource: typeof task.metadata.selectionSource === 'string' ? task.metadata.selectionSource : undefined,
+      }))
+  ), [managedTasks]);
+
+  useEffect(() => {
+    const completedTasks = managedTasks.filter((task) => task.taskType === 'analysis' && task.status === 'completed' && task.stockCode);
+    if (completedTasks.length === 0) {
+      return;
+    }
+
+    const newlyCompletedTasks = completedTasks.filter((task) => {
+      const marker = `${task.status}:${task.completedAt ?? ''}:${task.progress}`;
+      if (handledAnalysisTaskMarkersRef.current[task.taskId] === marker) {
+        return false;
+      }
+      handledAnalysisTaskMarkersRef.current[task.taskId] = marker;
+      return true;
+    });
+
+    if (newlyCompletedTasks.length === 0) {
+      return;
+    }
+
+    void (async () => {
+      await refreshHistory(true);
+      await refreshHomePanels(true);
+      for (const task of newlyCompletedTasks) {
+        if (task.stockCode) {
+          await focusLatestHistoryByStock(task.stockCode);
+        }
+      }
+    })();
+  }, [managedTasks, refreshHistory, refreshHomePanels, focusLatestHistoryByStock]);
 
   useEffect(() => {
     void loadHomePanels();
@@ -304,7 +347,7 @@ const HomePage: React.FC = () => {
   const sidebarContent = useMemo(
     () => (
       <div className="flex min-h-0 h-full flex-col gap-3 overflow-hidden">
-        <TaskPanel tasks={activeTasks} />
+        <TaskPanel tasks={activeAnalysisTasks} />
         <HistoryList
           items={historyItems}
           isLoading={isLoadingHistory}
@@ -323,7 +366,7 @@ const HomePage: React.FC = () => {
       </div>
     ),
     [
-      activeTasks,
+      activeAnalysisTasks,
       hasMore,
       historyItems,
       isDeletingHistory,

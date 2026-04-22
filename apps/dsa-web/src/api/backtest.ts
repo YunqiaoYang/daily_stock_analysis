@@ -7,6 +7,7 @@ import type {
   BacktestResultItem,
   PerformanceMetrics,
 } from '../types/backtest';
+import type { OperationTaskAccepted } from '../types/taskManager';
 
 // ============ API ============
 
@@ -14,10 +15,11 @@ export const backtestApi = {
   /**
    * Trigger backtest evaluation
    */
-  run: async (params: BacktestRunRequest = {}): Promise<BacktestRunResponse> => {
+  run: async (params: BacktestRunRequest = {}): Promise<BacktestRunResponse | OperationTaskAccepted> => {
     const requestData: Record<string, unknown> = {};
     if (params.code) requestData.code = params.code;
     if (params.force) requestData.force = params.force;
+    if (params.asyncMode) requestData.async_mode = params.asyncMode;
     if (params.evalWindowDays) requestData.eval_window_days = params.evalWindowDays;
     if (params.minAgeDays != null) requestData.min_age_days = params.minAgeDays;
     if (params.limit) requestData.limit = params.limit;

@@ -8,6 +8,7 @@
 export interface BacktestRunRequest {
   code?: string;
   force?: boolean;
+  asyncMode?: boolean;
   evalWindowDays?: number;
   minAgeDays?: number;
   limit?: number;

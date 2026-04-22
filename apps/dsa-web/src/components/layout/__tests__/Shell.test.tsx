@@ -18,6 +18,10 @@ vi.mock('../../../stores/agentChatStore', () => ({
     selector({ completionBadge: true }),
 }));
 
+vi.mock('../../tasks', () => ({
+  TaskManagerDock: () => <div data-testid="task-manager-dock" />,
+}));
+
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,

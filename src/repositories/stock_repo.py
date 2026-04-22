@@ -14,7 +14,7 @@ from datetime import date
 from typing import Optional, List, Dict, Any
 
 import pandas as pd
-from sqlalchemy import and_, desc, select
+from sqlalchemy import and_, desc, func, select
 
 from src.storage import DatabaseManager, StockDaily
 
@@ -159,3 +159,17 @@ class StockRepository:
                 .limit(eval_window_days)
             ).scalars().all()
             return list(rows)
+
+    def list_codes(self, min_rows: int = 20, limit: Optional[int] = None) -> List[str]:
+        """List stock codes that have at least ``min_rows`` local history rows."""
+        with self.db.get_session() as session:
+            stmt = (
+                select(StockDaily.code, func.count(StockDaily.id).label("row_count"))
+                .group_by(StockDaily.code)
+                .having(func.count(StockDaily.id) >= max(1, int(min_rows)))
+                .order_by(desc("row_count"), StockDaily.code)
+            )
+            if limit is not None:
+                stmt = stmt.limit(max(1, int(limit)))
+            rows = session.execute(stmt).all()
+            return [str(row.code) for row in rows if getattr(row, "code", None)]

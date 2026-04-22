@@ -49,6 +49,16 @@ describe('SidebarNav', () => {
     expect(screen.queryByTestId('chat-completion-badge')).not.toBeInTheDocument();
   });
 
+  it('renders the screener navigation entry', () => {
+    render(
+      <MemoryRouter initialEntries={['/screener']}>
+        <SidebarNav />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole('link', { name: '选股' })).toBeInTheDocument();
+  });
+
   it('renders the collapsed theme toggle variant when the sidebar is collapsed', () => {
     render(
       <MemoryRouter initialEntries={['/']}>

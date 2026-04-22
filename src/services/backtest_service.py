@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import and_, select
 
@@ -35,6 +35,7 @@ class BacktestService:
         eval_window_days: Optional[int] = None,
         min_age_days: Optional[int] = None,
         limit: int = 200,
+        progress_callback: Optional[Callable[[int, Optional[str]], None]] = None,
     ) -> Dict[str, Any]:
         config = get_config()
 
@@ -61,6 +62,12 @@ class BacktestService:
             force=force,
         )
 
+        if progress_callback:
+            progress_callback(
+                8,
+                f"已加载 {len(candidates)} 条候选分析记录，准备执行回测",
+            )
+
         processed = 0
         completed = 0
         insufficient = 0
@@ -69,7 +76,8 @@ class BacktestService:
 
         results_to_save: List[BacktestResult] = []
 
-        for analysis in candidates:
+        total_candidates = len(candidates)
+        for index, analysis in enumerate(candidates, start=1):
             processed += 1
             touched_codes.add(analysis.code)
 
@@ -192,8 +200,14 @@ class BacktestService:
                     )
                 )
 
+            if progress_callback and total_candidates > 0:
+                progress = 8 + int(index / total_candidates * 80)
+                progress_callback(progress, f"正在回测 {analysis.code}（{index}/{total_candidates}）")
+
         saved = 0
         if results_to_save:
+            if progress_callback:
+                progress_callback(92, "正在写入回测结果与汇总")
             saved = self.repo.save_results_batch(results_to_save, replace_existing=force)
 
         if saved:
@@ -202,6 +216,9 @@ class BacktestService:
                 eval_window_days=int(eval_window_days),
                 engine_version=str(engine_version),
             )
+
+        if progress_callback:
+            progress_callback(98, "回测已完成，正在整理结果")
 
         return {
             "processed": processed,

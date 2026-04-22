@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [新功能] 多 timeframe 分析 — `StockTrendAnalyzer.analyze()` 新增 `weekly_df` 参数，支持周线趋势确认，只有周线趋势向好时日线买入信号才更可靠。
 - [新功能] KDJ 随机指标 — 新增 KDJ（9,3,3）计算和分析逻辑，支持金叉、死叉、超买、超卖信号判断。
 - [新功能] 布林带（Bollinger Bands）— 新增布林带（20日周期，2倍标准差）计算和分析，支持突破上轨、跌破下轨、收窄突破在即等信号。
+- [新功能] 多策略选股系统（MVP）— 新增 `src/services/stock_screener_service.py` 与 `/api/v1/screener/run`，支持 `超短线 / 短线 / 长线 / 热点 / 热门 / 低估值` 六类策略，并可按 `A股 / 港股 / 美股` 及 `自定义股票池 / 富途自选 / STOCK_LIST / 本地历史池` 运行筛选，返回量化因子、风险点与新闻证据。
+- [新功能] 新增通用后台任务队列 `src/services/operation_task_queue.py` 与 `/api/v1/tasks`、`/api/v1/tasks/{task_id}`、`/api/v1/tasks/stream` 接口，统一承载回测与选股后台任务，并支持实时进度查询。
+- [改进] Web 工作台新增 `/screener` 多策略选股页和侧边导航入口，支持在前端直接配置策略、市场、股票池和新闻参数，并以可视化榜单展示评分、风险和新闻证据。
+- [改进] Web 壳层新增全局 `任务中心` 浮动入口，分析 / 选股 / 回测任务现在可在后台持续运行，即使切换不同页面也不会中断，并可统一查看状态、进度和最近结果。
+- [改进] `/api/v1/screener/run` 与 `/api/v1/backtest/run` 新增 `async_mode`，Web 选股页和回测页默认改为后台提交模式，提交后页面立即恢复可交互状态。
+- [改进] 首页分析任务卡片现在也复用全局 `任务中心` 状态源；Home 工作台不再维护独立分析任务流，切页、刷新和工作台重置都不会与全局后台任务状态分叉。
+- [修复] `/api/v1/tasks/stream` 在 SSE 重连后现在会先补发当前任务快照，再继续订阅实时事件；断线期间已完成或失败的回测/选股任务会被正确追平到前端任务中心。
 - [修复] Web 仪表盘现在会在空自选/监控列表下正确显示空历史状态，并让 `--schedule` 进程在运行中感知价格监控开关变化；报告文件浏览也统一读取 `REPORT_DIR` 实际输出目录，不再依赖启动时工作目录。
 - [改进] 首页日志卡片现在会新开独立日志查看页展示完整 Markdown 内容；首页“自选股”列表也会优先读取富途自选股与自定义分组，读取失败时再回退 `STOCK_LIST`。
 - [改进] 首页分析入口现在支持基于当前股票列表一键批量提交分析，也支持先勾选列表中的部分股票后再批量分析。
@@ -50,8 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] Web 设置页新增“价格监控”专用卡片，可直接编辑监控配置，并查看当前进程的后台监控状态、最近轮询时间和当前规则预览。
 - [修复] 历史详情接口补回 `/api/v1/history/detail/{id}` 兼容别名，避免旧版 Web 静态资源仍请求旧路径时持续返回 404。
 - [文档] 新增 `docs/price-monitor-runbook.md`，补充前端与后台价格监控的启动方式、首跑分析行为和 `--no-run-immediately` 的使用说明。
+- [文档] `docs/full-guide.md` 补充了后台任务中心、`/api/v1/tasks*` 接口以及选股 / 回测 `async_mode` 的使用说明。
 - [文档] `.env.example`、`README.md`、`docs/README_EN.md`、`docs/full-guide.md`、`docs/full-guide_EN.md` 同步补充后台价格监控的配置项、运行命令与通知复用说明。
 - [测试] 新增价格监控规则生成、调度模式接线与规则热同步的回归测试，覆盖 `--price-monitor-only` 与 `--schedule` 模式下的后台任务注册行为。
+- [测试] 新增回测 / 选股后台任务受理接口回归测试，以及 Web 任务中心 store、回测页和选股页后台任务联动测试。
+- [测试] 补充 Home 工作台、`stockPoolStore` 与 `useDashboardLifecycle` 的前端回归测试，覆盖分析任务统一接入全局任务中心后的状态收口行为。
+- [测试] 新增后台任务 SSE 快照补偿接口测试，以及回测页“提交后修改筛选条件再完成”的前端回归测试，覆盖任务重连与异步完成参数错位场景。
 - [新功能] Web 首页工作台支持按 `全部 / A股 / 港股 / 美股 / 自选股 / 监控中` 与前端本地自定义列表切换历史视图，并新增可直接浏览 `reports/*.md` 的 Markdown 报告文件面板。
 - [改进] 历史接口 `GET /api/v1/history` 新增 `stock_codes` 多代码筛选，后端同时补充 `GET /api/v1/history/report-files` 与 `GET /api/v1/history/report-files/{filename}` 供前端直接读取 `reports/` 目录中的 Markdown 报告。
 - [改进] Web 首页新增“可立刻操作”栏目，联动价格监控状态接口并优先展示已触发或接近触发的买点、止盈、止损项目，可直接跳转到对应股票的最新历史报告。

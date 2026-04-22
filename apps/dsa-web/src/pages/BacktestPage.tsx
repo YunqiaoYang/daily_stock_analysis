@@ -1,20 +1,33 @@
 import type React from 'react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Check, Minus, X } from 'lucide-react';
 import { backtestApi } from '../api/backtest';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
-import { ApiErrorAlert, Card, Badge, EmptyState, Pagination, StatusDot, Tooltip } from '../components/common';
+import { ApiErrorAlert, Card, Badge, EmptyState, InlineAlert, Pagination, StatusDot, Tooltip } from '../components/common';
+import { useTaskManagerStore } from '../stores/taskManagerStore';
 import type {
   BacktestResultItem,
   BacktestRunResponse,
   PerformanceMetrics,
 } from '../types/backtest';
+import type { OperationTaskAccepted } from '../types/taskManager';
 
 const BACKTEST_INPUT_CLASS =
   'input-surface input-focus-glow h-11 w-full rounded-xl border bg-transparent px-4 text-sm transition-all focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
 const BACKTEST_COMPACT_INPUT_CLASS =
   'input-surface input-focus-glow h-10 rounded-xl border bg-transparent px-3 py-2 text-xs transition-all focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
+
+function isOperationTaskAccepted(
+  value: BacktestRunResponse | OperationTaskAccepted,
+): value is OperationTaskAccepted {
+  return Boolean(value) && typeof value === 'object' && 'taskId' in value;
+}
+
+type SubmittedBacktestFilters = {
+  code?: string;
+  evalWindowDays?: number;
+};
 
 // ============ Helpers ============
 
@@ -158,6 +171,10 @@ const BacktestPage: React.FC = () => {
   const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
   const [runError, setRunError] = useState<ParsedApiError | null>(null);
   const [pageError, setPageError] = useState<ParsedApiError | null>(null);
+  const [submittedTaskId, setSubmittedTaskId] = useState<string | null>(null);
+  const [submittedFilters, setSubmittedFilters] = useState<SubmittedBacktestFilters | null>(null);
+  const handledTaskMarkerRef = useRef<string | null>(null);
+  const upsertOperationTask = useTaskManagerStore((state) => state.upsertOperationTask);
 
   // Results state
   const [results, setResults] = useState<BacktestResultItem[]>([]);
@@ -170,6 +187,11 @@ const BacktestPage: React.FC = () => {
   const [overallPerf, setOverallPerf] = useState<PerformanceMetrics | null>(null);
   const [stockPerf, setStockPerf] = useState<PerformanceMetrics | null>(null);
   const [isLoadingPerf, setIsLoadingPerf] = useState(false);
+  const submittedTask = useTaskManagerStore((state) => (
+    submittedTaskId
+      ? state.tasks.find((task) => task.taskId === submittedTaskId) ?? null
+      : null
+  ));
 
   // Fetch results
   const fetchResults = useCallback(async (page = 1, code?: string, windowDays?: number) => {
@@ -231,25 +253,63 @@ const BacktestPage: React.FC = () => {
     setIsRunning(true);
     setRunResult(null);
     setRunError(null);
+    setSubmittedTaskId(null);
+    setSubmittedFilters(null);
     try {
       const code = codeFilter.trim() || undefined;
       const evalWindowDays = evalDays ? parseInt(evalDays, 10) : undefined;
+      const nextSubmittedFilters = { code, evalWindowDays };
       const response = await backtestApi.run({
         code,
         force: forceRerun || undefined,
+        asyncMode: true,
         minAgeDays: forceRerun ? 0 : undefined,
         evalWindowDays,
       });
-      setRunResult(response);
-      // Refresh data with same eval_window_days
-      fetchResults(1, codeFilter.trim() || undefined, evalWindowDays);
-      fetchPerformance(codeFilter.trim() || undefined, evalWindowDays);
+      if (isOperationTaskAccepted(response)) {
+        handledTaskMarkerRef.current = null;
+        upsertOperationTask(response);
+        setSubmittedTaskId(response.taskId);
+        setSubmittedFilters(nextSubmittedFilters);
+      } else {
+        setRunResult(response);
+        fetchResults(1, nextSubmittedFilters.code, nextSubmittedFilters.evalWindowDays);
+        fetchPerformance(nextSubmittedFilters.code, nextSubmittedFilters.evalWindowDays);
+      }
     } catch (err) {
       setRunError(getParsedApiError(err));
     } finally {
       setIsRunning(false);
     }
   };
+
+  useEffect(() => {
+    if (!submittedTask) {
+      return;
+    }
+
+    const marker = `${submittedTask.taskId}:${submittedTask.status}:${submittedTask.completedAt ?? ''}`;
+    if (handledTaskMarkerRef.current === marker) {
+      return;
+    }
+
+    if (submittedTask.status !== 'completed') {
+      if (submittedTask.status === 'failed') {
+        handledTaskMarkerRef.current = marker;
+      }
+      return;
+    }
+
+    handledTaskMarkerRef.current = marker;
+    if (submittedTask.result && !isOperationTaskAccepted(submittedTask.result as BacktestRunResponse | OperationTaskAccepted)) {
+      setRunResult(submittedTask.result as BacktestRunResponse);
+    }
+
+    const code = submittedFilters?.code;
+    const evalWindowDays = submittedFilters?.evalWindowDays;
+    void fetchResults(1, code, evalWindowDays);
+    void fetchPerformance(code, evalWindowDays);
+  }, [submittedTask, submittedFilters, fetchPerformance, fetchResults]);
 
   // Filter by code
   const handleFilter = () => {
@@ -345,6 +405,35 @@ const BacktestPage: React.FC = () => {
         )}
         {runError && (
           <ApiErrorAlert error={runError} className="mt-2 max-w-4xl" />
+        )}
+        {submittedTask && (
+          <InlineAlert
+            className="mt-2 max-w-4xl"
+            title={
+              submittedTask.status === 'completed'
+                ? '后台回测已完成'
+                : submittedTask.status === 'failed'
+                  ? '后台回测失败'
+                  : '后台回测进行中'
+            }
+            variant={
+              submittedTask.status === 'completed'
+                ? 'success'
+                : submittedTask.status === 'failed'
+                  ? 'danger'
+                  : 'info'
+            }
+            message={
+              <span>
+                {submittedTask.error || submittedTask.message || '任务正在后台执行。'}
+                {' '}
+                当前进度 {submittedTask.progress}%。
+                {submittedTask.status === 'pending' || submittedTask.status === 'processing'
+                  ? ' 现在可以切换到别的页面，任务会继续运行。'
+                  : ''}
+              </span>
+            }
+          />
         )}
       </header>
 

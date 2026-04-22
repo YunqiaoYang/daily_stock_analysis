@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { historyApi } from '../../api/history';
 import { useStockPoolStore } from '../stockPoolStore';
+import { useTaskManagerStore } from '../taskManagerStore';
 
 vi.mock('../../api/history', () => ({
   historyApi: {
@@ -65,6 +66,7 @@ describe('stockPoolStore', () => {
     vi.clearAllMocks();
     localStorage.clear();
     useStockPoolStore.getState().resetDashboardState();
+    useTaskManagerStore.getState().clear();
   });
 
   it('loads initial history and auto-selects the first report', async () => {
@@ -197,7 +199,6 @@ describe('stockPoolStore', () => {
   it('accepts HK suffix codes from autocomplete without local validation errors', async () => {
     vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
       taskId: 'task-hk-1',
-      stockCode: '00700.HK',
       status: 'pending',
       message: 'accepted',
     } as never);
@@ -220,6 +221,8 @@ describe('stockPoolStore', () => {
       selectionSource: 'autocomplete',
       notify: true,
     });
+    expect(useTaskManagerStore.getState().tasks[0]?.taskId).toBe('task-hk-1');
+    expect(useTaskManagerStore.getState().tasks[0]?.stockCode).toBe('00700.HK');
   });
 
   it('supports batch analysis for a selected stock list', async () => {
@@ -244,6 +247,7 @@ describe('stockPoolStore', () => {
       notify: true,
     });
     expect(useStockPoolStore.getState().isAnalyzing).toBe(false);
+    expect(useTaskManagerStore.getState().tasks).toHaveLength(2);
   });
 
   it('skips invalid batch entries instead of failing the whole request', async () => {
@@ -343,116 +347,30 @@ describe('stockPoolStore', () => {
     expect(state.currentPage).toBe(1);
   });
 
-  it('tracks task lifecycle updates and resets all dashboard state', () => {
-    const pendingTask = {
+  it('resets dashboard state and clears the global task manager', () => {
+    useTaskManagerStore.getState().upsertAnalysisTask({
       taskId: 'task-1',
       stockCode: '600519',
       stockName: '贵州茅台',
-      status: 'pending' as const,
-      progress: 0,
-      reportType: 'detailed',
-      createdAt: '2026-03-18T08:00:00Z',
-    };
-
-    useStockPoolStore.getState().syncTaskCreated(pendingTask);
-    useStockPoolStore.getState().syncTaskUpdated({
-      ...pendingTask,
       status: 'processing',
       progress: 60,
+      reportType: 'detailed',
+      createdAt: '2026-03-18T08:00:00Z',
     });
-
-    let state = useStockPoolStore.getState();
-    expect(state.activeTasks).toHaveLength(1);
-    expect(state.activeTasks[0].status).toBe('processing');
-
-    useStockPoolStore.getState().removeTask('task-1');
-    state = useStockPoolStore.getState();
-    expect(state.activeTasks).toHaveLength(0);
 
     useStockPoolStore.setState({
       query: 'AAPL',
       selectedHistoryIds: [1],
       selectedReport: historyReport,
       markdownDrawerOpen: true,
-      activeTasks: [
-        {
-          ...pendingTask,
-          taskId: 'task-2',
-          status: 'processing',
-          progress: 80,
-        },
-      ],
     });
 
     useStockPoolStore.getState().resetDashboardState();
-    state = useStockPoolStore.getState();
-    expect(state.activeTasks).toHaveLength(0);
+    const state = useStockPoolStore.getState();
     expect(state.query).toBe('');
     expect(state.selectedHistoryIds).toHaveLength(0);
     expect(state.selectedReport).toBeNull();
     expect(state.markdownDrawerOpen).toBe(false);
-  });
-
-  it('ignores late task updates after a task has been removed', () => {
-    const pendingTask = {
-      taskId: 'task-1',
-      stockCode: '600519',
-      stockName: '贵州茅台',
-      status: 'pending' as const,
-      progress: 0,
-      reportType: 'detailed',
-      createdAt: '2026-03-18T08:00:00Z',
-    };
-
-    useStockPoolStore.getState().syncTaskCreated(pendingTask);
-    useStockPoolStore.getState().removeTask('task-1');
-    useStockPoolStore.getState().syncTaskUpdated({
-      ...pendingTask,
-      status: 'processing',
-      progress: 35,
-    });
-    useStockPoolStore.getState().syncTaskCreated(pendingTask);
-
-    expect(useStockPoolStore.getState().activeTasks).toHaveLength(0);
-  });
-
-  it('ignores unknown task updates after dashboard reset', () => {
-    const pendingTask = {
-      taskId: 'task-1',
-      stockCode: '600519',
-      stockName: '贵州茅台',
-      status: 'pending' as const,
-      progress: 0,
-      reportType: 'detailed',
-      createdAt: '2026-03-18T08:00:00Z',
-    };
-
-    useStockPoolStore.getState().syncTaskCreated(pendingTask);
-    useStockPoolStore.getState().resetDashboardState();
-    useStockPoolStore.getState().syncTaskUpdated({
-      ...pendingTask,
-      status: 'processing',
-      progress: 35,
-    });
-
-    const state = useStockPoolStore.getState();
-    expect(state.activeTasks).toHaveLength(0);
-  });
-
-  it('does not backfill unknown failed tasks from SSE updates', () => {
-    useStockPoolStore.getState().syncTaskFailed({
-      taskId: 'task-404',
-      stockCode: 'AAPL',
-      stockName: 'Apple',
-      status: 'failed',
-      progress: 100,
-      reportType: 'detailed',
-      createdAt: '2026-03-18T08:00:00Z',
-      error: '分析失败',
-    });
-
-    const state = useStockPoolStore.getState();
-    expect(state.activeTasks).toHaveLength(0);
-    expect(state.error).toBeTruthy();
+    expect(useTaskManagerStore.getState().tasks).toHaveLength(0);
   });
 });

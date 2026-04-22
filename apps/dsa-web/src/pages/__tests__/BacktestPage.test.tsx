@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import BacktestPage from '../BacktestPage';
+import { useTaskManagerStore } from '../../stores/taskManagerStore';
 
 const {
   mockGetResults,
@@ -50,6 +51,7 @@ const basePerformance = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useTaskManagerStore.getState().clear();
   mockGetOverallPerformance.mockResolvedValue(basePerformance);
   mockGetStockPerformance.mockResolvedValue(null);
   mockGetResults.mockResolvedValue({
@@ -75,11 +77,15 @@ beforeEach(() => {
     ],
   });
   mockRun.mockResolvedValue({
-    processed: 1,
-    saved: 1,
-    completed: 1,
-    insufficient: 0,
-    errors: 0,
+    taskId: 'task-backtest-1',
+    taskType: 'backtest',
+    title: '回测任务 · TSLA',
+    status: 'pending',
+    message: '任务已加入后台队列',
+    metadata: {
+      code: 'TSLA',
+      evalWindowDays: 15,
+    },
   });
 });
 
@@ -123,7 +129,7 @@ describe('BacktestPage', () => {
     });
   });
 
-  it('runs a backtest and refreshes results using the shared filter values', async () => {
+  it('submits backtest to the background queue and refreshes when the task completes', async () => {
     render(<BacktestPage />);
 
     const filterInput = await screen.findByPlaceholderText('Filter by stock code (leave empty for all)');
@@ -137,8 +143,36 @@ describe('BacktestPage', () => {
       expect(mockRun).toHaveBeenCalledWith({
         code: 'TSLA',
         force: undefined,
+        asyncMode: true,
         minAgeDays: undefined,
         evalWindowDays: 15,
+      });
+    });
+
+    expect(await screen.findByText('后台回测进行中')).toBeInTheDocument();
+
+    act(() => {
+      useTaskManagerStore.getState().upsertOperationTask({
+        taskId: 'task-backtest-1',
+        taskType: 'backtest',
+        title: '回测任务 · TSLA',
+        status: 'completed',
+        progress: 100,
+        message: '回测已完成，正在整理结果',
+        metadata: {
+          code: 'TSLA',
+          evalWindowDays: 15,
+        },
+        createdAt: '2026-04-22T10:00:00',
+        startedAt: '2026-04-22T10:00:02',
+        completedAt: '2026-04-22T10:00:20',
+        result: {
+          processed: 1,
+          saved: 1,
+          completed: 1,
+          insufficient: 0,
+          errors: 0,
+        },
       });
     });
 
@@ -154,5 +188,65 @@ describe('BacktestPage', () => {
 
     expect(await screen.findByText('Processed:')).toBeInTheDocument();
     expect(screen.getByText('Saved:')).toBeInTheDocument();
+    expect(screen.getByText('后台回测已完成')).toBeInTheDocument();
+  });
+
+  it('keeps using the submitted filters when the form changes before async completion', async () => {
+    render(<BacktestPage />);
+
+    const filterInput = await screen.findByPlaceholderText('Filter by stock code (leave empty for all)');
+    const windowInput = screen.getByPlaceholderText('10');
+
+    fireEvent.change(filterInput, { target: { value: 'tsla' } });
+    fireEvent.change(windowInput, { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Backtest' }));
+
+    await waitFor(() => {
+      expect(mockRun).toHaveBeenCalledWith({
+        code: 'TSLA',
+        force: undefined,
+        asyncMode: true,
+        minAgeDays: undefined,
+        evalWindowDays: 15,
+      });
+    });
+
+    fireEvent.change(filterInput, { target: { value: 'aapl' } });
+    fireEvent.change(windowInput, { target: { value: '20' } });
+
+    act(() => {
+      useTaskManagerStore.getState().upsertOperationTask({
+        taskId: 'task-backtest-1',
+        taskType: 'backtest',
+        title: '回测任务 · TSLA',
+        status: 'completed',
+        progress: 100,
+        message: '回测已完成，正在整理结果',
+        metadata: {
+          code: 'TSLA',
+          evalWindowDays: 15,
+        },
+        createdAt: '2026-04-22T10:00:00',
+        startedAt: '2026-04-22T10:00:02',
+        completedAt: '2026-04-22T10:00:20',
+        result: {
+          processed: 1,
+          saved: 1,
+          completed: 1,
+          insufficient: 0,
+          errors: 0,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockGetResults).toHaveBeenLastCalledWith({
+        code: 'TSLA',
+        evalWindowDays: 15,
+        page: 1,
+        limit: 20,
+      });
+      expect(mockGetStockPerformance).toHaveBeenLastCalledWith('TSLA', 15);
+    });
   });
 });

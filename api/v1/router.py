@@ -11,7 +11,19 @@ API v1 路由聚合
 
 from fastapi import APIRouter
 
-from api.v1.endpoints import analysis, auth, history, stocks, backtest, system_config, agent, usage, portfolio
+from api.v1.endpoints import (
+    analysis,
+    auth,
+    history,
+    stocks,
+    backtest,
+    tasks,
+    system_config,
+    agent,
+    usage,
+    portfolio,
+    screener,
+)
 
 # 创建 v1 版本主路由
 router = APIRouter(prefix="/api/v1")
@@ -32,6 +44,12 @@ router.include_router(
     analysis.router,
     prefix="/analysis",
     tags=["Analysis"]
+)
+
+router.include_router(
+    tasks.router,
+    prefix="/tasks",
+    tags=["Tasks"]
 )
 
 router.include_router(
@@ -68,4 +86,10 @@ router.include_router(
     portfolio.router,
     prefix="/portfolio",
     tags=["Portfolio"]
+)
+
+router.include_router(
+    screener.router,
+    prefix="/screener",
+    tags=["Screener"]
 )
