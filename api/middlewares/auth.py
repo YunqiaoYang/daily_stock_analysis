@@ -12,6 +12,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from api.middlewares.request_id import ensure_request_id
 from src.auth import COOKIE_NAME, is_auth_enabled, verify_session
 
 logger = logging.getLogger(__name__)
@@ -53,12 +54,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         cookie_val = request.cookies.get(COOKIE_NAME)
         if not cookie_val or not verify_session(cookie_val):
+            request_id = ensure_request_id(request)
             return JSONResponse(
                 status_code=401,
                 content={
                     "error": "unauthorized",
                     "message": "Login required",
+                    "request_id": request_id,
                 },
+                headers={"X-Request-ID": request_id},
             )
 
         return await call_next(request)

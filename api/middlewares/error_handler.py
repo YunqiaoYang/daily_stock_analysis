@@ -18,6 +18,8 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from api.middlewares.request_id import ensure_request_id
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,9 +64,13 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
                 content={
                     "error": "internal_error",
                     "message": "服务器内部错误，请稍后重试",
+                    "request_id": ensure_request_id(request),
                     "detail": str(e) if logger.isEnabledFor(logging.DEBUG) else None
                 }
             )
+
+def _format_request_id(request: Request) -> str:
+    return ensure_request_id(request)
 
 
 def add_error_handlers(app) -> None:
@@ -82,8 +88,11 @@ def add_error_handlers(app) -> None:
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException):
         """处理 HTTP 异常"""
+        request_id = _format_request_id(request)
         # 如果 detail 已经是 ErrorResponse 格式的 dict，直接使用
         if isinstance(exc.detail, dict) and "error" in exc.detail and "message" in exc.detail:
+            if "request_id" not in exc.detail:
+                exc.detail = {**exc.detail, "request_id": request_id}
             return JSONResponse(
                 status_code=exc.status_code,
                 content=exc.detail
@@ -94,28 +103,33 @@ def add_error_handlers(app) -> None:
             content={
                 "error": "http_error",
                 "message": str(exc.detail) if exc.detail else "HTTP Error",
-                "detail": None
+                "detail": None,
+                "request_id": request_id,
             }
         )
     
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):
         """处理请求验证异常"""
+        request_id = _format_request_id(request)
         return JSONResponse(
             status_code=422,
             content={
                 "error": "validation_error",
                 "message": "请求参数验证失败",
-                "detail": exc.errors()
+                "detail": exc.errors(),
+                "request_id": request_id,
             }
         )
     
     @app.exception_handler(Exception)
     async def general_exception_handler(request: Request, exc: Exception):
         """处理通用异常"""
+        request_id = _format_request_id(request)
         logger.error(
             f"未处理的异常: {exc}\n"
             f"请求路径: {request.url.path}\n"
+            f"请求 ID: {request_id}\n"
             f"堆栈: {traceback.format_exc()}"
         )
         return JSONResponse(
@@ -123,6 +137,7 @@ def add_error_handlers(app) -> None:
             content={
                 "error": "internal_error",
                 "message": "服务器内部错误",
-                "detail": None
+                "detail": None,
+                "request_id": request_id,
             }
         )

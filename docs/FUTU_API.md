@@ -295,15 +295,46 @@ broker_queue = fetcher.get_broker_queue('HK00700')
 
 | 环境变量 | 说明 | 默认值 |
 |---------|------|--------|
+| `FUTU_ENABLED` | 是否启用 Futu 相关能力 | `false` |
 | `FUTU_HOST` | OpenD 主机地址 | `127.0.0.1` |
 | `FUTU_PORT` | OpenD 端口 | `11111` |
 | `FUTU_TRADE_PWD` | 交易密码 | - |
 | `FUTU_MARKET` | 默认市场 | `CN` |
+| `FUTU_TRADE_ENV` | 交易环境（`REAL`/`SIMULATE`） | `REAL` |
+| `FUTU_SECURITY_FIRM` | 券商枚举（可选，留空自动探测） | - |
 | `FUTU_QUOTE_PRIORITY` | 行情优先级 | `1` |
 
 ---
 
-### 7. 测试脚本
+### 7. Portfolio 持仓页同步
+
+`/portfolio` 页面现已支持把 Futu OpenD 当前账户状态直接同步进本地 portfolio 台账。
+
+**同步内容**：
+- 当前持仓：按“种子买入交易”写入 `portfolio_trades`
+- 当前现金：按“种子现金分录”写入 `portfolio_cash_ledger`，支持逐币种现金明细同步
+- 当前价格：写入 portfolio 专用报价缓存，不覆盖共享 `stock_daily`，仅供持仓页估值使用
+
+**同步方式**：
+- `POST /api/v1/portfolio/imports/futu/sync`
+- 页面提供：
+  - `立即同步 Futu`
+  - `开启自动同步`
+  - `保存基准币`（修改当前 portfolio 账户的计价基准币）
+
+**当前实现约束**：
+- 自动同步是**页面存活期间的轮询同步**，不是后台常驻守护进程
+- 为避免与手工台账事件双记账，目标账户必须是**专用 Futu 账户**
+- 若同步撞上 portfolio 账本写锁，接口会返回 `409 portfolio_busy`；页面级自动同步会保留轮询并在下个周期继续重试，手动同步也可直接重试
+- 若账户中已有手工 `trade / cash / corporate action` 事件，接口会拒绝覆盖同步
+- 当前仅同步 `LONG` 持仓；暂不覆盖做空仓位与新加坡市场持仓
+- 同步完成后，持仓页会额外展示 OpenD 返回的原始账户摘要（总资产 / 证券市值 / 逐币种现金明细），用于和本地台账口径对照
+- 切换到另一个具体账户时，页面会清空上一账户的 Futu 原始摘要与最近同步提示，避免把 OpenD 结果误挂到错误账户
+- 当 `/portfolio` 只有一个账户时，页面会直接允许同步、录入和删除修正，不再要求先切换出“全部账户”视图
+
+---
+
+### 8. 测试脚本
 
 ```bash
 # 基本测试
@@ -318,7 +349,7 @@ python scripts/test_futu_api.py --list-orders
 
 ---
 
-### 8. 代码示例
+### 9. 代码示例
 
 #### 连接 OpenD 并获取持仓
 

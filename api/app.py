@@ -30,9 +30,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from api.v1 import api_v1_router
 from api.middlewares.auth import add_auth_middleware
 from api.middlewares.error_handler import add_error_handlers
+from api.middlewares.request_id import add_request_id_middleware
 from api.v1.schemas.common import HealthResponse
 from src.services.system_config_service import SystemConfigService
 from src.services.task_queue import shutdown_task_queue_if_initialized
+from src.services.operation_task_queue import shutdown_operation_task_queue_if_initialized
 
 
 @asynccontextmanager
@@ -43,6 +45,7 @@ async def app_lifespan(app: FastAPI):
         yield
     finally:
         shutdown_task_queue_if_initialized(wait=False, cancel_futures=True)
+        shutdown_operation_task_queue_if_initialized(wait=False, cancel_futures=True)
         if hasattr(app.state, "system_config_service"):
             delattr(app.state, "system_config_service")
 
@@ -108,6 +111,7 @@ def create_app(static_dir: Optional[Path] = None) -> FastAPI:
     )
 
     add_auth_middleware(app)
+    add_request_id_middleware(app)
     
     # ============================================================
     # 注册路由
