@@ -50,6 +50,7 @@ class ErrorResponse(BaseModel):
     error: str = Field(..., description="错误类型", example="validation_error")
     message: str = Field(..., description="错误详情", example="请求参数错误")
     detail: Optional[Any] = Field(None, description="附加错误信息")
+    request_id: Optional[str] = Field(None, description="请求链路 ID")
     
     class Config:
         json_schema_extra = {

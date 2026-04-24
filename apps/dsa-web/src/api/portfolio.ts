@@ -4,6 +4,7 @@ import type {
   PortfolioAccountItem,
   PortfolioAccountCreateRequest,
   PortfolioAccountListResponse,
+  PortfolioAccountUpdateRequest,
   PortfolioCashLedgerCreateRequest,
   PortfolioCashLedgerListResponse,
   PortfolioCorporateActionCreateRequest,
@@ -12,6 +13,8 @@ import type {
   PortfolioDeleteResponse,
   PortfolioEventCreatedResponse,
   PortfolioFxRefreshResponse,
+  PortfolioFutuSyncRequest,
+  PortfolioFutuSyncResponse,
   PortfolioImportBrokerListResponse,
   PortfolioImportCommitResponse,
   PortfolioImportParseResponse,
@@ -114,6 +117,18 @@ export const portfolioApi = {
       market: payload.market,
       base_currency: payload.baseCurrency,
       owner_id: payload.ownerId,
+    });
+    return toCamelCase<PortfolioAccountItem>(response.data);
+  },
+
+  async updateAccount(accountId: number, payload: PortfolioAccountUpdateRequest): Promise<PortfolioAccountItem> {
+    const response = await apiClient.put<Record<string, unknown>>(`/api/v1/portfolio/accounts/${accountId}`, {
+      name: payload.name,
+      broker: payload.broker,
+      market: payload.market,
+      base_currency: payload.baseCurrency,
+      owner_id: payload.ownerId,
+      is_active: payload.isActive,
     });
     return toCamelCase<PortfolioAccountItem>(response.data);
   },
@@ -235,6 +250,14 @@ export const portfolioApi = {
   async listImportBrokers(): Promise<PortfolioImportBrokerListResponse> {
     const response = await apiClient.get<Record<string, unknown>>('/api/v1/portfolio/imports/csv/brokers');
     return toCamelCase<PortfolioImportBrokerListResponse>(response.data);
+  },
+
+  async syncFutuAccount(payload: PortfolioFutuSyncRequest): Promise<PortfolioFutuSyncResponse> {
+    const response = await apiClient.post<Record<string, unknown>>('/api/v1/portfolio/imports/futu/sync', {
+      account_id: payload.accountId,
+      as_of: payload.asOf,
+    });
+    return toCamelCase<PortfolioFutuSyncResponse>(response.data);
   },
 
   async parseCsvImport(broker: string, file: File): Promise<PortfolioImportParseResponse> {

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { historyApi } from '../../api/history';
+import { stocksApi } from '../../api/stocks';
+import { systemConfigApi } from '../../api/systemConfig';
 import { useStockPoolStore } from '../stockPoolStore';
 import { useTaskManagerStore } from '../taskManagerStore';
 
@@ -23,6 +25,19 @@ vi.mock('../../api/analysis', async () => {
     },
   };
 });
+
+vi.mock('../../api/systemConfig', () => ({
+  systemConfigApi: {
+    getConfig: vi.fn(),
+    getPriceMonitorStatus: vi.fn(),
+  },
+}));
+
+vi.mock('../../api/stocks', () => ({
+  stocksApi: {
+    getFutuStockList: vi.fn(),
+  },
+}));
 
 const historyItem = {
   id: 1,
@@ -67,6 +82,52 @@ describe('stockPoolStore', () => {
     localStorage.clear();
     useStockPoolStore.getState().resetDashboardState();
     useTaskManagerStore.getState().clear();
+
+    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
+      total: 0,
+      items: [],
+    });
+    vi.mocked(systemConfigApi.getConfig).mockResolvedValue({
+      configVersion: 'v1',
+      maskToken: '******',
+      items: [
+        {
+          key: 'STOCK_LIST',
+          value: '600519,AAPL',
+          rawValueExists: true,
+          isMasked: false,
+        },
+      ],
+    });
+    vi.mocked(systemConfigApi.getPriceMonitorStatus).mockResolvedValue({
+      enabled: false,
+      scheduleEnabled: false,
+      runtimeActive: false,
+      runtimeMode: 'off',
+      intervalSeconds: 60,
+      maxAnalysisAgeHours: 24,
+      monitoredStocks: [],
+      usesStockListFallback: true,
+      ruleSource: 'stock_list',
+      ruleCount: 0,
+      activeRuleCount: 0,
+      triggeredRuleCount: 0,
+      lastRefreshAt: '',
+      lastCheckAt: '',
+      lastTriggeredAt: '',
+      lastTriggeredCount: 0,
+      lastError: '',
+      message: 'ok',
+      rules: [],
+    });
+    vi.mocked(stocksApi.getFutuStockList).mockResolvedValue({
+      source: 'none',
+      available: true,
+      connected: false,
+      message: 'no snapshot',
+      items: [],
+      groups: [],
+    });
   });
 
   it('loads initial history and auto-selects the first report', async () => {
@@ -293,6 +354,101 @@ describe('stockPoolStore', () => {
       { stockCode: 'AAPL', stockName: 'Apple', market: 'US' },
       { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US' },
     ]);
+  });
+
+  it('preserves the last successful futu groups during a degraded panel refresh', async () => {
+    useStockPoolStore.setState({
+      configuredStockList: ['AAPL', 'NVDA'],
+      futuStockItems: [
+        { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
+        { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
+      ],
+      futuStockGroups: [
+        {
+          groupName: '美股自选',
+          groupType: 'CUSTOM',
+          items: [
+            { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
+            { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
+          ],
+        },
+      ],
+    });
+
+    vi.mocked(systemConfigApi.getConfig).mockResolvedValue({
+      configVersion: 'v2',
+      maskToken: '******',
+      items: [
+        {
+          key: 'STOCK_LIST',
+          value: '600519,00700.HK',
+          rawValueExists: true,
+          isMasked: false,
+        },
+      ],
+    });
+    vi.mocked(stocksApi.getFutuStockList).mockResolvedValue({
+      source: 'config_stock_list',
+      available: true,
+      connected: false,
+      message: '读取富途股票列表失败，已回退到后端 STOCK_LIST。',
+      items: [
+        { stockCode: '600519', stockName: null, market: 'CN', rawCode: '600519' },
+        { stockCode: '00700.HK', stockName: '腾讯控股', market: 'HK', rawCode: '00700.HK' },
+      ],
+      groups: [],
+    });
+
+    await useStockPoolStore.getState().refreshHomePanels(true);
+
+    const state = useStockPoolStore.getState();
+    expect(state.configuredStockList).toEqual(['600519', '00700.HK']);
+    expect(state.futuStockGroups).toEqual([
+      {
+        groupName: '美股自选',
+        groupType: 'CUSTOM',
+        items: [
+          { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
+          { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
+        ],
+      },
+    ]);
+    expect(useStockPoolStore.getState().getStockListCandidates('futu:%E7%BE%8E%E8%82%A1%E8%87%AA%E9%80%89')).toEqual([
+      { stockCode: 'AAPL', stockName: 'Apple', market: 'US' },
+      { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US' },
+    ]);
+  });
+
+  it('clears stale futu groups when the backend reports no current snapshot', async () => {
+    useStockPoolStore.setState({
+      futuStockItems: [
+        { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
+      ],
+      futuStockGroups: [
+        {
+          groupName: '美股自选',
+          groupType: 'CUSTOM',
+          items: [
+            { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
+          ],
+        },
+      ],
+    });
+
+    vi.mocked(stocksApi.getFutuStockList).mockResolvedValue({
+      source: 'none',
+      available: true,
+      connected: false,
+      message: 'no snapshot',
+      items: [],
+      groups: [],
+    });
+
+    await useStockPoolStore.getState().refreshHomePanels(true);
+
+    const state = useStockPoolStore.getState();
+    expect(state.futuStockItems).toEqual([]);
+    expect(state.futuStockGroups).toEqual([]);
   });
 
   it('merges newly discovered history items during silent refresh', async () => {

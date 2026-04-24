@@ -3,6 +3,7 @@ import { useEffect, useState, useCallback } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { historyApi } from '../../api/history';
+import { getParsedApiError } from '../../api/error';
 import { Drawer } from '../common/Drawer';
 import { Tooltip } from '../common/Tooltip';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
@@ -81,7 +82,12 @@ export const ReportMarkdown: React.FC<ReportMarkdownProps> = ({
         }
       } catch (err) {
         if (isMounted) {
-          setError(err instanceof Error ? err.message : loadReportFailedText);
+          const parsed = getParsedApiError(err);
+          if (parsed.category === 'request_timeout' || parsed.category === 'upstream_timeout') {
+            setError('加载完整分析报告超时，请稍后重试；如果历史记录较大或服务正忙，重试通常即可恢复。');
+          } else {
+            setError(err instanceof Error ? err.message : loadReportFailedText);
+          }
         }
       } finally {
         if (isMounted) {

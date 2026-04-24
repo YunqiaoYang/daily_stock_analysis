@@ -23,6 +23,7 @@ from src.storage import (
     PortfolioFxRate,
     PortfolioPosition,
     PortfolioPositionLot,
+    PortfolioQuoteCache,
     PortfolioTrade,
     StockDaily,
 )
@@ -688,7 +689,18 @@ class PortfolioRepository:
     # ------------------------------------------------------------------
     def get_latest_close(self, symbol: str, as_of: date) -> Optional[float]:
         with self.db.get_session() as session:
-            row = session.execute(
+            quote_row = session.execute(
+                select(PortfolioQuoteCache)
+                .where(
+                    and_(
+                        PortfolioQuoteCache.symbol == symbol,
+                        PortfolioQuoteCache.quote_date <= as_of,
+                    )
+                )
+                .order_by(desc(PortfolioQuoteCache.quote_date), desc(PortfolioQuoteCache.updated_at))
+                .limit(1)
+            ).scalar_one_or_none()
+            market_row = session.execute(
                 select(StockDaily)
                 .where(
                     and_(
@@ -699,9 +711,48 @@ class PortfolioRepository:
                 .order_by(desc(StockDaily.date))
                 .limit(1)
             ).scalar_one_or_none()
-            if row is None or row.close is None:
+
+            if quote_row is not None and quote_row.close is not None:
+                if market_row is None or market_row.close is None:
+                    return float(quote_row.close)
+                if quote_row.quote_date is not None and market_row.date is not None:
+                    if quote_row.quote_date > market_row.date:
+                        return float(quote_row.close)
+
+            if market_row is None or market_row.close is None:
                 return None
-            return float(row.close)
+            return float(market_row.close)
+
+    def save_quote_cache(
+        self,
+        *,
+        symbol: str,
+        quote_date: date,
+        close: float,
+        source: str = "manual",
+    ) -> None:
+        with self.db.get_session() as session:
+            existing = session.execute(
+                select(PortfolioQuoteCache).where(
+                    and_(
+                        PortfolioQuoteCache.symbol == symbol,
+                        PortfolioQuoteCache.quote_date == quote_date,
+                    )
+                ).limit(1)
+            ).scalar_one_or_none()
+            if existing is None:
+                session.add(
+                    PortfolioQuoteCache(
+                        symbol=symbol,
+                        quote_date=quote_date,
+                        close=close,
+                        source=source,
+                    )
+                )
+            else:
+                existing.close = close
+                existing.source = source
+            session.commit()
 
     def save_fx_rate(
         self,

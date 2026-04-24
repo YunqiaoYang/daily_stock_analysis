@@ -52,6 +52,9 @@ from src.utils.analysis_output import round_numeric_payload
 
 logger = logging.getLogger(__name__)
 
+ANALYSIS_LLM_ERROR_RETRY_ATTEMPTS = 1
+ANALYSIS_LLM_ERROR_RETRY_BASE_DELAY_SECONDS = 1.0
+
 
 def check_content_integrity(result: "AnalysisResult") -> Tuple[bool, List[str]]:
     """
@@ -245,6 +248,23 @@ def fill_chip_structure_if_needed(result: "AnalysisResult", chip_data: Any) -> N
 
 _PRICE_POS_KEYS = ("ma5", "ma10", "ma20", "bias_ma5", "bias_status", "current_price", "support_level", "resistance_level")
 _US_PRICE_POS_KEYS = ("ema8", "ema21", "sma50", "bias_ema8", "bias_ema21", "vwap", "price_vs_vwap")
+_PRICE_CONFLICT_THRESHOLD = 0.03
+
+
+def _safe_float_value(value: Any) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        cleaned = value.strip().replace(",", "")
+        if not cleaned:
+            return None
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+    return None
 
 
 def fill_price_position_if_needed(
@@ -288,15 +308,28 @@ def fill_price_position_if_needed(
                 computed["resistance_level"] = resistance_levels[0]
         if realtime_quote:
             rq = realtime_quote if isinstance(realtime_quote, dict) else (
-                realtime_quote.to_dict() if hasattr(realtime_quote, "to_dict") else {}
+                realtime_quote.to_dict() if hasattr(realtime_quote, "to_dict")
+                else realtime_quote.__dict__ if hasattr(realtime_quote, "__dict__")
+                else {}
             )
-            if _is_value_placeholder(computed.get("current_price")):
+            if not _is_value_placeholder(rq.get("price")):
                 computed["current_price"] = rq.get("price")
 
         filled = False
         for k in _PRICE_POS_KEYS:
             if _is_value_placeholder(pp.get(k)) and not _is_value_placeholder(computed.get(k)):
                 pp[k] = computed[k]
+                filled = True
+        existing_price = _safe_float_value(pp.get("current_price"))
+        computed_price = _safe_float_value(computed.get("current_price"))
+        if existing_price and computed_price:
+            deviation = abs(computed_price - existing_price) / existing_price
+            if deviation > _PRICE_CONFLICT_THRESHOLD:
+                pp["current_price"] = computed["current_price"]
+                pp["price_consistency_warning"] = (
+                    f"LLM current_price differed from source data by {deviation:.1%}; "
+                    "source value was used."
+                )
                 filled = True
         for k in _US_PRICE_POS_KEYS:
             if _is_value_placeholder(pp.get(k)) and not _is_value_placeholder(computed.get(k)):
@@ -1847,35 +1880,57 @@ class GeminiAnalyzer:
 
             # 使用 litellm 调用（支持完整性校验重试）
             current_prompt = prompt
-            retry_count = 0
-            max_retries = config.report_integrity_retry if config.report_integrity_enabled else 0
+            integrity_retry_count = 0
+            max_integrity_retries = config.report_integrity_retry if config.report_integrity_enabled else 0
+            llm_error_retry_count = 0
 
             while True:
-                start_time = time.time()
-                response_text, model_used, llm_usage = self._call_litellm(
-                    current_prompt,
-                    generation_config,
-                    system_prompt=system_prompt,
-                )
-                elapsed = time.time() - start_time
+                try:
+                    start_time = time.time()
+                    response_text, model_used, llm_usage = self._call_litellm(
+                        current_prompt,
+                        generation_config,
+                        system_prompt=system_prompt,
+                    )
+                    elapsed = time.time() - start_time
 
-                # 记录响应信息
-                logger.info(
-                    f"[LLM返回] {model_name} 响应成功, 耗时 {elapsed:.2f}s, 响应长度 {len(response_text)} 字符"
-                )
-                response_preview = response_text[:300] + "..." if len(response_text) > 300 else response_text
-                logger.info(f"[LLM返回 预览]\n{response_preview}")
-                logger.debug(
-                    f"=== {model_name} 完整响应 ({len(response_text)}字符) ===\n{response_text}\n=== End Response ==="
-                )
+                    # 记录响应信息
+                    logger.info(
+                        f"[LLM返回] {model_name} 响应成功, 耗时 {elapsed:.2f}s, 响应长度 {len(response_text)} 字符"
+                    )
+                    response_preview = response_text[:300] + "..." if len(response_text) > 300 else response_text
+                    logger.info(f"[LLM返回 预览]\n{response_preview}")
+                    logger.debug(
+                        f"=== {model_name} 完整响应 ({len(response_text)}字符) ===\n{response_text}\n=== End Response ==="
+                    )
 
-                # 解析响应
-                result = self._parse_response(response_text, code, name)
-                result.raw_response = response_text
-                result.search_performed = bool(news_context)
-                result.market_snapshot = self._build_market_snapshot(context)
-                result.model_used = model_used
-                result.report_language = report_language
+                    # 解析响应
+                    result = self._parse_response(response_text, code, name)
+                    result.raw_response = response_text
+                    result.search_performed = bool(news_context)
+                    result.market_snapshot = self._build_market_snapshot(context)
+                    result.model_used = model_used
+                    result.report_language = report_language
+                    llm_error_retry_count = 0
+                except Exception as exc:
+                    if llm_error_retry_count < ANALYSIS_LLM_ERROR_RETRY_ATTEMPTS:
+                        llm_error_retry_count += 1
+                        retry_delay = self._resolve_analysis_error_retry_delay(
+                            request_delay,
+                            llm_error_retry_count,
+                        )
+                        logger.warning(
+                            "[LLM重试] %s(%s) 调用或解析失败，第 %d/%d 次重试将在 %.1fs 后执行: %s",
+                            name,
+                            code,
+                            llm_error_retry_count,
+                            ANALYSIS_LLM_ERROR_RETRY_ATTEMPTS,
+                            retry_delay,
+                            exc,
+                        )
+                        time.sleep(retry_delay)
+                        continue
+                    raise
 
                 # 内容完整性校验（可选）
                 if not config.report_integrity_enabled:
@@ -1883,18 +1938,18 @@ class GeminiAnalyzer:
                 pass_integrity, missing_fields = self._check_content_integrity(result)
                 if pass_integrity:
                     break
-                if retry_count < max_retries:
+                if integrity_retry_count < max_integrity_retries:
                     current_prompt = self._build_integrity_retry_prompt(
                         prompt,
                         response_text,
                         missing_fields,
                         report_language=report_language,
                     )
-                    retry_count += 1
+                    integrity_retry_count += 1
                     logger.info(
                         "[LLM完整性] 必填字段缺失 %s，第 %d 次补全重试",
                         missing_fields,
-                        retry_count,
+                        integrity_retry_count,
                     )
                 else:
                     self._apply_placeholder_fill(result, missing_fields)
@@ -1937,6 +1992,14 @@ class GeminiAnalyzer:
             if provider in {"gemini", "vertex_ai"}:
                 return request_delay
         return 0.0
+
+    @staticmethod
+    def _resolve_analysis_error_retry_delay(request_delay: float, retry_count: int) -> float:
+        base_delay = max(
+            ANALYSIS_LLM_ERROR_RETRY_BASE_DELAY_SECONDS,
+            float(request_delay or 0.0),
+        )
+        return base_delay * max(1, int(retry_count or 1))
     
     def _format_prompt(
         self, 

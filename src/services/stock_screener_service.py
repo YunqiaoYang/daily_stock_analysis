@@ -332,7 +332,7 @@ class StockScreenerService:
                 f"股票池已解析，共 {len(pool_codes)} 只候选股票",
             )
         if not pool_codes:
-            raise ValueError("未提供任何可筛选股票")
+            raise ValueError(str(universe_meta.get("message") or "未提供任何可筛选股票"))
 
         candidates: List[ScreenerCandidate] = []
         selected_codes = pool_codes[:candidate_limit]
@@ -416,7 +416,11 @@ class StockScreenerService:
                 raise ValueError("自定义股票池为空，请传入 codes")
         elif universe_type == ScreenerUniverseType.STOCK_LIST:
             normalized_codes = self._normalize_codes(list(getattr(self.config, "stock_list", []) or []))
-            message = "已使用后端 STOCK_LIST 作为选股股票池。"
+            message = (
+                "已使用后端 STOCK_LIST 作为选股股票池。"
+                if normalized_codes
+                else "后端 STOCK_LIST 为空，请在系统设置中配置股票代码，或切换到自定义 / 富途 / 本地历史股票池。"
+            )
         elif universe_type == ScreenerUniverseType.LOCAL_HISTORY:
             local_limit = max(candidate_limit * 4, 50)
             normalized_codes = self._load_local_history_codes(
@@ -443,6 +447,13 @@ class StockScreenerService:
             code for code in normalized_codes
             if market == ScreenerMarket.ALL or _market_label(code).lower() == market.value
         ]
+        if not filtered_codes and normalized_codes and market != ScreenerMarket.ALL:
+            message = (
+                f"当前股票池有 {len(normalized_codes)} 只候选，但没有匹配 {market.value.upper()} 市场的股票；"
+                "请切换市场为“全部市场”，或选择包含该市场代码的股票池。"
+            )
+        elif not filtered_codes and not message:
+            message = "未提供任何可筛选股票。"
 
         return filtered_codes, {
             "requested_type": universe_type.value,

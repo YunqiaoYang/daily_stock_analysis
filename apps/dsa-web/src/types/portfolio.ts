@@ -27,6 +27,15 @@ export interface PortfolioAccountCreateRequest {
   ownerId?: string;
 }
 
+export interface PortfolioAccountUpdateRequest {
+  name?: string;
+  broker?: string;
+  market?: 'cn' | 'hk' | 'us';
+  baseCurrency?: string;
+  ownerId?: string;
+  isActive?: boolean;
+}
+
 export interface PortfolioPositionItem {
   symbol: string;
   market: string;
@@ -38,6 +47,8 @@ export interface PortfolioPositionItem {
   marketValueBase: number;
   unrealizedPnlBase: number;
   valuationCurrency: string;
+  marketValueBaseReliable?: boolean;
+  unrealizedPnlBaseReliable?: boolean;
 }
 
 export interface PortfolioAccountSnapshot {
@@ -285,6 +296,41 @@ export interface PortfolioImportBrokerItem {
 
 export interface PortfolioImportBrokerListResponse {
   brokers: PortfolioImportBrokerItem[];
+}
+
+export interface PortfolioFutuSyncRequest {
+  accountId: number;
+  asOf?: string;
+}
+
+export interface PortfolioFutuCashItem {
+  currency: string;
+  cash: number;
+  frozenCash: number;
+  avlWithdrawalCash: number;
+  power: number;
+}
+
+export interface PortfolioFutuSyncResponse {
+  accountId: number;
+  asOf: string;
+  connected: boolean;
+  positionsCount: number;
+  seedTradeCount: number;
+  removedTradeCount: number;
+  removedCashCount: number;
+  cashAmount: number;
+  cashCurrency: string;
+  cashDirection?: string | null;
+  cashEntryCount: number;
+  summaryCurrency?: string | null;
+  cashItems: PortfolioFutuCashItem[];
+  quotesUpdatedCount: number;
+  skippedPositions: number;
+  totalAssets?: number | null;
+  marketVal?: number | null;
+  warnings: string[];
+  message: string;
 }
 
 export interface PortfolioFxRefreshResponse {

@@ -25,7 +25,7 @@ def test_prepare_webui_frontend_assets_reuses_prebuilt_static_without_source(tmp
     with caplog.at_level(logging.INFO):
         assert webui_frontend.prepare_webui_frontend_assets() is True
 
-    assert "检测到可直接复用的前端静态产物" in caplog.text
+    assert "检测到前端静态产物" in caplog.text
     assert "未找到前端项目，无法自动构建" not in caplog.text
     assert "未检测到 npm，无法自动构建前端" not in caplog.text
 
@@ -39,4 +39,4 @@ def test_prepare_webui_frontend_assets_fails_without_static_or_source(tmp_path, 
     with caplog.at_level(logging.WARNING):
         assert webui_frontend.prepare_webui_frontend_assets() is False
 
-    assert "未找到前端项目，无法自动构建" in caplog.text
+    assert "未检测到 WebUI 前端静态产物" in caplog.text

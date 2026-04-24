@@ -415,13 +415,12 @@ LITELLM_MODEL=openai/deepseek-chat
 
 ### 启动方式
 
-1. **启动服务**（默认会自动编译前端）
+1. **启动服务**（默认不在启动时编译前端）
    ```bash
    python main.py --webui       # 启动 Web 界面 + 执行定时分析
    python main.py --webui-only  # 仅启动 Web 界面
    ```
-   启动时会在 `apps/dsa-web` 自动执行 `npm install && npm run build`。
-   如需关闭自动构建，设置 `WEBUI_AUTO_BUILD=false`，并改为手动执行：
+如需在启动时自动编译前端，可设置 `WEBUI_AUTO_BUILD=true`；默认启动时仅复用 `static/` 现成产物，不会执行 `npm install && npm run build`。如需手动执行，请在启动前运行：
    ```bash
    cd ./apps/dsa-web
    npm install && npm run build

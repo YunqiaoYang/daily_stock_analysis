@@ -1,5 +1,5 @@
 import type React from 'react';
-import { startTransition, useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -20,6 +20,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { getParsedApiError, type ParsedApiError } from '../api/error';
+import { operationTasksApi } from '../api/operationTasks';
 import { screenerApi } from '../api/screener';
 import { stocksApi } from '../api/stocks';
 import {
@@ -46,6 +47,7 @@ import type {
 import type { OperationTaskAccepted } from '../types/taskManager';
 import { useTaskManagerStore } from '../stores/taskManagerStore';
 import { cn } from '../utils/cn';
+import { normalizeScreenerRunResponse } from '../utils/screenerResult';
 import { normalizeCodes } from '../utils/stockMarket';
 
 type StrategyPreset = {
@@ -178,7 +180,7 @@ const DEFAULT_CUSTOM_CODES = '600519\n300750\n002594\n00700.HK\nAAPL\nNVDA';
 
 const DEFAULT_FORM: ScreenerDraft = {
   strategy: 'hot_theme',
-  market: 'cn',
+  market: 'all',
   universeType: 'stock_list',
   watchlistGroup: '',
   candidateLimit: 30,
@@ -513,62 +515,75 @@ const ScreenerPage: React.FC = () => {
   const [validationMessage, setValidationMessage] = useState<string | null>(null);
   const [watchlistSnapshot, setWatchlistSnapshot] = useState<FutuStockListResponse | null>(null);
   const [watchlistError, setWatchlistError] = useState<ParsedApiError | null>(null);
+  const [resultWarning, setResultWarning] = useState<string | null>(null);
   const [isLoadingWatchlist, setIsLoadingWatchlist] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [submittedTaskId, setSubmittedTaskId] = useState<string | null>(null);
   const handledTaskMarkerRef = useRef<string | null>(null);
+  const detailRequestMarkerRef = useRef<string | null>(null);
+  const watchlistRequestIdRef = useRef(0);
+  const managedTasks = useTaskManagerStore((state) => state.tasks);
   const upsertOperationTask = useTaskManagerStore((state) => state.upsertOperationTask);
-  const submittedTask = useTaskManagerStore((state) => (
-    submittedTaskId
-      ? state.tasks.find((task) => task.taskId === submittedTaskId) ?? null
-      : null
-  ));
+  const submittedTask = useMemo(() => {
+    if (submittedTaskId) {
+      return managedTasks.find((task) => task.taskId === submittedTaskId) ?? null;
+    }
+    return managedTasks.find((task) => task.taskType === 'screener') ?? null;
+  }, [managedTasks, submittedTaskId]);
 
   useEffect(() => {
     document.title = '多策略选股 - DSA';
   }, []);
 
   useEffect(() => {
-    if (form.universeType !== 'watchlist' || watchlistSnapshot || isLoadingWatchlist) {
+    if (form.universeType !== 'watchlist') {
+      watchlistRequestIdRef.current += 1;
+      if (isLoadingWatchlist) {
+        setIsLoadingWatchlist(false);
+      }
       return;
     }
 
-    let cancelled = false;
+    if (watchlistSnapshot || isLoadingWatchlist) {
+      return;
+    }
 
     const loadWatchlist = async () => {
+      const requestId = watchlistRequestIdRef.current + 1;
+      watchlistRequestIdRef.current = requestId;
       setIsLoadingWatchlist(true);
       try {
         const snapshot = await stocksApi.getFutuStockList();
-        if (cancelled) {
+        if (watchlistRequestIdRef.current !== requestId) {
           return;
         }
-        startTransition(() => {
-          setWatchlistSnapshot(snapshot);
-          setWatchlistError(null);
-          if (!form.watchlistGroup && snapshot.groups[0]?.groupName) {
-            setForm((current) => ({ ...current, watchlistGroup: snapshot.groups[0].groupName }));
+
+        setWatchlistSnapshot(snapshot);
+        setWatchlistError(null);
+        setForm((current) => {
+          if (current.universeType !== 'watchlist') {
+            return current;
           }
+          const hasCurrentGroup = snapshot.groups.some((group) => group.groupName === current.watchlistGroup);
+          if (hasCurrentGroup || !snapshot.groups[0]?.groupName) {
+            return current;
+          }
+          return { ...current, watchlistGroup: snapshot.groups[0].groupName };
         });
       } catch (error) {
-        if (cancelled) {
+        if (watchlistRequestIdRef.current !== requestId) {
           return;
         }
-        startTransition(() => {
-          setWatchlistError(getParsedApiError(error));
-        });
+        setWatchlistError(getParsedApiError(error));
       } finally {
-        if (!cancelled) {
+        if (watchlistRequestIdRef.current === requestId) {
           setIsLoadingWatchlist(false);
         }
       }
     };
 
     void loadWatchlist();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [form.universeType, form.watchlistGroup, watchlistSnapshot, isLoadingWatchlist]);
+  }, [form.universeType, watchlistSnapshot, isLoadingWatchlist]);
 
   const selectedPreset = STRATEGY_PRESETS.find((item) => item.value === form.strategy) ?? STRATEGY_PRESETS[0];
   const HeroIcon = selectedPreset.icon;
@@ -595,6 +610,7 @@ const ScreenerPage: React.FC = () => {
   const handleRun = async () => {
     setValidationMessage(null);
     setRequestError(null);
+    setResultWarning(null);
     setSubmittedTaskId(null);
 
     if (form.universeType === 'custom' && customCodes.length === 0) {
@@ -620,12 +636,18 @@ const ScreenerPage: React.FC = () => {
       startTransition(() => {
         if (isOperationTaskAccepted(response)) {
           handledTaskMarkerRef.current = null;
+          detailRequestMarkerRef.current = null;
           setResult(null);
           upsertOperationTask(response);
           setSubmittedTaskId(response.taskId);
           return;
         }
-        setResult(response);
+        const normalizedResult = normalizeScreenerRunResponse(response);
+        if (normalizedResult) {
+          setResult(normalizedResult);
+          return;
+        }
+        setResultWarning('选股接口返回的结果结构不完整，请稍后重试或重新运行选股。');
       });
     } catch (error) {
       startTransition(() => {
@@ -649,17 +671,67 @@ const ScreenerPage: React.FC = () => {
     if (submittedTask.status !== 'completed') {
       if (submittedTask.status === 'failed') {
         handledTaskMarkerRef.current = marker;
+        detailRequestMarkerRef.current = null;
       }
       return;
     }
 
-    handledTaskMarkerRef.current = marker;
     if (submittedTask.result && !isOperationTaskAccepted(submittedTask.result as ScreenerRunResponse | OperationTaskAccepted)) {
-      startTransition(() => {
-        setResult(submittedTask.result as ScreenerRunResponse);
-      });
+      const normalizedResult = normalizeScreenerRunResponse(submittedTask.result);
+      if (normalizedResult) {
+        handledTaskMarkerRef.current = marker;
+        detailRequestMarkerRef.current = null;
+        startTransition(() => {
+          setResult(normalizedResult);
+          setResultWarning(null);
+        });
+      }
+      return;
     }
-  }, [submittedTask]);
+
+    if (detailRequestMarkerRef.current === marker) {
+      return;
+    }
+
+    detailRequestMarkerRef.current = marker;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const detail = await operationTasksApi.get(submittedTask.taskId);
+        if (cancelled) {
+          return;
+        }
+
+        upsertOperationTask(detail);
+        if (detail.result && !isOperationTaskAccepted(detail.result as ScreenerRunResponse | OperationTaskAccepted)) {
+          const normalizedResult = normalizeScreenerRunResponse(detail.result);
+          handledTaskMarkerRef.current = marker;
+          detailRequestMarkerRef.current = null;
+          startTransition(() => {
+            if (normalizedResult) {
+              setResult(normalizedResult);
+              setResultWarning(null);
+              return;
+            }
+            setResultWarning('后台任务详情没有可展示的选股结果，可能来自旧任务或结果快照缺失。请重新运行选股。');
+          });
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        detailRequestMarkerRef.current = null;
+        startTransition(() => {
+          setRequestError(getParsedApiError(error));
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [submittedTask, upsertOperationTask]);
 
   return (
     <AppPage className="space-y-6 pb-10">
@@ -1060,6 +1132,13 @@ const ScreenerPage: React.FC = () => {
       </div>
 
       {requestError ? <ApiErrorAlert error={requestError} /> : null}
+      {resultWarning ? (
+        <InlineAlert
+          variant="warning"
+          title="选股结果暂不可展示"
+          message={resultWarning}
+        />
+      ) : null}
 
       <section className="space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">

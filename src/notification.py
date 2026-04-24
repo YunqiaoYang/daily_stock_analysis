@@ -23,6 +23,7 @@ from enum import Enum
 from src.config import get_config
 from src.analyzer import AnalysisResult
 from src.enums import ReportType
+from src.market_context import detect_market
 from src.report_paths import get_reports_directory
 from src.report_language import (
     get_localized_stock_name,
@@ -241,12 +242,15 @@ class NotificationService(
 
     @staticmethod
     def _get_market_label(code: str, report_language: str) -> str:
-        normalized = str(code or "").upper()
-        if normalized.startswith("HK"):
-            return "港股" if report_language != "en" else "Hong Kong"
-        if normalized.startswith("US") or normalized.startswith("NASDAQ") or normalized.startswith("NYSE"):
+        normalized = str(code or "").strip().upper()
+        if normalized.startswith(("US.", "NASDAQ", "NYSE")):
             return "美股" if report_language != "en" else "US"
-        if normalized.startswith("SH") or normalized.startswith("SZ") or normalized.isdigit():
+        market = detect_market(code)
+        if market == "hk":
+            return "港股" if report_language != "en" else "Hong Kong"
+        if market == "us":
+            return "美股" if report_language != "en" else "US"
+        if market == "cn":
             return "A股" if report_language != "en" else "CN A-share"
         return "未知市场" if report_language != "en" else "Unknown market"
 
@@ -269,12 +273,16 @@ class NotificationService(
         support = price_data.get('support_level')
         resistance = price_data.get('resistance_level')
         bias = price_data.get('bias_ma5') or price_data.get('bias_ema8')
-        ideal_buy = cls._clean_sniper_value(
-            sniper.get('ideal_buy') or sniper.get('breakout_buy') or support or 'N/A'
-        )
-        secondary_buy = cls._clean_sniper_value(
-            sniper.get('secondary_buy') or sniper.get('pullback_buy') or current_price or 'N/A'
-        )
+        is_us_style = cls._is_us_style_dashboard(price_data, sniper)
+        primary_label, secondary_label = cls._get_action_point_labels(is_us_style, report_language)
+        if is_us_style:
+            primary_buy_raw = sniper.get('breakout_buy') or sniper.get('ideal_buy')
+            secondary_buy_raw = sniper.get('pullback_buy') or sniper.get('secondary_buy')
+        else:
+            primary_buy_raw = sniper.get('ideal_buy') or sniper.get('breakout_buy')
+            secondary_buy_raw = sniper.get('secondary_buy') or sniper.get('pullback_buy')
+        ideal_buy = cls._clean_sniper_value(primary_buy_raw or support or 'N/A')
+        secondary_buy = cls._clean_sniper_value(secondary_buy_raw or current_price or 'N/A')
         stop_loss = cls._clean_sniper_value(sniper.get('stop_loss', support or 'N/A'))
         take_profit = cls._clean_sniper_value(sniper.get('take_profit', resistance or 'N/A'))
         trend_text = localize_trend_prediction(getattr(result, 'trend_prediction', ''), report_language)
@@ -291,14 +299,14 @@ class NotificationService(
 
         if ideal_buy != 'N/A':
             if support and str(ideal_buy) == str(cls._clean_sniper_value(support)):
-                reasons.append(f"理想买入点放在 {ideal_buy}，主要参考当前关键支撑位，目的是等待更好的风险收益比。")
+                reasons.append(f"{primary_label}放在 {ideal_buy}，主要参考当前关键支撑位，目的是等待更好的风险收益比。")
             else:
-                reasons.append(f"理想买入点放在 {ideal_buy}，用于避免直接追价，优先等待价格回到更有支撑的位置。")
+                reasons.append(f"{primary_label}放在 {ideal_buy}，用于避免直接追价，优先等待价格回到更有支撑的位置。")
         if secondary_buy != 'N/A':
             if current_price and str(secondary_buy) == str(cls._clean_sniper_value(current_price)):
-                reasons.append(f"次优买入点贴近当前价 {secondary_buy}，表示只有在走势继续确认时才考虑小仓跟随。")
+                reasons.append(f"{secondary_label}贴近当前价 {secondary_buy}，表示只有在走势继续确认时才考虑小仓跟随。")
             else:
-                reasons.append(f"次优买入点设在 {secondary_buy}，作为主计划未命中时的备选执行位。")
+                reasons.append(f"{secondary_label}设在 {secondary_buy}，作为主计划未命中时的备选执行位。")
         if stop_loss != 'N/A':
             reasons.append(f"止损位设在 {stop_loss}，一旦跌破说明当前判断失效，应先退出再重新评估。")
         if take_profit != 'N/A':

@@ -22,6 +22,8 @@ from api.v1.schemas.portfolio import (
     PortfolioDeleteResponse,
     PortfolioEventCreatedResponse,
     PortfolioFxRefreshResponse,
+    PortfolioFutuSyncRequest,
+    PortfolioFutuSyncResponse,
     PortfolioImportBrokerListResponse,
     PortfolioImportCommitResponse,
     PortfolioImportParseResponse,
@@ -32,6 +34,7 @@ from api.v1.schemas.portfolio import (
     PortfolioTradeCreateRequest,
 )
 from src.services.portfolio_import_service import PortfolioImportService
+from src.services.portfolio_futu_sync_service import PortfolioFutuSyncService
 from src.services.portfolio_risk_service import PortfolioRiskService
 from src.services.portfolio_service import (
     PortfolioBusyError,
@@ -524,6 +527,27 @@ def commit_csv_import(
         raise _bad_request(exc)
     except Exception as exc:
         raise _internal_error("Commit CSV import failed", exc)
+
+
+@router.post(
+    "/imports/futu/sync",
+    response_model=PortfolioFutuSyncResponse,
+    responses={400: {"model": ErrorResponse}, 409: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="Sync current Futu account state into portfolio seed events",
+)
+def sync_futu_import(request: PortfolioFutuSyncRequest) -> PortfolioFutuSyncResponse:
+    service = PortfolioFutuSyncService()
+    try:
+        data = service.sync_account(account_id=request.account_id, as_of=request.as_of)
+        return PortfolioFutuSyncResponse(**data)
+    except PortfolioBusyError as exc:
+        raise _conflict_error(error="portfolio_busy", message=str(exc))
+    except PortfolioConflictError as exc:
+        raise _conflict_error(error="conflict", message=str(exc))
+    except ValueError as exc:
+        raise _bad_request(exc)
+    except Exception as exc:
+        raise _internal_error("Sync Futu import failed", exc)
 
 
 @router.post(

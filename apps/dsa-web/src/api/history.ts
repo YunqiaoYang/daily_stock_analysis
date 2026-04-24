@@ -86,7 +86,9 @@ export const historyApi = {
    * @returns Markdown 格式的完整报告内容
    */
   getMarkdown: async (recordId: number): Promise<string> => {
-    const response = await apiClient.get<{ content: string }>(`/api/v1/history/${recordId}/markdown`);
+    const response = await apiClient.get<{ content: string }>(`/api/v1/history/${recordId}/markdown`, {
+      timeout: 120000,
+    });
     return response.data.content;
   },
 
@@ -100,6 +102,9 @@ export const historyApi = {
   getReportFileContent: async (filename: string): Promise<ReportFileContent> => {
     const response = await apiClient.get<Record<string, unknown>>(
       `/api/v1/history/report-files/${encodeURIComponent(filename)}`,
+      {
+        timeout: 120000,
+      },
     );
     return toCamelCase<ReportFileContent>(response.data);
   },

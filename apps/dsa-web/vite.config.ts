@@ -35,5 +35,56 @@ export default defineConfig({
     // 打包输出到项目根目录的 static 文件夹
     outDir: path.resolve(__dirname, '../../static'),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) {
+            return undefined
+          }
+
+          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+            return 'react-vendor'
+          }
+
+          if (id.includes('react-router') || id.includes('@remix-run')) {
+            return 'router-vendor'
+          }
+
+          if (id.includes('recharts') || id.includes('d3-')) {
+            return 'charts-vendor'
+          }
+
+          if (
+            id.includes('react-markdown')
+            || id.includes('remark-gfm')
+            || id.includes('remove-markdown')
+          ) {
+            return 'markdown-vendor'
+          }
+
+          if (
+            id.includes('motion')
+            || id.includes('lucide-react')
+            || id.includes('@remixicon')
+          ) {
+            return 'ui-vendor'
+          }
+
+          if (id.includes('axios') || id.includes('camelcase-keys')) {
+            return 'data-vendor'
+          }
+
+          if (id.includes('zustand') || id.includes('next-themes')) {
+            return 'react-vendor'
+          }
+
+          if (id.includes('clsx') || id.includes('tailwind-merge')) {
+            return 'vendor'
+          }
+
+          return 'vendor'
+        },
+      },
+    },
   },
 })

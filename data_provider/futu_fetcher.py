@@ -197,6 +197,7 @@ class FutuDataFetcher:
         self._quote_ctx: Optional[OpenQuoteContext] = None
         self._unlocked = False
         self._real_acc_id: Optional[int] = None  # 真实账户 ID（connect 时自动探测）
+        self.last_positions_error: Optional[str] = None
         
         logger.info(f"富途数据获取器初始化: host={host}, port={port}, market={market.value}")
     
@@ -341,11 +342,13 @@ class FutuDataFetcher:
             持仓列表
         """
         if not self._trd_ctx:
-            logger.error("未连接到 OpenD")
+            self.last_positions_error = "未连接到 OpenD"
+            logger.error(self.last_positions_error)
             return []
         
         # 需要先解锁
         if not self._unlocked and not self.unlock_trade():
+            self.last_positions_error = "交易解锁失败"
             return []
 
         def _pick_float(row, *keys: str) -> float:
@@ -360,12 +363,14 @@ class FutuDataFetcher:
             return 0.0
         
         try:
+            self.last_positions_error = None
             # 指定 acc_id 查询持仓，避免 "No one available account"
             query_kwargs = dict(trd_env=self.trade_env)
             if self._real_acc_id and self.trade_env == TrdEnv.REAL:
                 query_kwargs['acc_id'] = self._real_acc_id
             ret, data = self._trd_ctx.position_list_query(**query_kwargs)
             if ret != RET_OK:
+                self.last_positions_error = str(data)
                 logger.error(f"获取持仓失败: {data}")
                 return []
             
@@ -390,6 +395,7 @@ class FutuDataFetcher:
             return positions
             
         except Exception as e:
+            self.last_positions_error = str(e)
             logger.error(f"获取持仓异常: {e}")
             return []
     
@@ -559,16 +565,58 @@ class FutuDataFetcher:
             
             if data.empty:
                 return None
-            
-            row = data.iloc[0]
+
+            def _collapse_metric(values_by_currency: Dict[str, float]) -> Optional[float]:
+                cleaned = [
+                    float(item or 0.0)
+                    for item in values_by_currency.values()
+                    if abs(float(item or 0.0)) > 1e-8
+                ]
+                if not cleaned:
+                    return 0.0
+                if len(values_by_currency) == 1:
+                    return cleaned[0]
+                rounded = {round(item, 6) for item in cleaned}
+                if len(rounded) == 1:
+                    return cleaned[0]
+                return None
+
+            cash_map: Dict[str, Dict[str, float]] = {}
+            total_assets_by_currency: Dict[str, float] = {}
+            market_val_by_currency: Dict[str, float] = {}
+
+            for _, row in data.iterrows():
+                currency = str(row.get('currency', '') or '').strip().upper() or 'UNKNOWN'
+                bucket = cash_map.setdefault(
+                    currency,
+                    {
+                        'currency': currency,
+                        'cash': 0.0,
+                        'frozen_cash': 0.0,
+                        'avl_withdrawal_cash': 0.0,
+                        'power': 0.0,
+                    },
+                )
+                bucket['cash'] += float(row.get('cash', 0) or 0)
+                bucket['frozen_cash'] += float(row.get('frozen_cash', 0) or 0)
+                bucket['avl_withdrawal_cash'] += float(row.get('avl_withdrawal_cash', 0) or 0)
+                bucket['power'] += float(row.get('power', 0) or 0)
+                total_assets_by_currency[currency] = float(row.get('total_assets', 0) or 0)
+                market_val_by_currency[currency] = float(row.get('market_val', 0) or 0)
+
+            cash_items = sorted(cash_map.values(), key=lambda item: item['currency'])
+            summary_currency = cash_items[0]['currency'] if len(cash_items) == 1 else None
+            primary_cash = cash_items[0] if len(cash_items) == 1 else None
             return {
-                'total_assets': float(row.get('total_assets', 0)),
-                'cash': float(row.get('cash', 0)),
-                'market_val': float(row.get('market_val', 0)),
-                'frozen_cash': float(row.get('frozen_cash', 0)),
-                'avl_withdrawal_cash': float(row.get('avl_withdrawal_cash', 0)),
-                'currency': row.get('currency', 'HKD'),
-                'power': float(row.get('power', 0)),  # 购买力
+                'total_assets': _collapse_metric(total_assets_by_currency),
+                'cash': float(primary_cash.get('cash', 0.0)) if primary_cash else 0.0,
+                'market_val': _collapse_metric(market_val_by_currency),
+                'frozen_cash': float(primary_cash.get('frozen_cash', 0.0)) if primary_cash else 0.0,
+                'avl_withdrawal_cash': float(primary_cash.get('avl_withdrawal_cash', 0.0)) if primary_cash else 0.0,
+                'currency': summary_currency or 'MULTI',
+                'summary_currency': summary_currency,
+                'power': float(primary_cash.get('power', 0.0)) if primary_cash else 0.0,  # 购买力
+                'cash_items': cash_items,
             }
             
         except Exception as e:
@@ -703,7 +751,9 @@ def get_futu_fetcher(
     host: Optional[str] = None,
     port: Optional[int] = None,
     trade_password: Optional[str] = None,
-    market: Optional[str] = None
+    market: Optional[str] = None,
+    trade_env: Optional[str] = None,
+    security_firm: Optional[str] = None,
 ) -> Optional[FutuDataFetcher]:
     """
     获取富途数据获取器实例的便捷函数
@@ -713,6 +763,8 @@ def get_futu_fetcher(
         port: OpenD 端口（默认从环境变量读取）
         trade_password: 交易密码（默认从环境变量读取）
         market: 市场类型（默认从环境变量读取）
+        trade_env: 交易环境（默认从环境变量读取）
+        security_firm: 券商（默认从环境变量读取）
         
     Returns:
         FutuDataFetcher 实例，如果 futu-api 未安装则返回 None
@@ -725,6 +777,8 @@ def get_futu_fetcher(
     port = port or int(os.getenv('FUTU_PORT', '11111'))
     trade_password = trade_password or os.getenv('FUTU_TRADE_PWD')
     market_str = market or os.getenv('FUTU_MARKET', 'CN')
+    trade_env_str = (trade_env or os.getenv('FUTU_TRADE_ENV', 'REAL')).upper()
+    security_firm_str = security_firm if security_firm is not None else os.getenv('FUTU_SECURITY_FIRM')
     
     try:
         market_enum = FutuMarket[market_str.upper()]
@@ -735,7 +789,9 @@ def get_futu_fetcher(
         host=host,
         port=port,
         trade_password=trade_password,
-        market=market_enum
+        market=market_enum,
+        security_firm=security_firm_str or None,
+        trade_env=trade_env_str,
     )
 
 

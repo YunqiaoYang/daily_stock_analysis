@@ -739,7 +739,7 @@ FastAPI provides RESTful API service for configuration management and triggering
 | `/api/v1/analysis/status/{task_id}` | GET | Query task status |
 | `/api/v1/history` | GET | Query analysis history (supports multi-code `stock_codes` filter) |
 | `/api/v1/history/report-files` | GET | List Markdown report files under `reports/` |
-| `/api/v1/history/report-files/{filename}` | GET | Read one Markdown report file |
+| `/api/v1/history/report-files/{filename}` | GET | Read one Markdown report file (the Web client uses a longer timeout for large reports and shows a report-specific timeout message) |
 | `/api/v1/backtest/run` | POST | Trigger backtest |
 | `/api/v1/backtest/results` | GET | Query backtest results (paginated) |
 | `/api/v1/backtest/performance` | GET | Get overall backtest performance |
@@ -833,6 +833,9 @@ A: Check if Actions is enabled, and if cron expression is correct (note it's UTC
 - The button calls the existing `POST /api/v1/portfolio/fx/refresh` endpoint and reloads snapshot/risk data only.
 - If upstream FX fetch fails, the page may still remain stale after refresh and will explain the fallback result inline.
 - When `PORTFOLIO_FX_UPDATE_ENABLED=false`, the refresh API returns an explicit disabled status and the page shows that online FX refresh is disabled instead of implying that no refreshable pairs exist.
+- Holdings are now grouped by market (`US / HK / CN`) and each position shows a return-rate column plus a market-aware asset-category badge; price / market value / unrealized PnL now prefer the position local currency, while account base-currency valuation is shown only as a secondary approximation. When the required FX pair is missing and replay falls back to `1:1`, the page suppresses the misleading approximation line and shows a missing-FX hint instead.
+- Trade and corporate-action records are grouped by market too, so HK and US activity no longer appears in one mixed event stream.
+- When backend sector concentration only yields `UNCLASSIFIED`, the page falls back to an asset-category distribution view instead of showing a meaningless unclassified bucket.
 
 ---
 

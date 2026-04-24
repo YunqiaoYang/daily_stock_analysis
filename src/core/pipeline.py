@@ -1135,6 +1135,9 @@ class StockAnalysisPipeline:
             result = self._agent_result_to_analysis_result(agent_result, code, stock_name, report_type, query_id)
             if result:
                 result.query_id = query_id
+                if realtime_quote:
+                    result.current_price = getattr(realtime_quote, 'price', None)
+                    result.change_pct = getattr(realtime_quote, 'change_pct', None)
             # Agent weak integrity: placeholder fill only, no LLM retry
             if result and getattr(self.config, "report_integrity_enabled", False):
                 from src.analyzer import check_content_integrity, apply_placeholder_fill
@@ -1234,7 +1237,11 @@ class StockAnalysisPipeline:
         if agent_result.success and agent_result.dashboard:
             dash = agent_result.dashboard
             ai_stock_name = str(dash.get("stock_name", "")).strip()
-            if ai_stock_name and self._is_placeholder_stock_name(stock_name, code):
+            if (
+                ai_stock_name
+                and self._is_placeholder_stock_name(stock_name, code)
+                and self._is_safe_ai_stock_name(ai_stock_name, code, stock_name)
+            ):
                 result.name = ai_stock_name
             result.sentiment_score = self._safe_int(dash.get("sentiment_score"), 50)
             result.trend_prediction = dash.get("trend_prediction", "Unknown" if report_language == "en" else "未知")
@@ -1293,6 +1300,44 @@ class StockAnalysisPipeline:
         if "Unknown" in normalized:
             return True
         return False
+
+    @classmethod
+    def _is_safe_ai_stock_name(cls, ai_stock_name: str, code: str, current_name: str) -> bool:
+        """Return True when an LLM-provided display name does not switch identity."""
+        name = str(ai_stock_name or "").strip()
+        if not name:
+            return False
+
+        target_candidates = cls._position_code_candidates(code)
+        hinted_candidates = cls._stock_name_code_hints(name)
+        if hinted_candidates:
+            return bool(target_candidates & hinted_candidates)
+
+        # For plain US tickers, LLM-only company names are too easy to hallucinate
+        # when provider metadata is unavailable (for example stale or renamed symbols).
+        try:
+            if is_us_stock_code(code) and cls._is_placeholder_stock_name(current_name, code):
+                return False
+        except Exception:
+            pass
+
+        return True
+
+    @classmethod
+    def _stock_name_code_hints(cls, name: str) -> set[str]:
+        """Extract explicit ticker/code hints from a display name."""
+        import re
+
+        hints: set[str] = set()
+        text = str(name or "").strip().upper()
+        if not text:
+            return hints
+
+        raw_tokens = re.findall(r"[\(（\[]\s*([A-Z0-9.-]{1,12})\s*[\)）\]]", text)
+        for token in raw_tokens:
+            normalized_token = token.replace("-", ".")
+            hints.update(cls._position_code_candidates(normalized_token))
+        return hints
 
     @staticmethod
     def _safe_int(value: Any, default: int = 50) -> int:

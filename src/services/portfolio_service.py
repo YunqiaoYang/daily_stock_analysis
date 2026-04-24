@@ -449,7 +449,7 @@ class PortfolioService:
             account_rows = self.repo.list_accounts(include_inactive=False)
 
         accounts_payload: List[Dict[str, Any]] = []
-        aggregate_currency = "CNY"
+        aggregate_currency = self._normalize_currency(account_rows[0].base_currency) if len(account_rows) == 1 else "CNY"
         aggregate = {
             "total_cash": 0.0,
             "total_market_value": 0.0,
@@ -992,13 +992,13 @@ class PortfolioService:
                 last_price = avg_cost
 
             local_market_value = qty * float(last_price)
-            market_base, stale_market, _ = self._convert_amount(
+            market_base, stale_market, market_source = self._convert_amount(
                 amount=local_market_value,
                 from_currency=currency,
                 to_currency=account.base_currency,
                 as_of_date=as_of_date,
             )
-            cost_base, stale_cost, _ = self._convert_amount(
+            cost_base, stale_cost, cost_source = self._convert_amount(
                 amount=total_cost,
                 from_currency=currency,
                 to_currency=account.base_currency,
@@ -1006,6 +1006,18 @@ class PortfolioService:
             )
             unrealized_base = market_base - cost_base
             fx_stale = fx_stale or stale_market or stale_cost
+            market_base_reliable = self._is_conversion_reliable(
+                amount=local_market_value,
+                from_currency=currency,
+                to_currency=account.base_currency,
+                source=market_source,
+            )
+            cost_base_reliable = self._is_conversion_reliable(
+                amount=total_cost,
+                from_currency=currency,
+                to_currency=account.base_currency,
+                source=cost_source,
+            )
 
             position_rows.append(
                 {
@@ -1019,6 +1031,8 @@ class PortfolioService:
                     "market_value_base": round(market_base, 8),
                     "unrealized_pnl_base": round(unrealized_base, 8),
                     "valuation_currency": account.base_currency,
+                    "market_value_base_reliable": market_base_reliable,
+                    "unrealized_pnl_base_reliable": market_base_reliable and cost_base_reliable,
                 }
             )
 
@@ -1026,6 +1040,20 @@ class PortfolioService:
             total_cost_base += cost_base
 
         return position_rows, lot_rows, market_value_base, total_cost_base, fx_stale
+
+    def _is_conversion_reliable(
+        self,
+        *,
+        amount: float,
+        from_currency: str,
+        to_currency: str,
+        source: str,
+    ) -> bool:
+        if abs(float(amount or 0.0)) <= EPS:
+            return True
+        if self._normalize_currency(from_currency) == self._normalize_currency(to_currency):
+            return True
+        return source != "fallback_1_to_1"
 
     @staticmethod
     def _consume_fifo_lots(

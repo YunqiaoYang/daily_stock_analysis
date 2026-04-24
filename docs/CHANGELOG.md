@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
 
 - [新功能] 分析器配置化 — 新增 `src/analysis_config.py` 模块和 `strategies/analysis_config.yaml` 配置文件，支持评分权重、信号阈值、技术指标参数的自定义配置，提供 `aggressive`（激进）、`conservative`（保守）、`default`（均衡）三种评分风格。
+- [修复] Futu 实盘同步现在会在持仓查询失败时中止而不是清空本地镜像持仓，并会透传 `FUTU_TRADE_ENV` / `FUTU_SECURITY_FIRM`；通知报告同时恢复 `US.` / `NASDAQ` / `NYSE` 前缀美股代码的市场识别。
+- [修复] Web/API 批量分析汇总报告现在会校验 Agent 返回的股票名称与当前代码是否一致，修正裸美股代码的市场展示，并在实时价与 LLM 价格冲突时优先采用数据源价格，减少报告标的错配和价格失真。
+- [修复] 单股分析在 LLM 调用或响应解析出现临时异常时，现会先自动重试一次再回落失败结果，减少日报中个别股票因瞬时模型报错而缺项。
+- [修复] Portfolio / Futu 同步现在不会再让同日实时报价覆盖官方日线收盘价；多币种账户的原始总资产/证券市值在口径不一致时不再错误相加；Web 端收到 `source=none` 时会清空过期的富途自选快照。
 - [新功能] ATR 自适应阈值 — 基于 ATR 波动率动态调整买入信号阈值，高波动市场自动扩大 HOLD 区间，低波动市场收窄阈值，减少假信号。
 - [新功能] 多 timeframe 分析 — `StockTrendAnalyzer.analyze()` 新增 `weekly_df` 参数，支持周线趋势确认，只有周线趋势向好时日线买入信号才更可靠。
 - [新功能] KDJ 随机指标 — 新增 KDJ（9,3,3）计算和分析逻辑，支持金叉、死叉、超买、超卖信号判断。
@@ -26,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] `/portfolio` 在缺少 `USD/HKD` 等汇率并退化到 `1:1` 时，持仓行不再显示误导性的“约 HKD/USD …”换算值；后端快照会标记该换算不可靠，前端改为提示缺少对应汇率。
 - [修复] Web 端读取 Markdown 报告与完整历史报告时现在使用更长的客户端超时，并将 timeout 明确显示为“报告读取/加载超时”或“本地服务响应超时”，不再统一误报成“外部依赖超时”。
 - [修复] 历史接口现在会将旧数据中的异常 `sentiment_score` 统一归一化到 `0-100`，避免 `/api/v1/history` 列表和详情因负分脏数据触发响应校验失败。
+- [修复] 操作任务队列在服务关闭或同进程重启后会立即把未完成回测/选股任务标记为失败并阻止迟到写回；Futu 实盘同步现在拒绝回填历史 `as_of`，避免把当前持仓/报价污染到历史快照。
 - [文档] 新增 `docs/architecture-modernization-roadmap.md`，记录基于现有 `React + Vite + FastAPI` 的前后端工业化升级路线图与分阶段优先级。
 - [新功能] 多策略选股系统（MVP）— 新增 `src/services/stock_screener_service.py` 与 `/api/v1/screener/run`，支持 `超短线 / 短线 / 长线 / 热点 / 热门 / 低估值` 六类策略，并可按 `A股 / 港股 / 美股` 及 `自定义股票池 / 富途自选 / STOCK_LIST / 本地历史池` 运行筛选，返回量化因子、风险点与新闻证据。
 - [新功能] 新增通用后台任务队列 `src/services/operation_task_queue.py` 与 `/api/v1/tasks`、`/api/v1/tasks/{task_id}`、`/api/v1/tasks/stream` 接口，统一承载回测与选股后台任务，并支持实时进度查询。
@@ -44,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] Web/API 单股分析完成后现在会立即生成本地 Markdown 报告文件，并在首页任务完成时自动聚焦到该股票最新报告、同步刷新日志文件面板，避免“后台已分析但页面看不到报告”。
 - [修复] Web 批量异步分析现在会在整批任务全部结束后只保存一个汇总 Markdown 报告，避免每支股票各自生成单独文件。
 - [修复] 首页股票列表在富途接口刷新降级到 `STOCK_LIST` 时会保留上次成功同步的富途分组，避免静默刷新过程中“美股自选”等列表偶发消失。
+- [修复] 选股页现在会在后台任务完成但本地未携带结果载荷时自动补拉任务详情，并在页面重进后恢复最近一次选股榜单，避免只能在任务中心看到“已完成”却看不到策略榜单。
 - [修复] 富途股票列表现在只读取 `All/全部/自选股`、`美股自选`、`港股自选` 等受支持分组，跳过 `MY/AU/CA/Index/Crypto/Bonds/Notes` 等其他市场分组，减少首页刷新时触发富途自选接口限频告警。
 - [修复] 富途自选分组读取现在兼容非标准 `group_type` 返回值，并保留除 `All/全部` 外的命名分组，避免“美股自选”等列表在首页被误判为空。
 - [修复] `python main.py --serve` / `--serve-only` 现在会在 `Ctrl+C` 时显式停止后台 FastAPI 服务、Bot Stream 客户端与任务队列线程池，避免 WebUI 相关后台线程残留导致进程无法退出。
@@ -86,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] 前端任务中心收口阶段：`TaskManagerDock` 与 `Task` API 接入 `TanStack Query`，列表与详情采用独立查询缓存更新，减少服务端状态与本地 store 的耦合。
 - [文档] 更新 `docs/architecture-modernization-roadmap.md`，同步补齐阶段 1/2/4/5 已收口状态。
 - [测试] 新增持久化后台任务回归测试（包含任务完成入库恢复、重启后处理中任务标记失败）并补充任务队列生命周期与 WebUI 前端静态资源行为验证用例。
+- [修复] Web 选股页现在会校验并归一化后台任务详情中的选股结果，避免旧任务或空结果快照导致进入 `/screener` 后黑屏。
+- [修复] 选股页默认市场改为“全部市场”，后端在股票池被市场过滤为空时返回明确提示，避免港股/美股 `STOCK_LIST` 被默认 A 股过滤后误报“未提供任何可筛选股票”。
+- [文档] `docs/full-guide.md` 补充本地 WebUI 前端构建、Vite 开发服务、`--serve --schedule` 与 `--serve-only --schedule` 的运行语义说明。
 
 ## [3.11.0] - 2026-03-27
 

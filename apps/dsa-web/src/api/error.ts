@@ -8,6 +8,7 @@ export type ApiErrorCategory =
   | 'invalid_tool_call'
   | 'portfolio_oversell'
   | 'portfolio_busy'
+  | 'request_timeout'
   | 'upstream_llm_400'
   | 'upstream_timeout'
   | 'upstream_network'
@@ -392,10 +393,39 @@ export function parseApiError(error: unknown): ParsedApiError {
     });
   }
 
-  if (includesAny(matchText, ['timeout', 'timed out', 'read timeout', 'connect timeout']) || code === 'ECONNABORTED') {
+  const isTimeout = includesAny(matchText, ['timeout', 'timed out', 'read timeout', 'connect timeout']) || code === 'ECONNABORTED';
+  if (isTimeout && !response) {
     return createParsedApiError({
-      title: '连接上游服务超时',
-      message: '服务端访问外部依赖时超时，请稍后重试，或检查当前网络与代理设置。',
+      title: '请求超时',
+      message: '本地服务响应超时，请稍后重试；如果是较大的报告或历史回放页面，请等待更久或刷新后再试。',
+      rawMessage,
+      status,
+      category: 'request_timeout',
+    });
+  }
+
+  if (isTimeout && includesAny(matchText, [
+    'markdown 报告',
+    '读取报告',
+    '报告文件',
+    '完整日志',
+    'get markdown report',
+    'report file',
+    'full analysis report',
+  ])) {
+    return createParsedApiError({
+      title: '报告读取超时',
+      message: '读取或生成 Markdown 报告超时，请稍后重试；如果报告较大或服务正忙，重试通常即可恢复。',
+      rawMessage,
+      status,
+      category: 'request_timeout',
+    });
+  }
+
+  if (isTimeout) {
+    return createParsedApiError({
+      title: '请求处理超时',
+      message: '请求处理超时。可能是本地服务处理较慢，也可能是服务端访问外部依赖超时，请稍后重试。',
       rawMessage,
       status,
       category: 'upstream_timeout',

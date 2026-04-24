@@ -12,6 +12,7 @@ Responsibilities:
 from __future__ import annotations
 import json
 import logging
+import re
 from datetime import date, datetime, timedelta
 from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING
 
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from src.analyzer import AnalysisResult
 
 logger = logging.getLogger(__name__)
+_SENTIMENT_SCORE_PATTERN = re.compile(r"-?\d+(?:\.\d+)?")
 
 
 class MarkdownReportGenerationError(Exception):
@@ -60,6 +62,34 @@ class HistoryService:
             db_manager: Database manager (optional, defaults to singleton instance)
         """
         self.db = db_manager or DatabaseManager.get_instance()
+
+    @staticmethod
+    def normalize_sentiment_score(value: Any) -> Optional[int]:
+        """Normalize persisted sentiment scores into the API contract range."""
+        if value is None:
+            return None
+
+        numeric_value: Optional[int]
+        if isinstance(value, bool):
+            numeric_value = int(value)
+        elif isinstance(value, (int, float)):
+            try:
+                numeric_value = int(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+        else:
+            text = str(value).strip()
+            if not text or text in {"-", "—", "N/A", "None", "null"}:
+                return None
+            match = _SENTIMENT_SCORE_PATTERN.search(text)
+            if match is None:
+                return None
+            try:
+                numeric_value = int(float(match.group(0)))
+            except (TypeError, ValueError):
+                return None
+
+        return max(0, min(100, numeric_value))
     
     def get_history_list(
         self,
@@ -125,13 +155,14 @@ class HistoryService:
             # Convert to response format
             items = []
             for record in records:
+                sentiment_score = self.normalize_sentiment_score(record.sentiment_score)
                 items.append({
                     "id": record.id,
                     "query_id": record.query_id,
                     "stock_code": record.code,
                     "stock_name": record.name,
                     "report_type": record.report_type,
-                    "sentiment_score": record.sentiment_score,
+                    "sentiment_score": sentiment_score,
                     "operation_advice": record.operation_advice,
                     "created_at": record.created_at.isoformat() if record.created_at else None,
                 })
@@ -278,6 +309,8 @@ class HistoryService:
             except json.JSONDecodeError:
                 context_snapshot = record.context_snapshot
 
+        sentiment_score = self.normalize_sentiment_score(record.sentiment_score)
+
         return {
             "id": record.id,
             "query_id": record.query_id,
@@ -289,8 +322,10 @@ class HistoryService:
             "analysis_summary": record.analysis_summary,
             "operation_advice": record.operation_advice,
             "trend_prediction": record.trend_prediction,
-            "sentiment_score": record.sentiment_score,
-            "sentiment_label": self._get_sentiment_label(record.sentiment_score or 50),
+            "sentiment_score": sentiment_score,
+            "sentiment_label": self._get_sentiment_label(
+                sentiment_score if sentiment_score is not None else 50
+            ),
             "ideal_buy": sniper_points.get("ideal_buy"),
             "secondary_buy": sniper_points.get("secondary_buy"),
             "stop_loss": sniper_points.get("stop_loss"),
@@ -526,12 +561,17 @@ class HistoryService:
             from src.analyzer import AnalysisResult
             # Extract dashboard data if available
             dashboard = raw_result.get("dashboard", {})
+            sentiment_score = self.normalize_sentiment_score(raw_result.get("sentiment_score"))
+            if sentiment_score is None:
+                sentiment_score = self.normalize_sentiment_score(record.sentiment_score)
+            if sentiment_score is None:
+                sentiment_score = 50
 
             # Build AnalysisResult with available data
             return AnalysisResult(
                 code=raw_result.get("code", record.code),
                 name=raw_result.get("name", record.name),
-                sentiment_score=raw_result.get("sentiment_score", record.sentiment_score or 50),
+                sentiment_score=sentiment_score,
                 trend_prediction=raw_result.get("trend_prediction", record.trend_prediction or ""),
                 operation_advice=raw_result.get("operation_advice", record.operation_advice or ""),
                 decision_type=raw_result.get("decision_type", "hold"),

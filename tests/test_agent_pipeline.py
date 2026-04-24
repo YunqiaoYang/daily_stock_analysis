@@ -459,6 +459,56 @@ class TestAgentResultConversion(unittest.TestCase):
         )
         self.assertEqual(result.name, "科创芯片ETF")
 
+    def test_convert_rejects_dashboard_stock_name_with_conflicting_code(self):
+        """LLM-provided names must not switch the analyzed ticker."""
+        pipeline = self._make_pipeline()
+
+        from src.agent.executor import AgentResult
+        from src.enums import ReportType
+
+        agent_result = AgentResult(
+            success=True,
+            content="{}",
+            dashboard={
+                "stock_name": "宁德时代（300750）",
+                "sentiment_score": 75,
+                "trend_prediction": "看多",
+                "operation_advice": "持有",
+                "decision_type": "hold",
+            },
+            provider="gemini",
+        )
+
+        result = pipeline._agent_result_to_analysis_result(
+            agent_result, "600519", "股票600519", ReportType.SIMPLE, "q-conflict"
+        )
+        self.assertEqual(result.name, "股票600519")
+
+    def test_convert_keeps_us_placeholder_when_dashboard_name_has_no_matching_ticker(self):
+        """US tickers without provider metadata should not accept LLM-only names."""
+        pipeline = self._make_pipeline()
+
+        from src.agent.executor import AgentResult
+        from src.enums import ReportType
+
+        agent_result = AgentResult(
+            success=True,
+            content="{}",
+            dashboard={
+                "stock_name": "Goldcorp Inc.",
+                "sentiment_score": 72,
+                "trend_prediction": "看多",
+                "operation_advice": "持有",
+                "decision_type": "hold",
+            },
+            provider="gemini",
+        )
+
+        result = pipeline._agent_result_to_analysis_result(
+            agent_result, "GOLD", "GOLD", ReportType.SIMPLE, "q-us-placeholder"
+        )
+        self.assertEqual(result.name, "GOLD")
+
     def test_convert_keeps_input_stock_name_when_valid(self):
         """When input name is already valid, do not overwrite with dashboard value."""
         pipeline = self._make_pipeline()

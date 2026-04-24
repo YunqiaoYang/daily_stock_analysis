@@ -326,6 +326,50 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         self.assertNotIn("消息面", out)
 
     @mock.patch("src.notification.get_config")
+    def test_generate_dashboard_report_labels_plain_us_ticker_as_us_market(
+        self, mock_get_config: mock.MagicMock
+    ):
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="SNDK",
+            name="SanDisk",
+            sentiment_score=55,
+            trend_prediction="震荡",
+            operation_advice="观望",
+            analysis_summary="等待确认。",
+            report_language="zh",
+            dashboard={"core_conclusion": {"one_sentence": "等待确认。"}},
+        )
+
+        out = service.generate_dashboard_report([result], report_date="2026-04-24")
+
+        self.assertIn("- 所属市场: 美股", out)
+        self.assertNotIn("- 所属市场: 未知市场", out)
+
+    @mock.patch("src.notification.get_config")
+    def test_generate_dashboard_report_keeps_prefixed_us_ticker_as_us_market(
+        self, mock_get_config: mock.MagicMock
+    ):
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="US.AAPL",
+            name="Apple",
+            sentiment_score=55,
+            trend_prediction="震荡",
+            operation_advice="观望",
+            analysis_summary="等待确认。",
+            report_language="zh",
+            dashboard={"core_conclusion": {"one_sentence": "等待确认。"}},
+        )
+
+        out = service.generate_dashboard_report([result], report_date="2026-04-24")
+
+        self.assertIn("- 所属市场: 美股", out)
+        self.assertNotIn("- 所属市场: A股", out)
+
+    @mock.patch("src.notification.get_config")
     def test_generate_single_stock_report_localizes_english_fallback(self, mock_get_config: mock.MagicMock):
         mock_get_config.return_value = _make_config(report_renderer_enabled=False, report_language="en")
         service = NotificationService()

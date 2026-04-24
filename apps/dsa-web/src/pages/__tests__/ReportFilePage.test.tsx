@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApiError, createParsedApiError } from '../../api/error';
 import { historyApi } from '../../api/history';
 import ReportFilePage from '../ReportFilePage';
 
@@ -50,5 +51,28 @@ describe('ReportFilePage', () => {
     await waitFor(() => {
       expect(screen.getByText('Markdown 报告读取失败')).toBeInTheDocument();
     });
+  });
+
+  it('shows a report-specific timeout message when loading the log file takes too long', async () => {
+    vi.mocked(historyApi.getReportFileContent).mockRejectedValue(
+      createApiError(
+        createParsedApiError({
+          title: '请求超时',
+          message: '本地服务响应超时，请稍后重试。',
+          category: 'request_timeout',
+        }),
+        { code: 'ECONNABORTED' },
+      ),
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/logs/report_20260420_2325.md']}>
+        <Routes>
+          <Route path="/logs/:filename" element={<ReportFilePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('读取 Markdown 报告超时，请稍后重试；如果报告较大或服务正忙，重试通常即可恢复。')).toBeInTheDocument();
   });
 });

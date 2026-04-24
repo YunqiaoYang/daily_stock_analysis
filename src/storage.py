@@ -591,6 +591,28 @@ class PortfolioFxRate(Base):
     )
 
 
+class PortfolioQuoteCache(Base):
+    """Portfolio-only quote cache to avoid mutating shared market history."""
+
+    __tablename__ = 'portfolio_quote_cache'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    symbol = Column(String(16), nullable=False, index=True)
+    quote_date = Column(Date, nullable=False, index=True)
+    close = Column(Float, nullable=False)
+    source = Column(String(32), nullable=False, default='manual')
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            'symbol',
+            'quote_date',
+            name='uix_portfolio_quote_symbol_date',
+        ),
+        Index('ix_portfolio_quote_symbol_date', 'symbol', 'quote_date'),
+    )
+
+
 class ConversationMessage(Base):
     """
     Agent 对话历史记录表
@@ -618,6 +640,26 @@ class LLMUsage(Base):
     completion_tokens = Column(Integer, nullable=False, default=0)
     total_tokens = Column(Integer, nullable=False, default=0)
     called_at = Column(DateTime, default=datetime.now, index=True)
+
+
+class OperationTask(Base):
+    """后台通用任务状态持久化表。"""
+
+    __tablename__ = 'operation_tasks'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(String(64), unique=True, nullable=False, index=True)
+    task_type = Column(String(32), nullable=False, index=True)
+    title = Column(String(255), nullable=False)
+    status = Column(String(20), nullable=False, index=True)
+    progress = Column(Integer, default=0)
+    message = Column(Text)
+    result_json = Column(Text)
+    error = Column(Text)
+    metadata_json = Column(Text, default='{}')
+    created_at = Column(DateTime, default=datetime.now, index=True)
+    started_at = Column(DateTime, index=True)
+    completed_at = Column(DateTime, index=True)
 
 
 class DatabaseManager:

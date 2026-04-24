@@ -4,7 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '../components/common';
 import { ReportFileWorkspace } from '../components/home/ReportFileWorkspace';
 import { historyApi } from '../api/history';
-import { getParsedApiError, type ParsedApiError } from '../api/error';
+import { createParsedApiError, getParsedApiError, type ParsedApiError } from '../api/error';
 import type { ReportFileContent } from '../types/analysis';
 
 function decodeFilenameParam(value?: string): string {
@@ -55,7 +55,18 @@ const ReportFilePage: React.FC = () => {
           return;
         }
         setFile(null);
-        setError(getParsedApiError(requestError));
+        const parsed = getParsedApiError(requestError);
+        if (parsed.category === 'request_timeout' || parsed.category === 'upstream_timeout') {
+          setError(createParsedApiError({
+            title: 'Markdown 报告读取超时',
+            message: '读取 Markdown 报告超时，请稍后重试；如果报告较大或服务正忙，重试通常即可恢复。',
+            rawMessage: parsed.rawMessage,
+            status: parsed.status,
+            category: parsed.category,
+          }));
+        } else {
+          setError(parsed);
+        }
         setResolvedFilename(filename);
       });
 

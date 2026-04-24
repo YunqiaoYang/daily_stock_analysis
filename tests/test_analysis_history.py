@@ -695,6 +695,29 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         self.assertEqual(payload["total"], 2)
         self.assertEqual([item["stock_code"] for item in payload["items"]], ["00700.HK", "AAPL"])
 
+    def test_history_service_normalizes_negative_legacy_sentiment_score(self) -> None:
+        """旧历史中的负分情绪值应被归一化到 API 合约范围内。"""
+        record_id = self._save_history("query_negative_sentiment_service_001")
+
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            payload = json.loads(row.raw_result or "{}")
+            payload["sentiment_score"] = -48
+            row.sentiment_score = -48
+            row.raw_result = json.dumps(payload, ensure_ascii=False)
+            session.commit()
+
+        service = HistoryService(self.db)
+        listing = service.get_history_list(page=1, limit=10)
+        detail = service.get_history_detail_by_id(record_id)
+
+        self.assertEqual(listing["items"][0]["sentiment_score"], 0)
+        self.assertIsNotNone(detail)
+        self.assertEqual(detail["sentiment_score"], 0)
+        self.assertEqual(detail["sentiment_label"], "极度悲观")
+
     @patch("src.auth.is_auth_enabled", return_value=False)
     def test_delete_history_api_deletes_selected_records(self, mock_auth) -> None:
         """DELETE /api/v1/history should remove only the requested records."""
@@ -759,6 +782,38 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         payload = response.json()
         self.assertEqual(payload["total"], 1)
         self.assertEqual(payload["items"][0]["stock_code"], "AAPL")
+
+    @patch("src.auth.is_auth_enabled", return_value=False)
+    def test_history_api_normalizes_negative_legacy_sentiment_score(self, mock_auth) -> None:
+        """列表和详情接口都应兼容旧历史中的负分情绪值。"""
+        if TestClient is None or create_app is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        record_id = self._save_history("query_negative_sentiment_api_001")
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(AnalysisHistory.id == record_id).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            payload = json.loads(row.raw_result or "{}")
+            payload["sentiment_score"] = -48
+            row.sentiment_score = -48
+            row.raw_result = json.dumps(payload, ensure_ascii=False)
+            session.commit()
+
+        static_dir = Path(self._temp_dir.name) / "empty-static"
+        static_dir.mkdir(exist_ok=True)
+        client = TestClient(create_app(static_dir=static_dir))
+
+        list_response = client.get("/api/v1/history")
+        self.assertEqual(list_response.status_code, 200)
+        list_payload = list_response.json()
+        self.assertEqual(list_payload["items"][0]["sentiment_score"], 0)
+
+        detail_response = client.get(f"/api/v1/history/{record_id}")
+        self.assertEqual(detail_response.status_code, 200)
+        detail_payload = detail_response.json()
+        self.assertEqual(detail_payload["summary"]["sentiment_score"], 0)
+        self.assertEqual(detail_payload["summary"]["sentiment_label"], "极度悲观")
 
     @patch("src.auth.is_auth_enabled", return_value=False)
     def test_history_report_files_api_lists_and_reads_markdown(self, mock_auth) -> None:

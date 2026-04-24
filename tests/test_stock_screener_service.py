@@ -441,6 +441,29 @@ class StockScreenerServiceTestCase(unittest.TestCase):
         self.assertEqual({item["stock_code"] for item in payload["items"]}, set(hk_codes))
         self.assertEqual(payload["summary"]["market_breakdown"], {"HK": 2})
 
+    def test_stock_list_market_mismatch_explains_empty_candidates(self) -> None:
+        service = StockScreenerService(
+            fetcher_manager=_FakeFetcherManager(daily_data={}, quotes={}, fundamentals={}),
+            search_service=_FakeSearchService({}),
+            stock_repo=_FakeStockRepo(),
+            config=SimpleNamespace(stock_list=["HK00100", "HK02513"], max_workers=1),
+        )
+
+        with self.assertRaises(ValueError) as context:
+            service.run_screener(
+                strategy=ScreenerStrategy.HOT_THEME,
+                market=ScreenerMarket.CN,
+                universe_type=ScreenerUniverseType.STOCK_LIST,
+                candidate_limit=30,
+                result_limit=10,
+                include_news=False,
+                news_top_k=0,
+                news_per_stock=0,
+            )
+
+        self.assertIn("没有匹配 CN 市场的股票", str(context.exception))
+        self.assertIn("全部市场", str(context.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

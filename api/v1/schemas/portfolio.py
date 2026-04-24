@@ -160,6 +160,8 @@ class PortfolioPositionItem(BaseModel):
     market_value_base: float
     unrealized_pnl_base: float
     valuation_currency: str
+    market_value_base_reliable: bool = True
+    unrealized_pnl_base_reliable: bool = True
 
 
 class PortfolioAccountSnapshot(BaseModel):
@@ -238,6 +240,41 @@ class PortfolioImportBrokerItem(BaseModel):
 
 class PortfolioImportBrokerListResponse(BaseModel):
     brokers: List[PortfolioImportBrokerItem] = Field(default_factory=list)
+
+
+class PortfolioFutuSyncRequest(BaseModel):
+    account_id: int
+    as_of: Optional[date] = Field(None, description="仅允许当天日期；留空则默认今天")
+
+
+class PortfolioFutuCashItem(BaseModel):
+    currency: str
+    cash: float = 0.0
+    frozen_cash: float = 0.0
+    avl_withdrawal_cash: float = 0.0
+    power: float = 0.0
+
+
+class PortfolioFutuSyncResponse(BaseModel):
+    account_id: int
+    as_of: str
+    connected: bool
+    positions_count: int
+    seed_trade_count: int
+    removed_trade_count: int
+    removed_cash_count: int
+    cash_amount: float
+    cash_currency: str
+    cash_direction: Optional[str] = None
+    cash_entry_count: int
+    summary_currency: Optional[str] = None
+    cash_items: List[PortfolioFutuCashItem] = Field(default_factory=list)
+    quotes_updated_count: int
+    skipped_positions: int
+    total_assets: Optional[float] = None
+    market_val: Optional[float] = None
+    warnings: List[str] = Field(default_factory=list)
+    message: str
 
 
 class PortfolioFxRefreshResponse(BaseModel):

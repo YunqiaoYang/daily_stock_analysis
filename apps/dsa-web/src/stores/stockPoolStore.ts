@@ -10,6 +10,7 @@ import type {
   AnalysisReport,
   FutuStockListGroup,
   FutuStockListItem,
+  FutuStockListResponse,
   HistoryItem,
   HistoryListResponse,
   HomeMarket,
@@ -449,6 +450,19 @@ function buildActionableSignals(status: PriceMonitorStatusResponse | null): Acti
     .slice(0, 8);
 }
 
+function hasExistingFutuSnapshot(
+  state: Pick<StockPoolState, 'futuStockItems' | 'futuStockGroups'>,
+): boolean {
+  return state.futuStockItems.length > 0 || state.futuStockGroups.length > 0;
+}
+
+function shouldPreserveFutuSnapshot(
+  state: Pick<StockPoolState, 'futuStockItems' | 'futuStockGroups'>,
+  payload: Pick<FutuStockListResponse, 'source'>,
+): boolean {
+  return payload.source === 'config_stock_list' && hasExistingFutuSnapshot(state);
+}
+
 async function fetchHomePanels(
   get: () => StockPoolState,
   set: (partial: Partial<StockPoolState>) => void,
@@ -474,6 +488,7 @@ async function fetchHomePanels(
     return;
   }
 
+  const currentState = get();
   const nextState: Partial<StockPoolState> = {};
 
   if (configResult.status === 'fulfilled') {
@@ -486,10 +501,19 @@ async function fetchHomePanels(
   }
 
   if (futuListResult.status === 'fulfilled') {
-    nextState.futuStockItems = futuListResult.value.items;
-    nextState.futuStockGroups = futuListResult.value.groups;
+    if (!shouldPreserveFutuSnapshot(currentState, futuListResult.value)) {
+      nextState.futuStockItems = futuListResult.value.items;
+      nextState.futuStockGroups = futuListResult.value.groups;
+    }
 
-    if (futuListResult.value.items.length > 0) {
+    if (futuListResult.value.source === 'futu_watchlist') {
+      nextState.configuredStockList = normalizeCodes(
+        futuListResult.value.items.map((item) => item.stockCode),
+      );
+    } else if (
+      futuListResult.value.items.length > 0
+      && configResult.status !== 'fulfilled'
+    ) {
       nextState.configuredStockList = normalizeCodes(
         futuListResult.value.items.map((item) => item.stockCode),
       );

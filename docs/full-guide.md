@@ -435,6 +435,8 @@ python main.py --debug                # 调试模式（详细日志）
 python main.py --workers 5            # 指定并发数
 ```
 
+> 需要同时保留 WebUI 并运行内置定时任务时，请使用 `python main.py --serve --schedule`。不要使用 `python main.py --serve-only --schedule` 来启动定时任务：`--serve-only` 会进入“仅 Web 服务模式”，启动 API/WebUI 后等待退出，不会继续执行 `--schedule` 分支。
+
 ---
 
 ## 定时任务配置
@@ -930,6 +932,32 @@ FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 |------|------|
 | `python main.py --serve` | 启动 API 服务 + 执行一次完整分析 |
 | `python main.py --serve-only` | 仅启动 API 服务，手动触发分析 |
+| `python main.py --serve --schedule` | 启动 API/WebUI，同时运行内置定时任务 |
+| `python main.py --serve-only --schedule` | 不推荐：会按 `--serve-only` 进入仅 Web 服务模式，不会执行定时任务 |
+
+### 前端构建与重启
+
+本地集成版 WebUI 由 FastAPI 托管 `static/` 目录中的前端静态产物，不是单独启动 Vite 开发服务。修改 `apps/dsa-web/` 后，需要先重新构建前端，再重启后端 Web 服务：
+
+```bash
+cd apps/dsa-web
+npm run build
+cd ../..
+python main.py --serve-only
+```
+
+如果希望启动前端开发服务进行热更新调试，请开两个终端：
+
+```bash
+# 终端 1：后端 API / 集成 Web 服务
+python main.py --serve-only
+
+# 终端 2：Vite 前端开发服务
+cd apps/dsa-web
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+开发服务访问 `http://127.0.0.1:5173`；集成版 WebUI 访问后端地址，默认是 `http://127.0.0.1:8000`。如果只是要让前端源码改动在集成版 WebUI 生效，执行 `npm run build` 并重启 `python main.py --serve-only` 即可。
 
 ### 功能特性
 
@@ -952,7 +980,7 @@ FastAPI 提供 RESTful API 服务，支持配置管理和触发分析。
 | `/api/v1/tasks/stream` | GET | 后台任务 SSE 流 |
 | `/api/v1/history` | GET | 查询分析历史（支持 `stock_codes` 多代码筛选） |
 | `/api/v1/history/report-files` | GET | 列出 `reports/` 目录下的 Markdown 报告文件 |
-| `/api/v1/history/report-files/{filename}` | GET | 读取单个 Markdown 报告文件内容 |
+| `/api/v1/history/report-files/{filename}` | GET | 读取单个 Markdown 报告文件内容（Web 端对大报告使用更长的读取超时，并在超时时返回报告专用提示） |
 | `/api/v1/screener/run` | POST | 运行多策略选股系统，支持 `market + universe_type + strategy` 组合筛选 |
 | `/api/v1/backtest/run` | POST | 触发回测 |
 | `/api/v1/backtest/results` | GET | 查询回测结果（分页） |
@@ -1184,17 +1212,37 @@ A: 检查是否启用了 Actions，以及 cron 表达式是否正确（注意是
 - Built-in adapters remain: `huatai`, `citic`, `cmb` with alias mapping.
 - Added parser discovery endpoint:
   - `GET /api/v1/portfolio/imports/csv/brokers`
+- Added Futu sync endpoint:
+  - `POST /api/v1/portfolio/imports/futu/sync`
+  - syncs current OpenD positions/cash into portfolio seed events for one dedicated account
 
 ### Web closure
 - `/portfolio` page now includes:
   - inline account creation entry with empty-state guide and auto-switch to created account
   - manual event entry forms: trade / cash / corporate action
   - CSV parse + commit operations (supports `dry_run`)
+  - Futu one-click sync and page-scoped auto sync for the currently selected account
+  - account base-currency editor for the active account, so single-account snapshot cards can switch between `CNY / HKD / USD` style valuation bases
+  - post-sync Futu raw account summary block, showing OpenD-reported total assets / market value / per-currency cash breakdown next to the local ledger view
+  - holdings are grouped by market (`US / HK / CN`) and now show per-position return rate plus a market-aware asset-category badge; price / market value / unrealized PnL rows prioritize the position local currency and only show base-currency valuation as a secondary approximation. When the required FX pair is missing and replay falls back to `1:1`, the page suppresses the misleading “约 HKD/USD …” line and shows a missing-FX hint instead
+  - trade / corporate-action event records are grouped by market as well, so HK/US flows no longer render as one mixed stream
   - event list panel with filters and pagination
   - single-account scoped event deletion for trade / cash / corporate action correction
   - broker selector fallback to built-in brokers (`huatai/citic/cmb`) when broker list API fails or returns empty
   - FX status card manual refresh action that calls existing `POST /api/v1/portfolio/fx/refresh`; if upstream FX fetch fails, the page may still show stale after refresh and will explain the result inline
   - when `PORTFOLIO_FX_UPDATE_ENABLED=false`, the refresh API now returns explicit disabled status and the page will show “汇率在线刷新已被禁用” instead of “当前范围无可刷新的汇率对”
+  - when backend sector mapping only yields `UNCLASSIFIED`, the concentration chart falls back to a front-end asset-category distribution view instead of rendering a meaningless unclassified bucket
+
+### Futu sync semantics
+- Sync writes current Futu account state as replaceable seed events instead of importing full historical fills.
+- `POST /api/v1/portfolio/imports/futu/sync` only accepts today's `as_of` (or empty/default today); it does not backfill live OpenD state into historical dates.
+- Current prices are stored in a portfolio-only quote cache; Futu sync no longer mutates shared `stock_daily`.
+- When a ledger write lock is already held, `POST /api/v1/portfolio/imports/futu/sync` returns `409 portfolio_busy`.
+- Each sync run clears prior Futu seed trades/cash entries for that account, then rewrites latest positions/cash.
+- Multi-currency `accinfo_query()` cash rows are now preserved as per-currency cash ledger seed entries instead of collapsing to the first row only.
+- For a single-account `/portfolio` view, top-level snapshot totals now use that account's `base_currency` instead of always folding to `CNY`.
+- To avoid double counting, accounts with manual `trade / cash / corporate action` events are rejected for Futu overwrite sync.
+- Auto sync is page-scoped polling while `/portfolio` stays open; it is not a backend daemon.
 
 ### Risk sector concentration semantics
 - Added `sector_concentration` in `GET /api/v1/portfolio/risk`.

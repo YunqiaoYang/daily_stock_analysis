@@ -93,6 +93,9 @@ from api.v1.schemas.portfolio import (
     PortfolioImportCommitResponse,
     PortfolioImportBrokerItem,
     PortfolioImportBrokerListResponse,
+    PortfolioFutuCashItem,
+    PortfolioFutuSyncRequest,
+    PortfolioFutuSyncResponse,
     PortfolioFxRefreshResponse,
     PortfolioRiskResponse,
 )
@@ -177,6 +180,9 @@ __all__ = [
     "PortfolioImportCommitResponse",
     "PortfolioImportBrokerItem",
     "PortfolioImportBrokerListResponse",
+    "PortfolioFutuCashItem",
+    "PortfolioFutuSyncRequest",
+    "PortfolioFutuSyncResponse",
     "PortfolioFxRefreshResponse",
     "PortfolioRiskResponse",
 ]

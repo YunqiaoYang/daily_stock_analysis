@@ -1,5 +1,6 @@
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   ArrowUpRight,
@@ -18,9 +19,9 @@ import { useTaskStream } from '../../hooks/useTaskStream';
 import { useOperationTaskStream } from '../../hooks/useOperationTaskStream';
 import { useTaskManagerStore } from '../../stores/taskManagerStore';
 import type { BacktestRunResponse } from '../../types/backtest';
-import type { ScreenerRunResponse } from '../../types/screener';
 import type { ManagedTask } from '../../types/taskManager';
 import { cn } from '../../utils/cn';
+import { normalizeScreenerRunResponse } from '../../utils/screenerResult';
 
 const TASK_TYPE_META = {
   analysis: { label: '分析', icon: BrainCircuit, accent: 'text-cyan' },
@@ -55,15 +56,6 @@ function isBacktestResult(result: unknown): result is BacktestRunResponse {
   return Boolean(result) && typeof result === 'object' && 'processed' in (result as Record<string, unknown>);
 }
 
-function isScreenerResult(result: unknown): result is ScreenerRunResponse {
-  return (
-    Boolean(result)
-    && typeof result === 'object'
-    && 'summary' in (result as Record<string, unknown>)
-    && 'items' in (result as Record<string, unknown>)
-  );
-}
-
 const ResultSummary: React.FC<{ task: ManagedTask }> = ({ task }) => {
   if (isBacktestResult(task.result)) {
     return (
@@ -77,20 +69,21 @@ const ResultSummary: React.FC<{ task: ManagedTask }> = ({ task }) => {
     );
   }
 
-  if (isScreenerResult(task.result)) {
+  const screenerResult = normalizeScreenerRunResponse(task.result);
+  if (screenerResult) {
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <MetricChip label="评估" value={task.result.summary.evaluatedCount} />
-          <MetricChip label="返回" value={task.result.summary.returnedCount} />
-          <MetricChip label="新闻增强" value={task.result.summary.newsEnrichedCount} />
-          <MetricChip label="股票池" value={task.result.universe.poolSize} />
+          <MetricChip label="评估" value={screenerResult.summary.evaluatedCount} />
+          <MetricChip label="返回" value={screenerResult.summary.returnedCount} />
+          <MetricChip label="新闻增强" value={screenerResult.summary.newsEnrichedCount} />
+          <MetricChip label="股票池" value={screenerResult.universe.poolSize} />
         </div>
-        {task.result.items.length > 0 ? (
+        {screenerResult.items.length > 0 ? (
           <div className="rounded-2xl border border-border/60 bg-background/55 p-3">
             <p className="text-[11px] uppercase tracking-[0.18em] text-muted-text">Top Picks</p>
             <div className="mt-2 space-y-2">
-              {task.result.items.slice(0, 3).map((item) => (
+              {screenerResult.items.slice(0, 3).map((item) => (
                 <div key={item.stockCode} className="flex items-center justify-between gap-3 text-sm">
                   <div className="min-w-0">
                     <span className="font-medium text-foreground">{item.stockName}</span>
@@ -221,49 +214,60 @@ export const TaskManagerDock: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [analysisConnected, setAnalysisConnected] = useState(false);
   const [operationConnected, setOperationConnected] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [analysisLoadError, setAnalysisLoadError] = useState<string | null>(null);
+  const [operationLoadError, setOperationLoadError] = useState<string | null>(null);
+  const [detailLoadError, setDetailLoadError] = useState<string | null>(null);
   const [loadingDetailTaskId, setLoadingDetailTaskId] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
   const tasks = useTaskManagerStore((state) => state.tasks);
   const bootstrapAnalysisTasks = useTaskManagerStore((state) => state.bootstrapAnalysisTasks);
   const bootstrapOperationTasks = useTaskManagerStore((state) => state.bootstrapOperationTasks);
   const upsertAnalysisTask = useTaskManagerStore((state) => state.upsertAnalysisTask);
   const upsertOperationTask = useTaskManagerStore((state) => state.upsertOperationTask);
-  const syncOperationTasks = useCallback(async () => {
-    const operationTasks = await operationTasksApi.list();
-    bootstrapOperationTasks(operationTasks.tasks);
-  }, [bootstrapOperationTasks]);
+  const queryClient = useQueryClient();
+
+  const loadError = useMemo(() => {
+    const messages = [analysisLoadError, operationLoadError, detailLoadError].filter(
+      (message): message is string => Boolean(message),
+    );
+
+    return messages.length > 0 ? messages.join('；') : null;
+  }, [analysisLoadError, operationLoadError, detailLoadError]);
+
+  const analysisTasksQuery = useQuery({
+    queryKey: ['analysis', 'tasks'],
+    queryFn: () => analysisApi.getTasks(),
+  });
+
+  const operationTasksQuery = useQuery({
+    queryKey: ['operation', 'tasks'],
+    queryFn: () => operationTasksApi.list(),
+  });
 
   useEffect(() => {
-    let cancelled = false;
+    if (analysisTasksQuery.error) {
+      const error = analysisTasksQuery.error instanceof Error ? analysisTasksQuery.error : null;
+      setAnalysisLoadError(error?.message || '分析任务列表加载失败');
+      return;
+    }
 
-    const bootstrap = async () => {
-      try {
-        const [analysisTasks, operationTasks] = await Promise.all([
-          analysisApi.getTasks(),
-          operationTasksApi.list(),
-        ]);
-        if (cancelled) {
-          return;
-        }
-        bootstrapAnalysisTasks(analysisTasks.tasks);
-        bootstrapOperationTasks(operationTasks.tasks);
-        setLoadError(null);
-      } catch (error) {
-        if (cancelled) {
-          return;
-        }
-        const message = error instanceof Error ? error.message : '任务中心初始化失败';
-        setLoadError(message);
-      }
-    };
+    if (analysisTasksQuery.data) {
+      bootstrapAnalysisTasks(analysisTasksQuery.data.tasks);
+      setAnalysisLoadError(null);
+    }
+  }, [analysisTasksQuery.data, analysisTasksQuery.error, bootstrapAnalysisTasks]);
 
-    void bootstrap();
+  useEffect(() => {
+    if (operationTasksQuery.error) {
+      const error = operationTasksQuery.error instanceof Error ? operationTasksQuery.error : null;
+      setOperationLoadError(error?.message || '操作任务列表加载失败');
+      return;
+    }
 
-    return () => {
-      cancelled = true;
-    };
-  }, [bootstrapAnalysisTasks, bootstrapOperationTasks, refreshKey]);
+    if (operationTasksQuery.data) {
+      bootstrapOperationTasks(operationTasksQuery.data.tasks);
+      setOperationLoadError(null);
+    }
+  }, [operationTasksQuery.data, operationTasksQuery.error, bootstrapOperationTasks]);
 
   useTaskStream({
     onTaskCreated: upsertAnalysisTask,
@@ -283,12 +287,7 @@ export const TaskManagerDock: React.FC = () => {
     onTaskFailed: upsertOperationTask,
     onConnected: () => {
       setOperationConnected(true);
-      void syncOperationTasks()
-        .then(() => setLoadError(null))
-        .catch((error) => {
-          const message = error instanceof Error ? error.message : '后台任务同步失败';
-          setLoadError(message);
-        });
+      void operationTasksQuery.refetch();
     },
     onError: () => setOperationConnected(false),
     enabled: true,
@@ -311,12 +310,16 @@ export const TaskManagerDock: React.FC = () => {
 
   const handleLoadDetail = async (taskId: string) => {
     setLoadingDetailTaskId(taskId);
+    setDetailLoadError(null);
     try {
-      const detail = await operationTasksApi.get(taskId);
+      const detail = await queryClient.fetchQuery({
+        queryKey: ['operation', 'tasks', taskId],
+        queryFn: () => operationTasksApi.get(taskId),
+      });
       upsertOperationTask(detail);
     } catch (error) {
       const message = error instanceof Error ? error.message : '加载任务详情失败';
-      setLoadError(message);
+      setDetailLoadError(message);
     } finally {
       setLoadingDetailTaskId(null);
     }
@@ -401,7 +404,10 @@ export const TaskManagerDock: React.FC = () => {
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => setRefreshKey((current) => current + 1)}
+                  onClick={() => {
+                    void analysisTasksQuery.refetch();
+                    void operationTasksQuery.refetch();
+                  }}
                 >
                   <RefreshCw className="h-4 w-4" />
                   重新连接

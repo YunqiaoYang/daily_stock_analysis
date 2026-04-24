@@ -2,8 +2,8 @@
 """
 WebUI frontend asset preparation helper.
 
-Default behavior runs startup-time frontend auto build.
-Set WEBUI_AUTO_BUILD=false to disable auto build and only verify artifacts.
+Default behavior uses prebuilt frontend artifacts and skips runtime build.
+Set WEBUI_AUTO_BUILD=true only when startup build is explicitly needed.
 """
 
 from __future__ import annotations
@@ -128,16 +128,14 @@ def prepare_webui_frontend_assets() -> bool:
     """
     Prepare frontend assets for WebUI startup.
 
-    Default mode (WEBUI_AUTO_BUILD=true):
-    - Run npm install/build when dependencies or sources changed,
-      or artifacts are missing.
+    Manual mode (WEBUI_AUTO_BUILD=false, default):
+    - 仅检查静态产物是否可用，不在启动时执行前端构建。
 
-    Manual mode (WEBUI_AUTO_BUILD=false):
-    - Do not compile frontend during backend startup.
-    - Only check whether existing artifacts are available.
+    Explicit auto-build mode (WEBUI_AUTO_BUILD=true):
+    - 启动时自动执行 npm install / npm run build（如有依赖变更或构建产物过时）。
     """
     frontend_dir = Path(__file__).resolve().parent.parent / "apps" / "dsa-web"
-    auto_build_enabled = _is_truthy_env("WEBUI_AUTO_BUILD", "true")
+    auto_build_enabled = _is_truthy_env("WEBUI_AUTO_BUILD", "false")
     artifact_index = _resolve_artifact_index(frontend_dir)
 
     if not auto_build_enabled:

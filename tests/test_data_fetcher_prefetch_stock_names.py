@@ -90,15 +90,26 @@ class TestPrefetchStockNames(unittest.TestCase):
         remote_fetcher.get_stock_name.assert_not_called()
         self.assertEqual(manager._stock_name_cache["600519"], "贵州茅台")
 
+    def test_get_stock_name_uses_static_mapping_for_common_us_ticker(self):
+        manager = DataFetcherManager.__new__(DataFetcherManager)
+        manager._fetchers = []
+        manager.get_realtime_quote = MagicMock()
+
+        name = DataFetcherManager.get_stock_name(manager, "SNDK", allow_realtime=True)
+
+        self.assertEqual(name, "SanDisk")
+        manager.get_realtime_quote.assert_not_called()
+        self.assertEqual(manager._stock_name_cache["SNDK"], "SanDisk")
+
     def test_get_stock_name_preserves_raw_exchange_hint_for_realtime_lookup(self):
         manager = DataFetcherManager.__new__(DataFetcherManager)
         manager._fetchers = []
-        manager.get_realtime_quote = MagicMock(return_value=SimpleNamespace(name="平安银行"))
+        manager.get_realtime_quote = MagicMock(return_value=SimpleNamespace(name="测试银行"))
 
-        name = DataFetcherManager.get_stock_name(manager, "000001.SZ")
+        name = DataFetcherManager.get_stock_name(manager, "123456.SZ")
 
-        self.assertEqual(name, "平安银行")
-        manager.get_realtime_quote.assert_called_once_with("000001.SZ")
+        self.assertEqual(name, "测试银行")
+        manager.get_realtime_quote.assert_called_once_with("123456.SZ")
 
     def test_pytdx_get_stock_name_reads_all_security_list_pages(self):
         fetcher = PytdxFetcher(hosts=[])

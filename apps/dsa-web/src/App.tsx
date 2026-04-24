@@ -1,19 +1,28 @@
 import type React from 'react';
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter as Router, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import HomePage from './pages/HomePage';
-import BacktestPage from './pages/BacktestPage';
-import SettingsPage from './pages/SettingsPage';
 import LoginPage from './pages/LoginPage';
 import NotFoundPage from './pages/NotFoundPage';
-import ChatPage from './pages/ChatPage';
-import PortfolioPage from './pages/PortfolioPage';
-import ReportFilePage from './pages/ReportFilePage';
-import ScreenerPage from './pages/ScreenerPage';
-import { ApiErrorAlert, Shell } from './components/common';
+import { ApiErrorAlert, Loading, Shell } from './components/common';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { useAgentChatStore } from './stores/agentChatStore';
 import './App.css';
+
+const HomePage = lazy(() => import('./pages/HomePage'));
+const BacktestPage = lazy(() => import('./pages/BacktestPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const ChatPage = lazy(() => import('./pages/ChatPage'));
+const PortfolioPage = lazy(() => import('./pages/PortfolioPage'));
+const ReportFilePage = lazy(() => import('./pages/ReportFilePage'));
+const ScreenerPage = lazy(() => import('./pages/ScreenerPage'));
+
+function renderPageRoute(page: React.ReactNode, label: string): React.ReactNode {
+  return (
+    <Suspense fallback={<Loading label={label} className="min-h-[40vh]" />}>
+      {page}
+    </Suspense>
+  );
+}
 
 const AppContent: React.FC = () => {
   const location = useLocation();
@@ -63,13 +72,13 @@ const AppContent: React.FC = () => {
   return (
     <Routes>
       <Route element={<Shell />}>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/screener" element={<ScreenerPage />} />
-        <Route path="/chat" element={<ChatPage />} />
-        <Route path="/logs/:filename" element={<ReportFilePage />} />
-        <Route path="/portfolio" element={<PortfolioPage />} />
-        <Route path="/backtest" element={<BacktestPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/" element={renderPageRoute(<HomePage />, '正在加载首页工作台')} />
+        <Route path="/screener" element={renderPageRoute(<ScreenerPage />, '正在加载选股工作台')} />
+        <Route path="/chat" element={renderPageRoute(<ChatPage />, '正在加载问股工作台')} />
+        <Route path="/logs/:filename" element={renderPageRoute(<ReportFilePage />, '正在加载报告文件')} />
+        <Route path="/portfolio" element={renderPageRoute(<PortfolioPage />, '正在加载持仓页')} />
+        <Route path="/backtest" element={renderPageRoute(<BacktestPage />, '正在加载回测页')} />
+        <Route path="/settings" element={renderPageRoute(<SettingsPage />, '正在加载设置页')} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
       <Route path="/login" element={<LoginPage />} />

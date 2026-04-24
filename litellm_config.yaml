@@ -5,7 +5,7 @@
 # 用法：
 # 1. 在 .env 中设置 LITELLM_CONFIG=./litellm_config.yaml
 # 2. 配置需要的环境变量
-# 3. 在 .env 中设置使用哪个模型：LITELLM_MODEL=minimax/abab6.5s-chat
+# 3. 在 .env 中设置使用哪个模型：LITELLM_MODEL=minimax/MiniMax-M2.7
 #
 # 密钥引用格式：
 #   api_key: "os.environ/ENV_VAR_NAME"  → 从环境变量读取
@@ -13,19 +13,19 @@
 # ===================================
 
 model_list:
-  # --- DeepSeek 官方 API（主模型） ---
-  - model_name: deepseek/deepseek-chat
-    litellm_params:
-      model: deepseek/deepseek-chat
-      api_key: "os.environ/DEEPSEEK_API_KEY"
-      api_base: https://api.deepseek.com/v1
-
-  # --- MiniMax（第一 fallback，复用现有 OpenAI-compatible Key/Base URL） ---
+  # --- MiniMax（主模型，复用现有 OpenAI-compatible Key/Base URL） ---
   - model_name: minimax/MiniMax-M2.7
     litellm_params:
       model: minimax/MiniMax-M2.7
       api_key: "os.environ/OPENAI_API_KEY"
       api_base: "os.environ/OPENAI_BASE_URL"
+
+  # --- DeepSeek 官方 API（第一 fallback） ---
+  - model_name: deepseek/deepseek-chat
+    litellm_params:
+      model: deepseek/deepseek-chat
+      api_key: "os.environ/DEEPSEEK_API_KEY"
+      api_base: https://api.deepseek.com/v1
 
   # --- Google Gemini（如确实需要再手动启用，默认不参与当前主/副模型链路） ---
   # - model_name: gemini/gemini-2.5-flash

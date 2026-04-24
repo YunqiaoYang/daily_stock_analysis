@@ -23,7 +23,7 @@ except ModuleNotFoundError:
 import src.auth as auth
 from api.app import create_app
 from src.config import Config
-from src.services.portfolio_service import PortfolioBusyError
+from src.services.portfolio_service import PortfolioBusyError, PortfolioConflictError
 from src.storage import DatabaseManager
 
 
@@ -149,6 +149,122 @@ class PortfolioApiTestCase(unittest.TestCase):
         self.assertEqual(resp.status_code, 400)
         detail = resp.json()
         self.assertEqual(detail.get("error"), "validation_error")
+
+    def test_single_account_snapshot_uses_account_base_currency(self) -> None:
+        create_resp = self.client.post(
+            "/api/v1/portfolio/accounts",
+            json={"name": "US Main", "broker": "Demo", "market": "us", "base_currency": "USD"},
+        )
+        self.assertEqual(create_resp.status_code, 200)
+        account_id = create_resp.json()["id"]
+
+        cash_resp = self.client.post(
+            "/api/v1/portfolio/cash-ledger",
+            json={
+                "account_id": account_id,
+                "event_date": "2026-01-01",
+                "direction": "in",
+                "amount": 2000,
+                "currency": "USD",
+            },
+        )
+        self.assertEqual(cash_resp.status_code, 200)
+
+        trade_resp = self.client.post(
+            "/api/v1/portfolio/trades",
+            json={
+                "account_id": account_id,
+                "symbol": "AAPL",
+                "trade_date": "2026-01-02",
+                "side": "buy",
+                "quantity": 10,
+                "price": 100,
+                "fee": 0,
+                "tax": 0,
+                "market": "us",
+                "currency": "USD",
+            },
+        )
+        self.assertEqual(trade_resp.status_code, 200)
+        self._save_close("AAPL", date(2026, 1, 5), 120.0)
+
+        snapshot_resp = self.client.get(
+            "/api/v1/portfolio/snapshot",
+            params={"as_of": "2026-01-05"},
+        )
+        self.assertEqual(snapshot_resp.status_code, 200)
+        payload = snapshot_resp.json()
+        self.assertEqual(payload["currency"], "USD")
+        self.assertAlmostEqual(payload["total_cash"], 1000.0, places=6)
+        self.assertAlmostEqual(payload["total_market_value"], 1200.0, places=6)
+        self.assertAlmostEqual(payload["total_equity"], 2200.0, places=6)
+        position = payload["accounts"][0]["positions"][0]
+        self.assertTrue(position["market_value_base_reliable"])
+        self.assertTrue(position["unrealized_pnl_base_reliable"])
+
+    def test_snapshot_marks_position_base_valuation_unreliable_when_fx_is_missing(self) -> None:
+        create_resp = self.client.post(
+            "/api/v1/portfolio/accounts",
+            json={"name": "US HKD", "broker": "Demo", "market": "us", "base_currency": "HKD"},
+        )
+        self.assertEqual(create_resp.status_code, 200)
+        account_id = create_resp.json()["id"]
+
+        cash_resp = self.client.post(
+            "/api/v1/portfolio/cash-ledger",
+            json={
+                "account_id": account_id,
+                "event_date": "2026-01-01",
+                "direction": "in",
+                "amount": 1000,
+                "currency": "USD",
+            },
+        )
+        self.assertEqual(cash_resp.status_code, 200)
+
+        trade_resp = self.client.post(
+            "/api/v1/portfolio/trades",
+            json={
+                "account_id": account_id,
+                "symbol": "AAPL",
+                "trade_date": "2026-01-02",
+                "side": "buy",
+                "quantity": 2,
+                "price": 180,
+                "fee": 0,
+                "tax": 0,
+                "market": "us",
+                "currency": "USD",
+            },
+        )
+        self.assertEqual(trade_resp.status_code, 200)
+        self._save_close("AAPL", date(2026, 1, 5), 201.39)
+
+        snapshot_resp = self.client.get(
+            "/api/v1/portfolio/snapshot",
+            params={"account_id": account_id, "as_of": "2026-01-05"},
+        )
+        self.assertEqual(snapshot_resp.status_code, 200)
+        payload = snapshot_resp.json()
+        position = payload["accounts"][0]["positions"][0]
+        self.assertFalse(position["market_value_base_reliable"])
+        self.assertFalse(position["unrealized_pnl_base_reliable"])
+
+    def test_update_account_endpoint_changes_base_currency(self) -> None:
+        create_resp = self.client.post(
+            "/api/v1/portfolio/accounts",
+            json={"name": "Main", "broker": "Demo", "market": "cn", "base_currency": "CNY"},
+        )
+        self.assertEqual(create_resp.status_code, 200)
+        account_id = create_resp.json()["id"]
+
+        update_resp = self.client.put(
+            f"/api/v1/portfolio/accounts/{account_id}",
+            json={"base_currency": "HKD"},
+        )
+        self.assertEqual(update_resp.status_code, 200)
+        payload = update_resp.json()
+        self.assertEqual(payload["base_currency"], "HKD")
 
     def test_duplicate_trade_uid_returns_409(self) -> None:
         create_resp = self.client.post(
@@ -541,6 +657,83 @@ class PortfolioApiTestCase(unittest.TestCase):
         self.assertIn("huatai", brokers)
         self.assertIn("citic", brokers)
         self.assertIn("cmb", brokers)
+
+    def test_futu_sync_endpoint_returns_payload(self) -> None:
+        with patch(
+            "api.v1.endpoints.portfolio.PortfolioFutuSyncService.sync_account",
+            return_value={
+                "account_id": 1,
+                "as_of": "2026-01-05",
+                "connected": True,
+                "positions_count": 1,
+                "seed_trade_count": 1,
+                "removed_trade_count": 0,
+                "removed_cash_count": 0,
+                "cash_amount": 500.0,
+                "cash_currency": "USD",
+                "cash_direction": "in",
+                "cash_entry_count": 1,
+                "quotes_updated_count": 1,
+                "skipped_positions": 0,
+                "total_assets": 720.0,
+                "market_val": 220.0,
+                "warnings": [],
+                "message": "已从 Futu 同步 1 个持仓 和 1 条现金分录（in）",
+            },
+        ):
+            resp = self.client.post(
+                "/api/v1/portfolio/imports/futu/sync",
+                json={"account_id": 1, "as_of": "2026-01-05"},
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertEqual(payload["account_id"], 1)
+        self.assertEqual(payload["positions_count"], 1)
+        self.assertEqual(payload["cash_currency"], "USD")
+
+    def test_futu_sync_endpoint_conflict_returns_409(self) -> None:
+        with patch(
+            "api.v1.endpoints.portfolio.PortfolioFutuSyncService.sync_account",
+            side_effect=PortfolioConflictError("manual events exist"),
+        ):
+            resp = self.client.post(
+                "/api/v1/portfolio/imports/futu/sync",
+                json={"account_id": 1},
+            )
+
+        self.assertEqual(resp.status_code, 409)
+        detail = resp.json()
+        self.assertEqual(detail.get("error"), "conflict")
+
+    def test_futu_sync_endpoint_busy_returns_409(self) -> None:
+        with patch(
+            "api.v1.endpoints.portfolio.PortfolioFutuSyncService.sync_account",
+            side_effect=PortfolioBusyError("Portfolio ledger is busy; please retry shortly."),
+        ):
+            resp = self.client.post(
+                "/api/v1/portfolio/imports/futu/sync",
+                json={"account_id": 1},
+            )
+
+        self.assertEqual(resp.status_code, 409)
+        detail = resp.json()
+        self.assertEqual(detail.get("error"), "portfolio_busy")
+
+    def test_futu_sync_endpoint_backdated_as_of_returns_400(self) -> None:
+        with patch(
+            "api.v1.endpoints.portfolio.PortfolioFutuSyncService.sync_account",
+            side_effect=ValueError("Futu 实盘同步仅支持当天日期；如需历史快照，请不要回填旧的 as_of。"),
+        ):
+            resp = self.client.post(
+                "/api/v1/portfolio/imports/futu/sync",
+                json={"account_id": 1, "as_of": "2026-01-05"},
+            )
+
+        self.assertEqual(resp.status_code, 400)
+        detail = resp.json()
+        self.assertEqual(detail.get("error"), "validation_error")
+        self.assertIn("仅支持当天日期", detail.get("message", ""))
 
     def test_event_list_invalid_page_size_returns_422(self) -> None:
         resp = self.client.get("/api/v1/portfolio/trades", params={"page_size": 101})
