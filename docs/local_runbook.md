@@ -1,0 +1,89 @@
+# 本地运行手册
+
+本文档记录日常开发、分析、服务启动、验证和产物处理命令。更细的专题行为优先参考对应 `docs/*.md`。
+
+## 单次分析
+
+```bash
+python main.py --stocks 600519,hk00700,AAPL
+python main.py --dry-run
+python main.py --debug
+```
+
+## 大盘复盘
+
+```bash
+python main.py --market-review
+```
+
+## 定时任务与服务模式
+
+```bash
+python main.py --schedule
+python main.py --serve
+python main.py --serve-only
+uvicorn server:app --reload --host 0.0.0.0 --port 8000
+```
+
+使用 `--serve` 或 `--serve-only` 时，需要关注后台 FastAPI、Bot Stream、任务队列和价格监控线程的退出行为。
+
+## 后端验证
+
+```bash
+./scripts/ci_gate.sh
+python -m pytest -m "not network"
+python -m py_compile <changed_python_files>
+```
+
+若改动 API、任务编排、报告生成、通知发送、数据源 fallback、认证或调度，应在交付说明中写清覆盖路径和未覆盖风险。
+
+## Web 验证
+
+```bash
+cd apps/dsa-web
+npm ci
+npm run lint
+npm run build
+```
+
+涉及 API 联调、路由、状态管理、Markdown/图表渲染或认证状态时，应说明后端联动面。
+
+## 桌面端验证
+
+```bash
+cd apps/dsa-web
+npm ci
+npm run build
+
+cd ../dsa-desktop
+npm install
+npm run build
+```
+
+如平台限制导致无法完整验证，需要说明 Web 构建产物、Electron 构建和 Release 工作流的未覆盖风险。
+
+## 文档与治理
+
+文档改动不强制代码测试，但需要确认命令、配置项、文件名和工作流名称与仓库一致。
+
+修改 AI 协作治理资产时运行：
+
+```bash
+python scripts/check_ai_assets.py
+```
+
+## 产物与目录
+
+- `logs/`: 本地日志，默认忽略，仅保留 `.gitkeep`。
+- `runs/`: 临时运行产物，默认忽略，仅保留 `.gitkeep`。
+- `reports/`: 根目录生成报告，默认忽略。
+- `docs/reports/`: 可入库的人工整理报告。
+- `docs/runbooks/`: 可入库的专题操作手册。
+
+## 常见排查方向
+
+- LLM 调用失败: 先核对 `.env` 和 `docs/LLM_CONFIG_GUIDE.md`。
+- 新闻或行情为空: 先判断是否为网络、限流、交易日或单一数据源失败，再确认 fallback 是否生效。
+- Web 页面看不到报告: 检查后端是否生成报告文件，以及历史接口和报告文件接口是否返回预期数据。
+- 通知失败: 优先确认单一渠道失败是否被隔离，避免拖垮主分析流程。
+- Docker 或桌面端异常: 优先确认构建产物路径、运行时环境变量和平台特定脚本。

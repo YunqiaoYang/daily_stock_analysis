@@ -1,6 +1,7 @@
 # 环境变量文件（包含敏感信息，禁止提交）
 .env
 .env.*
+!.env.example
 *.env
 *.env.local
 .env.*.local
@@ -48,8 +49,11 @@ env/
 
 # 数据和日志
 /data/
-logs/
-reports/
+logs/*
+!logs/.gitkeep
+runs/*
+!runs/.gitkeep
+/reports/
 *.db
 *.sqlite
 *.sqlite3
