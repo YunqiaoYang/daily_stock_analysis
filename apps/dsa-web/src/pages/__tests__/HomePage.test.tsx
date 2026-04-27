@@ -511,6 +511,7 @@ describe('HomePage', () => {
 
     fireEvent.click(await screen.findByText('report_20260420_2325.md'));
 
+    expect(historyApi.getReportFileContent).not.toHaveBeenCalled();
     expect(openSpy).toHaveBeenCalledWith(
       expect.stringContaining('/logs/report_20260420_2325.md'),
       '_blank',

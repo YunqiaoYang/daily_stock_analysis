@@ -7,6 +7,8 @@ import { historyApi } from '../api/history';
 import { createParsedApiError, getParsedApiError, type ParsedApiError } from '../api/error';
 import type { ReportFileContent } from '../types/analysis';
 
+export const REPORT_FILE_LOAD_STALL_TIMEOUT_MS = 30000;
+
 function decodeFilenameParam(value?: string): string {
   if (!value) {
     return '';
@@ -40,20 +42,39 @@ const ReportFilePage: React.FC = () => {
     }
 
     let cancelled = false;
+    let settled = false;
+    const stallTimer = window.setTimeout(() => {
+      if (cancelled || settled) {
+        return;
+      }
+
+      settled = true;
+      setFile(null);
+      setError(createParsedApiError({
+        title: 'Markdown 报告读取超时',
+        message: '读取 Markdown 报告超时，请稍后重试；如果报告较大或服务正忙，重试通常即可恢复。',
+        category: 'request_timeout',
+      }));
+      setResolvedFilename(filename);
+    }, REPORT_FILE_LOAD_STALL_TIMEOUT_MS);
 
     void historyApi.getReportFileContent(filename)
       .then((payload) => {
-        if (cancelled) {
+        if (cancelled || settled) {
           return;
         }
+        settled = true;
+        window.clearTimeout(stallTimer);
         setFile(payload);
         setError(null);
         setResolvedFilename(filename);
       })
       .catch((requestError) => {
-        if (cancelled) {
+        if (cancelled || settled) {
           return;
         }
+        settled = true;
+        window.clearTimeout(stallTimer);
         setFile(null);
         const parsed = getParsedApiError(requestError);
         if (parsed.category === 'request_timeout' || parsed.category === 'upstream_timeout') {
@@ -72,6 +93,7 @@ const ReportFilePage: React.FC = () => {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(stallTimer);
     };
   }, [filename]);
 

@@ -116,3 +116,28 @@ Verification:
 
 Next:
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-04-27 - T-005 首页日志完整页加载状态修复
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，修复首页日志栏点击后完整日志页长期停留在“正在读取 Markdown 报告...”的问题。
+
+Actions:
+- 使用 explorer subagent 只读梳理 Home 日志面板、`/logs/:filename` 路由、`ReportFilePage`、`ReportFileWorkspace`、历史报告文件 API 和现有前端/后端测试覆盖。
+- 将首页日志文件点击行为收敛为只打开完整日志页，避免原 Home tab 与新日志页同时读取同一个 Markdown 文件。
+- 在 `ReportFilePage` 增加页面级加载兜底计时器；请求长期不 settle 时退出读取态并展示报告读取超时。
+- 在 `ReportFileWorkspace` 增加空 Markdown 文件状态，避免空文件被当作正常报告渲染。
+- 补充 `HomePage.test.tsx` 和 `ReportFilePage.test.tsx`，覆盖首页点击不再触发 Home tab 内容请求、pending 后成功、永不 settle 超时、空文件、URL 解码文件名和路由切换后旧响应晚到不覆盖新页面。
+- 将 `docs/TASKS.md` 中 `T-005` 标记为 Done，并更新 `docs/CHANGELOG.md` 的 `[Unreleased]` 修复条目。
+- 未更新 `README.md`：本次是 Web 日志页 bugfix，用户可见变更已记录到 `docs/CHANGELOG.md`，操作细节仍由现有 Web 页面承载。
+
+Verification:
+- `npm test -- ReportFilePage.test.tsx HomePage.test.tsx` 通过：2 files，19 tests。
+- `npm ci` 通过；npm audit 报告 10 个既有依赖漏洞提示（4 moderate，6 high），本次未修改依赖。
+- `npm run lint` 通过。
+- `npm run build` 通过，Vite 产物输出到根目录 `static/`。
+- `git diff --check -- apps/dsa-web/src/components/home/ReportFilePanel.tsx apps/dsa-web/src/components/home/ReportFileWorkspace.tsx apps/dsa-web/src/pages/HomePage.tsx apps/dsa-web/src/pages/ReportFilePage.tsx apps/dsa-web/src/pages/__tests__/HomePage.test.tsx apps/dsa-web/src/pages/__tests__/ReportFilePage.test.tsx` 通过。
+- reviewer subagent 自动审核未发现阻断问题；根据 reviewer 非阻断建议补充路由切换/旧请求晚到的竞态测试，并重新通过定向 Vitest、lint 和 build。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务。

@@ -10,7 +10,6 @@ interface ReportFilePanelProps {
   selectedFilename: string | null;
   isLoading?: boolean;
   error?: ParsedApiError | null;
-  onSelectFile: (filename: string) => void;
 }
 
 function formatDateLabel(value?: string | null): string {
@@ -29,7 +28,6 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
   selectedFilename,
   isLoading = false,
   error = null,
-  onSelectFile,
 }) => {
   const openLogPage = useCallback((filename: string) => {
     const targetUrl = new URL(`/logs/${encodeURIComponent(filename)}`, window.location.origin).toString();
@@ -72,10 +70,7 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
             <button
               key={item.filename}
               type="button"
-              onClick={() => {
-                onSelectFile(item.filename);
-                openLogPage(item.filename);
-              }}
+              onClick={() => openLogPage(item.filename)}
               className={`home-history-item w-full p-3 text-left ${selectedFilename === item.filename ? 'home-history-item-selected' : ''}`}
             >
               <div className="flex items-start justify-between gap-3">

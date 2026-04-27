@@ -73,6 +73,17 @@ export const ReportFileWorkspace: React.FC<ReportFileWorkspaceProps> = ({
     );
   }
 
+  if (!file.content.trim()) {
+    return (
+      <div className="dashboard-card flex min-h-[28rem] items-center justify-center p-6">
+        <DashboardStateBlock
+          title="Markdown 报告为空"
+          description="该文件已读取成功，但当前没有可展示的 Markdown 内容。"
+        />
+      </div>
+    );
+  }
+
   return (
     <article className="dashboard-card overflow-hidden p-5 md:p-6">
       <DashboardPanelHeader

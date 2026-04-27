@@ -79,7 +79,6 @@ const HomePage: React.FC = () => {
     selectStockList,
     upsertCustomStockList,
     removeCustomStockList,
-    selectReportFile,
     focusLatestHistoryByStock,
     getStockListCandidates,
     selectedIds,
@@ -607,7 +606,6 @@ const HomePage: React.FC = () => {
                   selectedFilename={selectedReportFileName}
                   isLoading={isLoadingReportFiles}
                   error={reportFilesError}
-                  onSelectFile={(filename) => void selectReportFile(filename)}
                 />
               </div>
 
