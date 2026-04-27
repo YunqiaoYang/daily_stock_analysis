@@ -47,3 +47,25 @@ Verification:
 Next:
 - 安装或切换到包含 `pytest` 的环境后，可补跑上述定向 pytest。
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-04-27 - T-002 API / Web / Desktop 联动检查清单
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，建立 API / Web / Desktop 联动检查清单。
+
+Actions:
+- 使用 backend/API explorer subagent 只读盘点认证、分析任务队列、通用后台任务队列、历史/报告载荷、系统配置、股票接口和桌面启动契约。
+- 使用 Web/Desktop explorer subagent 只读盘点 Axios client、认证上下文、SSE hooks、任务中心、历史/报告组件、报告文件页和 Electron 启动路径。
+- 新增 `docs/api-web-desktop-contract-checklist.md`，记录关键入口、通用流程、认证与会话、错误与 request_id、字段命名、两套任务队列、历史/报告、系统配置、桌面承载和交易安全边界的核对项。
+- 更新 `docs/local_runbook.md`，把 API/Web/Desktop 联动排查与桌面启动链路指向专题检查清单。
+- 将 `docs/TASKS.md` 中 `T-002` 标记为 Done，并更新 `docs/CHANGELOG.md` 的 `[Unreleased]` 文档条目。
+
+Verification:
+- `git diff --check -- docs/api-web-desktop-contract-checklist.md docs/local_runbook.md docs/TASKS.md docs/CHANGELOG.md docs/SESSION_LOG.md` 通过。
+- `rg -n 'api-web-desktop-contract-checklist|T-002|Chat 追问|NewsIntelResponse|默认禁止真实盘' docs/api-web-desktop-contract-checklist.md docs/local_runbook.md docs/TASKS.md docs/CHANGELOG.md docs/SESSION_LOG.md` 确认专题文档引用、任务状态、Chat 追问、新闻响应和交易安全文案存在。
+- reviewer subagent 初审发现 3 个阻断点：交易安全文案可能被误读为运行时默认禁止真实盘、遗漏 Chat 追问历史/报告依赖、遗漏历史新闻接口空列表语义；已按反馈修复。
+- reviewer subagent 复审通过，确认前述阻断点已修复，未发现新增阻断问题；根据非阻断建议补全报告文件组件路径。
+
+Next:
+- 按 reviewer 反馈修正后提交聚焦 commit。
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务。

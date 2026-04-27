@@ -46,7 +46,7 @@ npm run lint
 npm run build
 ```
 
-涉及 API 联调、路由、状态管理、Markdown/图表渲染或认证状态时，应说明后端联动面。
+涉及 API 联调、路由、状态管理、Markdown/图表渲染或认证状态时，应按 `docs/api-web-desktop-contract-checklist.md` 说明后端、Web 与桌面端联动面。
 
 ## 桌面端验证
 
@@ -61,6 +61,8 @@ npm run build
 ```
 
 如平台限制导致无法完整验证，需要说明 Web 构建产物、Electron 构建和 Release 工作流的未覆盖风险。
+
+改动 `/api/health`、静态资源托管、`main.py --serve-only`、系统配置导入导出或桌面专属环境变量时，也应对照 `docs/api-web-desktop-contract-checklist.md` 确认桌面启动链路。
 
 ## 文档与治理
 
@@ -85,5 +87,6 @@ python scripts/check_ai_assets.py
 - LLM 调用失败: 先核对 `.env` 和 `docs/LLM_CONFIG_GUIDE.md`。
 - 新闻或行情为空: 先判断是否为网络、限流、交易日或单一数据源失败，再按 `docs/data-source-fallback.md` 确认 fallback 是否生效。
 - Web 页面看不到报告: 检查后端是否生成报告文件，以及历史接口和报告文件接口是否返回预期数据。
+- API / Web / Desktop 联动异常: 按 `docs/api-web-desktop-contract-checklist.md` 核对认证、SSE、历史、报告、系统配置和桌面启动契约。
 - 通知失败: 优先确认单一渠道失败是否被隔离，避免拖垮主分析流程。
 - Docker 或桌面端异常: 优先确认构建产物路径、运行时环境变量和平台特定脚本。
