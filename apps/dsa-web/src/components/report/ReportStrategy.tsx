@@ -89,6 +89,21 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
       value: strategy.decisionReason,
     },
   ].filter((item) => Boolean(item.value));
+  const positionStrategyItems = [
+    {
+      label: text.suggestedPosition,
+      value: strategy.positionStrategy?.suggestedPosition,
+    },
+    {
+      label: text.entryPlan,
+      value: strategy.positionStrategy?.entryPlan,
+    },
+    {
+      label: text.riskControl,
+      value: strategy.positionStrategy?.riskControl,
+    },
+  ].filter((item) => Boolean(item.value));
+  const actionChecklist = (strategy.actionChecklist || []).filter(Boolean);
 
   return (
     <Card variant="bordered" padding="md" className="home-panel-card">
@@ -103,7 +118,7 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
         ))}
       </div>
       {strategyReasons.length > 0 ? (
-        <div className="mt-4 rounded-2xl border border-white/10 bg-black/10 p-4">
+        <div className="mt-4 rounded-lg border border-white/10 bg-black/10 p-4">
           <div className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-[var(--text-muted-text)]">
             {text.levelRationale}
           </div>
@@ -115,6 +130,33 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
               </div>
             ))}
           </div>
+        </div>
+      ) : null}
+      {positionStrategyItems.length > 0 ? (
+        <div className="mt-3 rounded-lg border border-white/10 bg-black/10 p-4">
+          <div className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-[var(--text-muted-text)]">
+            {text.positionStrategy}
+          </div>
+          <div className="space-y-2">
+            {positionStrategyItems.map((item) => (
+              <div key={item.label} className="text-sm leading-6 text-[var(--text-primary)]">
+                <span className="font-semibold text-[var(--text-secondary)]">{item.label}:</span>{' '}
+                <span>{item.value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {actionChecklist.length > 0 ? (
+        <div className="mt-3 rounded-lg border border-white/10 bg-black/10 p-4">
+          <div className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-[var(--text-muted-text)]">
+            {text.actionChecklist}
+          </div>
+          <ul className="space-y-2 text-sm leading-6 text-[var(--text-primary)]">
+            {actionChecklist.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
         </div>
       ) : null}
     </Card>

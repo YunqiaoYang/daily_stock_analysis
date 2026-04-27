@@ -44,7 +44,7 @@ LLM 输出的主 schema 是 `AnalysisReportSchema`。关键字段组如下：
 - `src/analyzer.py` 会宽松解析 LLM JSON：schema 校验失败会记录 warning，但仍尝试构造 `AnalysisResult`。
 - `_normalize_dashboard_payload()` 会合并 `decision_dashboard`，提升嵌套的 `intelligence`、`battle_plan`，补齐 summary/advice，并把结构化叙事字段转换为可展示文本。
 - pipeline 在 LLM 之后继续补齐 `news_items`、chip structure、price position、volume analysis、enhanced indicators 和 chan theory。
-- `src/utils/analysis_output.py::extract_strategy_payload()` 是点位字段和理由字段的公共提取器；修改点位格式时必须确认 API、Markdown、通知都能继续提取。
+- `src/utils/analysis_output.py::extract_strategy_payload()` 是点位字段、理由字段、仓位策略和检查清单的公共提取器；修改点位或作战计划格式时必须确认 API、Markdown、通知都能继续提取。
 - `src/storage.py::save_analysis_history()` 保存标量历史列、完整 `raw_result`、可选 `context_snapshot`，并把点位解析为数值列供历史列表/价格监控使用。
 - `context_snapshot` 由 pipeline 构造，包含 `enhanced_context`、`news_content`、`realtime_quote_raw`、`chip_distribution_raw`。关闭 snapshot 保存时，历史 API 的部分详情字段会缺失。
 
@@ -60,7 +60,7 @@ LLM 输出的主 schema 是 `AnalysisReportSchema`。关键字段组如下：
 
 - `meta`: `id`、`query_id`、`stock_code`、`stock_name`、`report_type`、`report_language`、`created_at`、`current_price`、`change_pct`、`model_used`。
 - `summary`: `analysis_summary`、`operation_advice`、`trend_prediction`、`sentiment_score`、`sentiment_label`。
-- `strategy`: `ideal_buy`、`secondary_buy`、`stop_loss`、`take_profit` 及对应 reason 字段、`decision_reason`。
+- `strategy`: `ideal_buy`、`secondary_buy`、`stop_loss`、`take_profit` 及对应 reason 字段、`decision_reason`、`position_strategy.suggested_position/entry_plan/risk_control`、`action_checklist`。
 - `details`: `news_content`、`raw_result`、`context_snapshot`、`financial_report`、`dividend_metrics`、`belong_boards`、`sector_rankings`。
 
 历史 API 只把 `dashboard` 暴露在 `details.raw_result` 中；若新增 dashboard 子字段希望 Web 稳定展示，应同步提升到 typed API 字段或明确由 Web 解析 raw JSON。
@@ -93,7 +93,7 @@ Markdown 消费字段包括：
 
 - `templates/report_markdown.j2` 会把 `current_price` 与 sniper point 直接比较；如果 sniper point 是字符串或区间，Jinja 可能渲染失败并触发 fallback。改点位格式时必须覆盖 Jinja 和 Python 两条路径。
 - Jinja 聚合模板和 Python fallback 对美股 `breakout_buy/pullback_buy`、增强指标、历史对比的展示不完全一致。
-- 历史 Markdown 当前不是聚合模板的完整等价物，部分 enhanced indicators、chan theory、历史对比和 dashboard 存在时的传统详细分析可能不展示。
+- 历史 Markdown 当前不是聚合模板的完整等价物，部分 enhanced indicators、chan theory 和历史对比仍可能不展示；dashboard 存在时应继续展示点位理由、仓位、检查清单和传统详细分析字段。
 
 ## Web 消费方
 
@@ -104,7 +104,7 @@ Web 通过 `apps/dsa-web/src/api/history.ts` 深度执行 snake_case 到 camelCa
 - `HistoryList`: 依赖 `HistoryItem.id` 作为选择、删除和后续详情 ID；`queryId` 仅展示/追踪。
 - `ReportSummary`: 兼容同步分析 `AnalysisResult.report` 和历史 `AnalysisReport`；`meta.id` 是新闻、Markdown、追问入口的 record id。
 - `ReportOverview`: 依赖 `meta.stockName/stockCode/currentPrice/changePct/createdAt`、`summary.analysisSummary/operationAdvice/trendPrediction/sentimentScore`、`details.belongBoards/sectorRankings`。
-- `ReportStrategy`: 依赖 `strategy.idealBuy/secondaryBuy/stopLoss/takeProfit` 和 reason 字段；`strategy` 缺失时隐藏，空对象会显示空点位卡。
+- `ReportStrategy`: 依赖 `strategy.idealBuy/secondaryBuy/stopLoss/takeProfit`、reason 字段、`positionStrategy` 和 `actionChecklist`；`strategy` 缺失时隐藏，空对象会显示空点位卡。
 - `ReportNews`: 需要 `recordId` 和 `NewsIntelResponse.items[]`；无 `recordId` 隐藏，无新闻显示空态。
 - `ReportDetails`: 展示 `rawResult`、`contextSnapshot`，即使只有 `recordId` 也会展示追溯卡。
 - `ReportMarkdown`: 调用 `/markdown`，期待 `{ content }`；timeout 显示报告加载超时文案，支持复制 Markdown 和纯文本。
@@ -115,7 +115,7 @@ Web 通过 `apps/dsa-web/src/api/history.ts` 深度执行 snake_case 到 camelCa
 
 - 后端 `HistoryItem.id` 和 `ReportMeta.id` 虽然 schema 上是 Optional，但 Web 主流程把它当作历史 record id 使用；历史持久记录应保证存在。
 - 后端 `ReportSummary.sentiment_score` 可选，但 Web `sentimentScore` 类型是必填，`ScoreGauge` 也按 number 使用；返回 `null` 需要同步 Web 容错或先在后端归一化。
-- 删除、改名 `strategy` 点位或 reason 字段会影响 Web 报告、Markdown、单股通知和价格监控。
+- 删除、改名 `strategy` 点位、reason 字段、仓位策略或检查清单会影响 Web 报告、Markdown、单股通知和价格监控。
 
 ## Bot 与通知消费方
 
@@ -141,7 +141,7 @@ Bot：
 - 是否改变了 `AnalysisResult.to_dict()`、`raw_result`、`context_snapshot` 或历史标量列的语义。
 - 是否新增/删除/改名了 `dashboard.core_conclusion`、`data_perspective`、`intelligence`、`battle_plan` 字段。
 - 是否仍保留 A/HK 点位 `ideal_buy/secondary_buy/stop_loss/take_profit` 与美股 `breakout_buy/pullback_buy` 的兼容关系。
-- `extract_strategy_payload()` 是否仍能提取点位与 reason 字段。
+- `extract_strategy_payload()` 是否仍能提取点位、reason 字段、仓位策略和检查清单。
 - 历史 API `meta/summary/strategy/details`、Web TS type 和组件是否同步。
 - `ReportSummary`、`ReportMarkdown`、`ReportNews`、`ReportDetails`、`ChatPage` 追问路径是否覆盖。
 - Jinja 模板、Python fallback、单股通知、历史 Markdown 是否都能渲染同一字段。

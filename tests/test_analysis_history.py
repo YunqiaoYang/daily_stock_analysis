@@ -523,6 +523,160 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         self.assertIn("Unnamed Stock (AAPL)", markdown)
         self.assertNotIn("核心结论", markdown)
 
+    def test_history_markdown_includes_dashboard_reasons_and_detailed_sections(self) -> None:
+        """Dashboard history markdown should include strategy reasons and detailed analysis."""
+        result = self._build_result()
+        result.buy_reason = "回踩均线后仍有承接，等待放量确认。"
+        result.risk_warning = "跌破 EMA21 后结构转弱。"
+        result.key_points = "量价改善，均线承接"
+        result.trend_analysis = "价格沿 EMA8 上行，回踩仍有承接。"
+        result.technical_analysis = "MACD 金叉后红柱扩张，RSI 位于强势区。"
+        result.fundamental_analysis = "基本面保持稳健，现金流质量较好。"
+        result.short_term_outlook = "短线等待回踩确认。"
+        result.medium_term_outlook = "中期仍维持震荡上行结构。"
+        result.dashboard = {
+            "core_conclusion": {
+                "one_sentence": "回踩不破可分批试仓。",
+                "position_advice": {
+                    "no_position": "先轻仓试探。",
+                    "has_position": "继续持有并收紧止损。",
+                },
+            },
+            "battle_plan": {
+                "sniper_points": {
+                    "ideal_buy": "178.20（EMA8 附近）",
+                    "secondary_buy": "175.00（EMA21 附近）",
+                    "stop_loss": "171.80（跌破 EMA21）",
+                    "take_profit": "188.60（前高压力）",
+                },
+                "position_strategy": {
+                    "suggested_position": "建议仓位：3成",
+                    "entry_plan": "回踩 EMA8 分批买入。",
+                    "risk_control": "跌破 EMA21 严格止损。",
+                },
+                "action_checklist": [
+                    "✅ 均线多头排列",
+                    "⚠️ 量能需要继续放大",
+                ],
+            },
+        }
+
+        saved = self.db.save_analysis_history(
+            result=result,
+            query_id="query_dashboard_markdown_full_001",
+            report_type="full",
+            news_content="news",
+            context_snapshot=None,
+            save_snapshot=False,
+        )
+        self.assertEqual(saved, 1)
+
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(
+                AnalysisHistory.query_id == "query_dashboard_markdown_full_001"
+            ).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            record_id = row.id
+
+        markdown = HistoryService(self.db).get_markdown_report(str(record_id))
+
+        self.assertIn("理想买入理由", markdown)
+        self.assertIn("EMA8 附近", markdown)
+        self.assertIn("止损理由", markdown)
+        self.assertIn("跌破 EMA21", markdown)
+        self.assertIn("建议仓位：3成", markdown)
+        self.assertIn("✅ 均线多头排列", markdown)
+        self.assertIn("详细技术分析", markdown)
+        self.assertIn("价格沿 EMA8 上行", markdown)
+        self.assertIn("MACD 金叉", markdown)
+        self.assertIn("基本面保持稳健", markdown)
+        self.assertIn("回踩均线后仍有承接", markdown)
+        self.assertIn("跌破 EMA21 后结构转弱", markdown)
+
+    def test_history_markdown_includes_detailed_sections_without_dashboard(self) -> None:
+        """Legacy history markdown should still show detailed analysis without dashboard."""
+        result = self._build_result()
+        result.trend_analysis = "价格沿 EMA8 上行，回踩仍有承接。"
+        result.technical_analysis = "MACD 金叉后红柱扩张。"
+        result.fundamental_analysis = "基本面保持稳健。"
+        result.short_term_outlook = "短线等待回踩确认。"
+        result.medium_term_outlook = "中期仍维持震荡上行。"
+        result.key_points = "量价改善，均线承接"
+
+        saved = self.db.save_analysis_history(
+            result=result,
+            query_id="query_legacy_markdown_full_001",
+            report_type="full",
+            news_content="news",
+            context_snapshot=None,
+            save_snapshot=False,
+        )
+        self.assertEqual(saved, 1)
+
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(
+                AnalysisHistory.query_id == "query_legacy_markdown_full_001"
+            ).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            record_id = row.id
+
+        markdown = HistoryService(self.db).get_markdown_report(str(record_id))
+
+        self.assertIn("详细技术分析", markdown)
+        self.assertIn("价格沿 EMA8 上行", markdown)
+        self.assertIn("MACD 金叉", markdown)
+        self.assertIn("基本面保持稳健", markdown)
+        self.assertIn("短线等待回踩确认", markdown)
+        self.assertIn("中期仍维持震荡上行", markdown)
+
+    def test_history_markdown_uses_normalized_strategy_payload_without_dashboard(self) -> None:
+        """Markdown should render normalized strategy payloads when dashboard is absent."""
+        result = self._build_result()
+        saved = self.db.save_analysis_history(
+            result=result,
+            query_id="query_normalized_strategy_markdown_001",
+            report_type="full",
+            news_content="news",
+            context_snapshot=None,
+            save_snapshot=False,
+        )
+        self.assertEqual(saved, 1)
+
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(
+                AnalysisHistory.query_id == "query_normalized_strategy_markdown_001"
+            ).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            payload = json.loads(row.raw_result or "{}")
+            payload.pop("dashboard", None)
+            payload["strategy"] = {
+                "ideal_buy": "178.20",
+                "ideal_buy_reason": "EMA8 附近承接",
+                "stop_loss": "171.80",
+                "stop_loss_reason": "跌破 EMA21",
+                "position_strategy": {
+                    "suggested_position": "建议仓位：3成",
+                    "entry_plan": "回踩 EMA8 分批买入。",
+                    "risk_control": "跌破 EMA21 严格止损。",
+                },
+                "action_checklist": ["✅ 均线多头排列", "⚠️ 量能需要继续放大"],
+            }
+            row.raw_result = json.dumps(payload, ensure_ascii=False)
+            session.commit()
+            record_id = row.id
+
+        markdown = HistoryService(self.db).get_markdown_report(str(record_id))
+
+        self.assertIn("作战计划", markdown)
+        self.assertIn("178.20", markdown)
+        self.assertIn("理想买入理由", markdown)
+        self.assertIn("EMA8 附近承接", markdown)
+        self.assertIn("建议仓位：3成", markdown)
+        self.assertIn("✅ 均线多头排列", markdown)
+
     def test_history_detail_localizes_english_summary_fields(self) -> None:
         """History detail should localize summary enums for English reports."""
         if get_history_detail is None:
@@ -577,7 +731,16 @@ class AnalysisHistoryTestCase(unittest.TestCase):
                     "secondary_buy": "175.00（EMA21 附近）",
                     "stop_loss": "171.80（跌破 EMA21）",
                     "take_profit": "188.60（前高压力）",
-                }
+                },
+                "position_strategy": {
+                    "suggested_position": "建议仓位：3成",
+                    "entry_plan": "回踩 EMA8 分批买入。",
+                    "risk_control": "跌破 EMA21 严格止损。",
+                },
+                "action_checklist": [
+                    "✅ 均线多头排列",
+                    "⚠️ 量能需要继续放大",
+                ],
             }
         }
 
@@ -605,6 +768,9 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         self.assertEqual(report.strategy.ideal_buy_reason, "EMA8 附近")
         self.assertEqual(report.strategy.take_profit_reason, "前高压力")
         self.assertEqual(report.strategy.decision_reason, "回踩均线后仍有承接，等待放量确认。")
+        self.assertEqual(report.strategy.position_strategy.suggested_position, "建议仓位：3成")
+        self.assertEqual(report.strategy.position_strategy.entry_plan, "回踩 EMA8 分批买入。")
+        self.assertEqual(report.strategy.action_checklist, ["✅ 均线多头排列", "⚠️ 量能需要继续放大"])
 
     def test_history_markdown_uses_safe_bias_emoji_for_english_status(self) -> None:
         """English bias status should keep the correct non-risk emoji in markdown."""

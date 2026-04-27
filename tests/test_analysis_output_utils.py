@@ -41,9 +41,11 @@ class AnalysisOutputUtilsTestCase(unittest.TestCase):
                         "take_profit": "110.00（前高阻力位）",
                     },
                     "position_strategy": {
+                        "suggested_position": "3成",
                         "entry_plan": "分两笔低吸，不追高。",
                         "risk_control": "跌破 MA20 立即减仓。",
                     },
+                    "action_checklist": ["确认量能放大", "回踩不破 MA5"],
                 },
             },
             "buy_reason": "量价配合改善，回踩后仍有承接。",
@@ -60,6 +62,9 @@ class AnalysisOutputUtilsTestCase(unittest.TestCase):
         self.assertEqual(strategy["stop_loss_reason"], "跌破 MA20 失效")
         self.assertEqual(strategy["take_profit_reason"], "前高阻力位")
         self.assertEqual(strategy["decision_reason"], "量价配合改善，回踩后仍有承接。")
+        self.assertEqual(strategy["position_strategy"]["suggested_position"], "3成")
+        self.assertEqual(strategy["position_strategy"]["entry_plan"], "分两笔低吸，不追高。")
+        self.assertEqual(strategy["action_checklist"], ["确认量能放大", "回踩不破 MA5"])
 
     def test_extract_strategy_payload_preserves_reason_fields_from_strategy_payload(self) -> None:
         payload = {

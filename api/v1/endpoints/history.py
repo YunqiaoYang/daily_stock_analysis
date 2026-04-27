@@ -443,6 +443,8 @@ def get_history_detail(
             take_profit=strategy_payload.get("take_profit") or result.get("take_profit"),
             take_profit_reason=strategy_payload.get("take_profit_reason"),
             decision_reason=strategy_payload.get("decision_reason"),
+            position_strategy=strategy_payload.get("position_strategy"),
+            action_checklist=strategy_payload.get("action_checklist"),
         )
         
         fallback_fundamental = db_manager.get_latest_fundamental_snapshot(

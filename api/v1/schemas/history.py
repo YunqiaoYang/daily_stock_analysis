@@ -167,6 +167,14 @@ class ReportSummary(BaseModel):
     sentiment_label: Optional[str] = Field(None, description="情绪标签")
 
 
+class ReportPositionStrategy(BaseModel):
+    """仓位与执行策略"""
+
+    suggested_position: Optional[str] = Field(None, description="建议仓位")
+    entry_plan: Optional[str] = Field(None, description="建仓或入场计划")
+    risk_control: Optional[str] = Field(None, description="风控策略")
+
+
 class ReportStrategy(BaseModel):
     """策略点位区"""
     
@@ -179,6 +187,8 @@ class ReportStrategy(BaseModel):
     take_profit: Optional[str] = Field(None, description="止盈价")
     take_profit_reason: Optional[str] = Field(None, description="止盈位理由")
     decision_reason: Optional[str] = Field(None, description="整体决策理由")
+    position_strategy: Optional[ReportPositionStrategy] = Field(None, description="仓位与执行策略")
+    action_checklist: Optional[List[str]] = Field(None, description="操作前检查清单")
 
 
 class ReportDetails(BaseModel):

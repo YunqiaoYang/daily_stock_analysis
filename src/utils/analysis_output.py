@@ -7,7 +7,7 @@ import math
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from numbers import Real
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 _POINT_FIELDS = ("ideal_buy", "secondary_buy", "stop_loss", "take_profit")
 _REASON_FIELDS = {
@@ -111,7 +111,24 @@ def _extract_reason_text(value: Any) -> Optional[str]:
     return None
 
 
-def extract_strategy_payload(payload: Optional[Mapping[str, Any]]) -> Dict[str, Optional[str]]:
+def _clean_text_mapping(value: Any) -> Optional[Dict[str, str]]:
+    mapping = _as_mapping(value)
+    cleaned = {
+        str(key): str(item).strip()
+        for key, item in mapping.items()
+        if item not in (None, "", [], {})
+    }
+    return cleaned or None
+
+
+def _clean_text_list(value: Any) -> Optional[List[str]]:
+    if not isinstance(value, list):
+        return None
+    cleaned = [str(item).strip() for item in value if str(item).strip()]
+    return cleaned or None
+
+
+def extract_strategy_payload(payload: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     """
     Extract strategy points plus human-readable rationales from a payload.
 
@@ -185,5 +202,14 @@ def extract_strategy_payload(payload: Optional[Mapping[str, Any]]) -> Dict[str, 
         entry_plan = position_strategy.get("entry_plan")
         if entry_plan not in (None, "", [], {}):
             extracted["ideal_buy_reason"] = str(entry_plan).strip()
+
+    extracted["position_strategy"] = (
+        _clean_text_mapping(strategy.get("position_strategy"))
+        or _clean_text_mapping(position_strategy)
+    )
+    extracted["action_checklist"] = (
+        _clean_text_list(strategy.get("action_checklist"))
+        or _clean_text_list(battle.get("action_checklist"))
+    )
 
     return extracted

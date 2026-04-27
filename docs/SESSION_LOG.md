@@ -141,3 +141,35 @@ Verification:
 
 Next:
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-04-28 - T-006 历史分析详情与完整报告数据缺失修复
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，修复历史分析详情与完整报告字段缺失。
+
+Actions:
+- 读取启动规则要求的 `AGENTS.md`、`docs/ROADMAP.md`、`docs/TASKS.md`、`docs/DECISIONS.md`、`docs/SESSION_LOG.md` 并检查 `git status --short --branch`。
+- 使用 explorer subagent 只读梳理历史详情 API、历史 Markdown、Web 报告组件和当前 dirty diff；确认工作区已有多处无关未提交改动，后续只做 T-006 聚焦修改。
+- 扩展 `src/utils/analysis_output.py::extract_strategy_payload()`，统一提取点位、点位理由、`position_strategy` 和 `action_checklist`。
+- 扩展历史与分析 API 的 `ReportStrategy` 契约，向 Web 追加 `position_strategy` 与 `action_checklist`，并同步 Web TS 类型与 `ReportStrategy` 展示。
+- 修复 `HistoryService.get_markdown_report()` 历史 Markdown：dashboard 报告补回点位理由、仓位策略、执行检查清单和传统详细分析字段；无 dashboard 的旧历史也会展示走势、技术、基本面、短中期展望等详细字段；规范化 `strategy` payload 也能渲染仓位与检查清单。
+- 补充后端/API/Web 回归测试，覆盖 dashboard、无 dashboard 旧历史、规范化 strategy payload、同步分析响应与历史详情 API。
+- 更新 `docs/report-contract.md`、`docs/TASKS.md` 和 `docs/CHANGELOG.md`。
+- 未更新 `README.md`：本次是报告详情/历史 Markdown 修复，用户可见变更已记录到 `docs/CHANGELOG.md`，字段契约落在 `docs/report-contract.md`。
+
+Verification:
+- RED 验证：`npm test -- ReportStrategy.test.tsx` 初始失败，缺少仓位策略与检查清单渲染；`python -m unittest tests.test_analysis_history.AnalysisHistoryTestCase.test_history_markdown_includes_dashboard_reasons_and_detailed_sections -q` 初始失败，历史 Markdown 缺少点位理由和详细分析段。
+- `python -m unittest tests.test_analysis_history tests.test_analysis_output_utils tests.test_analysis_api_contract -q` 通过：62 tests OK；过程中出现 `futu-api` 未安装提示和 LiteLLM 远程 cost map DNS fallback warning，均未导致失败。
+- `python -m py_compile src/utils/analysis_output.py api/v1/schemas/history.py api/v1/endpoints/history.py api/v1/endpoints/analysis.py src/services/analysis_service.py src/services/history_service.py` 通过。
+- `npm test -- src/components/report/__tests__/ReportStrategy.test.tsx src/components/report/__tests__/ReportOverview.test.tsx src/components/report/__tests__/ReportDetails.test.tsx src/components/report/__tests__/ReportMarkdown.test.tsx src/components/report/__tests__/ReportNews.test.tsx` 通过：5 files，13 tests。
+- `npm run lint` 通过。
+- `npm run build` 通过，Vite 产物输出到根目录 `static/`。
+- `git diff --check -- src/utils/analysis_output.py api/v1/schemas/history.py api/v1/schemas/__init__.py api/v1/endpoints/history.py api/v1/endpoints/analysis.py src/services/analysis_service.py src/services/history_service.py apps/dsa-web/src/types/analysis.ts apps/dsa-web/src/utils/reportLanguage.ts apps/dsa-web/src/components/report/ReportStrategy.tsx apps/dsa-web/src/components/report/__tests__/ReportStrategy.test.tsx tests/test_analysis_output_utils.py tests/test_analysis_history.py tests/test_analysis_api_contract.py docs/report-contract.md docs/TASKS.md docs/CHANGELOG.md docs/SESSION_LOG.md` 通过。
+
+Review:
+- reviewer subagent 初审发现 1 个阻断问题和 2 个非阻断问题：无 dashboard 历史仍缺详细分析字段、Markdown 未复用规范化 strategy 中的仓位/清单、缺少 fallback 形状测试。
+- 已按反馈修复并新增对应回归测试，重新通过上述验证。
+- reviewer subagent 复审未发现阻断或非阻断问题；确认无 dashboard 详细分析、规范化 strategy 仓位/清单和 fallback 测试均已闭环。复审记录保存到 `.claude/reviews/t-006-rereview-2026-04-28.md`，该目录按仓库约定作为本地分析产物，不纳入本次提交。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务。

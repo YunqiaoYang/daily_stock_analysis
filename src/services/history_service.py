@@ -29,6 +29,7 @@ from src.report_language import (
     normalize_report_language,
 )
 from src.storage import DatabaseManager
+from src.utils.analysis_output import extract_strategy_payload
 from src.utils.data_processing import normalize_model_used, parse_json_field
 
 if TYPE_CHECKING:
@@ -534,7 +535,7 @@ class HistoryService:
 
         # Generate Markdown report
         try:
-            return self._generate_single_stock_markdown(result, record)
+            return self._generate_single_stock_markdown(result, record, raw_result=raw_result)
         except Exception as e:
             logger.error(f"get_markdown_report: failed to generate markdown for {record_id}: {e}", exc_info=True)
             raise MarkdownReportGenerationError(
@@ -611,7 +612,8 @@ class HistoryService:
     def _generate_single_stock_markdown(
         self,
         result: AnalysisResult,
-        record
+        record,
+        raw_result: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Generate a Markdown report for a single stock analysis.
@@ -647,6 +649,12 @@ class HistoryService:
         # Get signal level
         signal_text, signal_emoji, signal_tag = self._get_signal_level(result)
         dashboard = result.dashboard if hasattr(result, 'dashboard') and result.dashboard else {}
+        strategy_source = dict(raw_result or {})
+        if "dashboard" not in strategy_source:
+            strategy_source["dashboard"] = dashboard
+        if "buy_reason" not in strategy_source:
+            strategy_source["buy_reason"] = getattr(result, "buy_reason", None)
+        strategy_payload = extract_strategy_payload(strategy_source)
 
         report_lines = [
             f"# 📊 {name_escaped} ({result.code}) {labels['report_title']}",
@@ -788,14 +796,31 @@ class HistoryService:
 
         # ========== 作战计划 ==========
         battle = dashboard.get('battle_plan', {}) if dashboard else {}
-        if battle:
+        strategy_point_values = {
+            "ideal_buy": strategy_payload.get("ideal_buy"),
+            "secondary_buy": strategy_payload.get("secondary_buy"),
+            "stop_loss": strategy_payload.get("stop_loss"),
+            "take_profit": strategy_payload.get("take_profit"),
+        }
+        has_strategy_payload = any(strategy_point_values.values()) or any(
+            strategy_payload.get(key)
+            for key in (
+                "ideal_buy_reason",
+                "secondary_buy_reason",
+                "stop_loss_reason",
+                "take_profit_reason",
+                "position_strategy",
+                "action_checklist",
+            )
+        )
+        if battle or has_strategy_payload:
             report_lines.extend([
                 f"### 🎯 {labels['battle_plan_heading']}",
                 "",
             ])
             # 狙击点位
-            sniper = battle.get('sniper_points', {})
-            if sniper:
+            sniper = battle.get('sniper_points') or strategy_point_values
+            if any(sniper.get(key) for key in ("ideal_buy", "secondary_buy", "stop_loss", "take_profit")):
                 report_lines.extend([
                     f"**📍 {labels['action_points_heading']}**",
                     "",
@@ -807,8 +832,24 @@ class HistoryService:
                     f"| 🎊 {labels['take_profit_label']} | {self._clean_sniper_value(sniper.get('take_profit', 'N/A'))} |",
                     "",
                 ])
+            reason_items = [
+                (labels["ideal_buy_reason_label"], strategy_payload.get("ideal_buy_reason")),
+                (labels["secondary_buy_reason_label"], strategy_payload.get("secondary_buy_reason")),
+                (labels["stop_loss_reason_label"], strategy_payload.get("stop_loss_reason")),
+                (labels["take_profit_reason_label"], strategy_payload.get("take_profit_reason")),
+                (labels["decision_reason_label"], strategy_payload.get("decision_reason")),
+            ]
+            reason_items = [(label, value) for label, value in reason_items if value]
+            if reason_items:
+                report_lines.extend([
+                    f"**🧠 {labels['strategy_reason_heading']}**",
+                    "",
+                ])
+                for label, value in reason_items:
+                    report_lines.append(f"- {label}: {value}")
+                report_lines.append("")
             # 仓位策略
-            position = battle.get('position_strategy', {})
+            position = battle.get('position_strategy') or strategy_payload.get("position_strategy") or {}
             if position:
                 report_lines.extend([
                     f"**💰 {labels['suggested_position_label']}**: {position.get('suggested_position', 'N/A')}",
@@ -817,7 +858,7 @@ class HistoryService:
                     "",
                 ])
             # 检查清单
-            checklist = battle.get('action_checklist', []) if battle else []
+            checklist = battle.get('action_checklist') or strategy_payload.get("action_checklist") or []
             if checklist:
                 report_lines.extend([
                     f"**✅ {labels['checklist_heading']}**",
@@ -825,6 +866,29 @@ class HistoryService:
                 ])
                 for item in checklist:
                     report_lines.append(f"- {item}")
+                report_lines.append("")
+
+        detailed_items = [
+            (labels.get("trend_analysis_label", "Trend Analysis"), result.trend_analysis),
+            (labels.get("technical_analysis_label", "Technical Analysis"), result.technical_analysis),
+            (labels.get("short_term_outlook_label", "Short-term Outlook"), result.short_term_outlook),
+            (labels.get("medium_term_outlook_label", "Medium-term Outlook"), result.medium_term_outlook),
+            (labels.get("fundamental_analysis_label", "Fundamental Analysis"), result.fundamental_analysis),
+            ("Key Points" if report_language == "en" else "关键要点", result.key_points),
+        ]
+        if dashboard:
+            detailed_items.extend([
+                (reason_label, result.buy_reason),
+                (risk_warning_label, result.risk_warning),
+            ])
+        detailed_items = [(label, value) for label, value in detailed_items if value]
+        if detailed_items:
+            report_lines.extend([
+                f"### 🔎 {labels['detailed_analysis_heading']}",
+                "",
+            ])
+            for label, value in detailed_items:
+                report_lines.append(f"**{label}**: {value}")
                 report_lines.append("")
 
         # ========== 如果没有 dashboard，显示传统格式 ==========

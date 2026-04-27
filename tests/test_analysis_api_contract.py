@@ -128,7 +128,13 @@ class AnalysisApiContractTestCase(unittest.TestCase):
                             "secondary_buy": "175.00（EMA21 附近）",
                             "stop_loss": "171.80（跌破 EMA21）",
                             "take_profit": "188.60（前高压力）",
-                        }
+                        },
+                        "position_strategy": {
+                            "suggested_position": "3成",
+                            "entry_plan": "回踩 EMA8 分批买入。",
+                            "risk_control": "跌破 EMA21 严格止损。",
+                        },
+                        "action_checklist": ["确认量能放大", "回踩不破 EMA8"],
                     }
                 },
                 report_language="en",
@@ -149,6 +155,8 @@ class AnalysisApiContractTestCase(unittest.TestCase):
         self.assertEqual(result["report"]["strategy"]["ideal_buy_reason"], "EMA8 附近")
         self.assertEqual(result["report"]["strategy"]["take_profit_reason"], "前高压力")
         self.assertEqual(result["report"]["strategy"]["decision_reason"], "回踩均线后承接稳定。")
+        self.assertEqual(result["report"]["strategy"]["position_strategy"]["suggested_position"], "3成")
+        self.assertEqual(result["report"]["strategy"]["action_checklist"], ["确认量能放大", "回踩不破 EMA8"])
 
     def test_build_analysis_report_extracts_fundamental_fields_from_snapshot(self) -> None:
         if _build_analysis_report is None:
@@ -199,6 +207,12 @@ class AnalysisApiContractTestCase(unittest.TestCase):
                     "stop_loss": "171.80（跌破 EMA21）",
                     "take_profit": "188.60（前高压力）",
                     "decision_reason": "回踩均线后承接稳定。",
+                    "position_strategy": {
+                        "suggested_position": "3成",
+                        "entry_plan": "回踩 EMA8 分批买入。",
+                        "risk_control": "跌破 EMA21 严格止损。",
+                    },
+                    "action_checklist": ["确认量能放大", "回踩不破 EMA8"],
                 },
                 "details": {},
             },
@@ -215,6 +229,8 @@ class AnalysisApiContractTestCase(unittest.TestCase):
         self.assertEqual(report.strategy.ideal_buy_reason, "EMA8 附近")
         self.assertEqual(report.strategy.stop_loss_reason, "跌破 EMA21")
         self.assertEqual(report.strategy.decision_reason, "回踩均线后承接稳定。")
+        self.assertEqual(report.strategy.position_strategy.suggested_position, "3成")
+        self.assertEqual(report.strategy.action_checklist, ["确认量能放大", "回踩不破 EMA8"])
 
     def test_build_analysis_report_extracts_related_board_fields_from_snapshot(self) -> None:
         if _build_analysis_report is None:

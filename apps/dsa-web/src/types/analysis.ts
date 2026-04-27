@@ -58,6 +58,12 @@ export interface ReportSummary {
   sentimentLabel?: SentimentLabel;
 }
 
+export interface ReportPositionStrategy {
+  suggestedPosition?: string;
+  entryPlan?: string;
+  riskControl?: string;
+}
+
 /** Strategy section */
 export interface ReportStrategy {
   idealBuy?: string;
@@ -69,6 +75,8 @@ export interface ReportStrategy {
   takeProfit?: string;
   takeProfitReason?: string;
   decisionReason?: string;
+  positionStrategy?: ReportPositionStrategy;
+  actionChecklist?: string[];
 }
 
 export interface RelatedBoard {

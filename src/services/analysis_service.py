@@ -195,6 +195,8 @@ class AnalysisService:
                 "take_profit": strategy.get("take_profit") or sniper_points.get("take_profit"),
                 "take_profit_reason": strategy.get("take_profit_reason"),
                 "decision_reason": strategy.get("decision_reason"),
+                "position_strategy": strategy.get("position_strategy"),
+                "action_checklist": strategy.get("action_checklist"),
             },
             "details": {
                 "news_summary": result.news_summary,

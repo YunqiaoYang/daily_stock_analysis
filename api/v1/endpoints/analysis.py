@@ -639,6 +639,8 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                     take_profit=strategy_payload.get("take_profit") or (str(getattr(record, 'take_profit', None)) if getattr(record, 'take_profit', None) is not None else None),
                     take_profit_reason=strategy_payload.get("take_profit_reason"),
                     decision_reason=strategy_payload.get("decision_reason"),
+                    position_strategy=strategy_payload.get("position_strategy"),
+                    action_checklist=strategy_payload.get("action_checklist"),
                 ),
             ).model_dump()
             return TaskStatus(
@@ -787,6 +789,8 @@ def _build_analysis_report(
             take_profit=strategy_payload.get("take_profit"),
             take_profit_reason=strategy_payload.get("take_profit_reason"),
             decision_reason=strategy_payload.get("decision_reason"),
+            position_strategy=strategy_payload.get("position_strategy"),
+            action_checklist=strategy_payload.get("action_checklist"),
         )
 
     extracted_fundamental = extract_fundamental_detail_fields(

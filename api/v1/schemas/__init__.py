@@ -34,6 +34,7 @@ from api.v1.schemas.history import (
     AnalysisReport,
     ReportMeta,
     ReportSummary,
+    ReportPositionStrategy,
     ReportStrategy,
     ReportDetails,
 )
@@ -125,6 +126,7 @@ __all__ = [
     "AnalysisReport",
     "ReportMeta",
     "ReportSummary",
+    "ReportPositionStrategy",
     "ReportStrategy",
     "ReportDetails",
     # stocks

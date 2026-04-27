@@ -100,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [文档] 新增 `docs/api-web-desktop-contract-checklist.md`，建立认证、任务队列、历史/报告载荷、系统配置和桌面启动链路的联动检查清单。
 - [文档] 新增 `docs/runbooks/release-docker-desktop-runbook.md`，梳理 CI、Release、Docker、桌面打包、daily workflow、验证命令和回滚路径。
 - [修复] 首页日志文件点击现在只打开完整日志页，并为 Markdown 报告读取补充超时、空文件和旧请求晚到保护，避免长期停留在“正在读取 Markdown 报告...”。
+- [修复] 历史分析详情与完整 Markdown 报告现在会展示仓位策略、执行检查清单、点位理由和传统详细分析字段，避免完整报告只剩当前价、支撑位和压力位。
 
 ## [3.11.0] - 2026-03-27
 
