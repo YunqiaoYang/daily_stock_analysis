@@ -40,8 +40,8 @@ npm run dev
 
 ### 前置条件
 
-- Node.js 18+
-- Python 3.10+
+- Node.js 20（Release workflow 使用 Node 20）
+- Python 3.10+（Release workflow 使用 Python 3.12）
 - 开启 Windows 开发者模式（electron-builder 需要创建符号链接）
   - 设置 -> 隐私和安全性 -> 开发者选项 -> 开发者模式
 
@@ -74,8 +74,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 建议发布流程：
 
 1. 合并代码到 `main`
-2. 由自动打 tag 工作流生成版本（或手动创建 tag）
+2. 由自动打 tag 工作流生成版本（只有 commit message 含 `#patch`、`#minor` 或 `#major` 才会触发），或手动创建 annotated tag
 3. `desktop-release` 工作流自动构建并把两个平台安装包附加到对应 GitHub Release
+
+发布、Docker 镜像、日常任务和回滚路径见 `docs/runbooks/release-docker-desktop-runbook.md`。
 
 ### 分步打包
 
@@ -89,18 +91,21 @@ npm run build
 
 2) 打包 Python 后端
 
-```bash
-pip install pyinstaller
-pip install -r requirements.txt
-python -m PyInstaller --name stock_analysis --onefile --noconsole --add-data "static;static" --hidden-import=multipart --hidden-import=multipart.multipart main.py
-```
+推荐直接调用仓库脚本，避免遗漏运行时需要的 hidden imports 和 collect-data 参数：
 
-将生成的 exe 复制到 `dist/backend/`：
+Windows:
 
 ```bash
-mkdir dist\backend
-copy dist\stock_analysis.exe dist\backend\stock_analysis.exe
+powershell -ExecutionPolicy Bypass -File scripts\build-backend.ps1
 ```
+
+macOS:
+
+```bash
+bash scripts/build-backend-macos.sh
+```
+
+脚本会安装后端依赖，检查 `python-multipart`，使用 PyInstaller `--onedir` 打包，并把生成目录复制到 `dist/backend/stock_analysis/`。如果必须手工运行 PyInstaller，应以 `scripts/build-backend.ps1` 或 `scripts/build-backend-macos.sh` 中的参数列表为准，不要使用简化命令。
 
 3) 打包 Electron 桌面应用
 
@@ -127,7 +132,8 @@ win-unpacked/
   resources/
     .env.example              <- 配置模板
     backend/
-      stock_analysis.exe      <- 后端服务
+      stock_analysis/
+        stock_analysis.exe    <- 后端服务
 ```
 
 ## 配置文件说明

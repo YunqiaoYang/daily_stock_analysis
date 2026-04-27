@@ -51,6 +51,12 @@ npm install
 npm run build
 ```
 
+完整桌面端一键打包、Release 产物和回滚路径见 `docs/desktop-package.md` 与 `docs/runbooks/release-docker-desktop-runbook.md`。
+
+## Docker / Release
+
+Docker 可选用于容器化部署验证；发布、镜像推送、桌面安装包和 GitHub daily workflow 的触发条件与回滚路径见 `docs/runbooks/release-docker-desktop-runbook.md`。
+
 ## 推荐验证命令
 
 后端改动优先使用：

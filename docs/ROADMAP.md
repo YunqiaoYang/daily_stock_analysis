@@ -18,7 +18,7 @@
 | M1 数据源与分析链路稳态 | Doing | 强化 A/HK/US 行情、新闻、基本面和 fallback 的 fail-open 语义 | 单一数据源失败不拖垮主流程，报告中来源和降级原因可追踪 |
 | M2 API / Web / Desktop 契约收口 | Doing | 保持接口、Schema、认证、任务状态和报告载荷在多客户端间兼容 | 新字段默认兼容，破坏性变更有迁移说明和验证证据 |
 | M3 报告与通知可靠性 | Planned | 稳定 Markdown/API/Web/Bot/邮件/IM 渠道输出，减少占位和误导性结论 | 报告结构、Prompt、通知模板和历史消费方保持一致 |
-| M4 发布与运行可恢复 | Planned | 收敛 Docker、GitHub Actions、桌面打包、调度任务和回滚说明 | 发布路径有明确触发条件、产物位置、验证命令和回滚方式 |
+| M4 发布与运行可恢复 | Done | 收敛 Docker、GitHub Actions、桌面打包、调度任务和回滚说明 | 发布路径有明确触发条件、产物位置、验证命令和回滚方式 |
 
 ## Gates
 

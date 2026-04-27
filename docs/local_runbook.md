@@ -64,6 +64,20 @@ npm run build
 
 改动 `/api/health`、静态资源托管、`main.py --serve-only`、系统配置导入导出或桌面专属环境变量时，也应对照 `docs/api-web-desktop-contract-checklist.md` 确认桌面启动链路。
 
+完整桌面打包、Release 产物、Docker 发布和回滚路径按 `docs/runbooks/release-docker-desktop-runbook.md` 执行；桌面端用户安装与配置备份细节见 `docs/desktop-package.md`。
+
+## Docker / Release / 日常任务
+
+```bash
+docker build -t stock-analysis:test -f docker/Dockerfile .
+docker-compose -f ./docker/docker-compose.yml config
+docker-compose -f ./docker/docker-compose.yml up -d server
+python main.py --schedule --no-run-immediately
+python main.py --serve --schedule
+```
+
+发布、Docker 镜像、桌面安装包或 GitHub daily workflow 改动时，应按 `docs/runbooks/release-docker-desktop-runbook.md` 核对触发条件、产物路径、验证命令和回滚方式。
+
 ## 文档与治理
 
 文档改动不强制代码测试，但需要确认命令、配置项、文件名和工作流名称与仓库一致。
@@ -89,5 +103,5 @@ python scripts/check_ai_assets.py
 - Web 页面看不到报告: 检查后端是否生成报告文件，以及历史接口和报告文件接口是否返回预期数据。
 - 报告字段或通知展示缺失: 按 `docs/report-contract.md` 核对 LLM 原始报告、历史 API、Markdown、Web、Bot 和通知消费方契约。
 - API / Web / Desktop 联动异常: 按 `docs/api-web-desktop-contract-checklist.md` 核对认证、SSE、历史、报告、系统配置和桌面启动契约。
+- 发布 / Docker / 桌面打包 / daily workflow 异常: 按 `docs/runbooks/release-docker-desktop-runbook.md` 核对触发条件、产物路径、运行时环境变量、平台特定脚本和回滚路径。
 - 通知失败: 优先确认单一渠道失败是否被隔离，避免拖垮主分析流程。
-- Docker 或桌面端异常: 优先确认构建产物路径、运行时环境变量和平台特定脚本。

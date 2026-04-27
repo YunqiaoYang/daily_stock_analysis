@@ -98,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [文档] `docs/full-guide.md` 补充本地 WebUI 前端构建、Vite 开发服务、`--serve --schedule` 与 `--serve-only --schedule` 的运行语义说明。
 - [文档] 新增 `docs/report-contract.md`，记录报告结构在历史 API、Markdown、Web、Bot 与通知渠道中的字段依赖和兼容检查项。
 - [文档] 新增 `docs/api-web-desktop-contract-checklist.md`，建立认证、任务队列、历史/报告载荷、系统配置和桌面启动链路的联动检查清单。
+- [文档] 新增 `docs/runbooks/release-docker-desktop-runbook.md`，梳理 CI、Release、Docker、桌面打包、daily workflow、验证命令和回滚路径。
 
 ## [3.11.0] - 2026-03-27
 

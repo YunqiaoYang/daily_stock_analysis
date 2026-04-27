@@ -92,3 +92,27 @@ Verification:
 
 Next:
 - 提交 T-003 聚焦 commit 后继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-04-27 - T-004 发布、Docker、桌面打包和日常任务 runbook
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，梳理 CI、Docker、Release、桌面端构建和回滚路径。
+
+Actions:
+- 使用 workflow/Docker explorer subagent 只读盘点 `.github/workflows/ci.yml`、`auto-tag.yml`、`create-release.yml`、`docker-publish.yml`、`ghcr-dockerhub.yml`、`desktop-release.yml`、`daily_analysis.yml`、`network-smoke.yml`、`pr-review.yml` 和 Docker 入口。
+- 使用 Desktop/local explorer subagent 只读盘点 `scripts/build-all*.ps1/sh`、`scripts/build-backend*`、`scripts/build-desktop*`、`scripts/run-desktop.ps1`、Electron 启动链路和本地调度入口。
+- 新增 `docs/runbooks/release-docker-desktop-runbook.md`，记录 PR CI、Release/tag、Docker、本地 compose、Docker 发布、桌面打包、daily workflow、本地定时任务、安全边界、验证命令和回滚路径。
+- 更新 `docs/local_runbook.md` 与 `docs/env_setup.md`，把发布、Docker、桌面打包和日常任务排查入口指向专题 runbook。
+- 修正 `docs/desktop-package.md` 中手动 PyInstaller 打包说明，将过期的 `--onefile` / 单 exe 复制路径改为推荐调用当前 `scripts/build-backend*` 脚本，并说明实际产物为 `--onedir` / `dist/backend/stock_analysis` 目录。
+- 将 `docs/TASKS.md` 中 `T-004` 标记为 Done，并把 `docs/ROADMAP.md` 中 M4 标记为 Done。
+
+Verification:
+- `git diff --check -- docs/runbooks/release-docker-desktop-runbook.md docs/local_runbook.md docs/env_setup.md docs/desktop-package.md docs/TASKS.md docs/ROADMAP.md docs/CHANGELOG.md docs/SESSION_LOG.md` 通过。
+- `rg -n 'release-docker-desktop-runbook|docker-publish|desktop-release|daily_analysis|--serve --schedule|--onedir|T-004|M4 发布与运行可恢复' docs/runbooks/release-docker-desktop-runbook.md docs/local_runbook.md docs/env_setup.md docs/desktop-package.md docs/TASKS.md docs/ROADMAP.md docs/CHANGELOG.md docs/SESSION_LOG.md` 确认专题 runbook、任务状态、路线图状态、Release/Docker/Desktop/daily 关键引用存在。
+- `test -f` 循环确认以下引用文件存在：`.github/workflows/ci.yml`、`.github/workflows/auto-tag.yml`、`.github/workflows/create-release.yml`、`.github/workflows/docker-publish.yml`、`.github/workflows/ghcr-dockerhub.yml`、`.github/workflows/desktop-release.yml`、`.github/workflows/daily_analysis.yml`、`.github/workflows/network-smoke.yml`、`.github/workflows/pr-review.yml`、`docker/Dockerfile`、`docker/docker-compose.yml`、`scripts/build-all.ps1`、`scripts/build-all-macos.sh`、`scripts/build-backend.ps1`、`scripts/build-backend-macos.sh`、`scripts/build-desktop.ps1`、`scripts/build-desktop-macos.sh`、`scripts/run-desktop.ps1`、`apps/dsa-desktop/package.json`、`apps/dsa-desktop/main.js`。
+- reviewer subagent 初审发现 3 个问题：`docs/desktop-package.md` 的手动 PyInstaller 命令仍可能遗漏脚本内 hidden imports；会话日志仍记录验证/审核待执行；`docs/CHANGELOG.md` working diff 中包含一条既有非 T-004 修复条目。已修复前两项；第三项会在提交时分块暂存，仅把 T-004 文档条目纳入本次 commit，保留既有未提交改动不回退。
+- reviewer subagent 复审通过，确认 `docs/desktop-package.md` 已改为引用实际 `scripts/build-backend*` 脚本，会话日志已闭环，T-004 changelog 条目准确；未发现新的 correctness、安全或交易护栏阻断问题。
+- 未执行 Docker 发布、Desktop Release、daily workflow 或真实 Windows/macOS 打包；本次为文档对齐任务，运行时验证风险已记录在 runbook 的变更验证清单中。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务。
