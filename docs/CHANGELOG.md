@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] Web 选股页现在会校验并归一化后台任务详情中的选股结果，避免旧任务或空结果快照导致进入 `/screener` 后黑屏。
 - [修复] 选股页默认市场改为“全部市场”，后端在股票池被市场过滤为空时返回明确提示，避免港股/美股 `STOCK_LIST` 被默认 A 股过滤后误报“未提供任何可筛选股票”。
 - [文档] `docs/full-guide.md` 补充本地 WebUI 前端构建、Vite 开发服务、`--serve --schedule` 与 `--serve-only --schedule` 的运行语义说明。
+- [文档] 新增 `docs/report-contract.md`，记录报告结构在历史 API、Markdown、Web、Bot 与通知渠道中的字段依赖和兼容检查项。
 - [文档] 新增 `docs/api-web-desktop-contract-checklist.md`，建立认证、任务队列、历史/报告载荷、系统配置和桌面启动链路的联动检查清单。
 
 ## [3.11.0] - 2026-03-27

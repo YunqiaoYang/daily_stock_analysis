@@ -69,3 +69,26 @@ Verification:
 Next:
 - 按 reviewer 反馈修正后提交聚焦 commit。
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-04-27 - T-003 报告结构与消费方契约收敛
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，记录 Markdown、API 历史、Web 抽屉、Bot 和通知模板的字段依赖。
+
+Actions:
+- 使用 backend/report explorer subagent 只读盘点 `AnalysisReportSchema`、`AnalysisResult`、历史 API schema、历史 Markdown、Jinja Markdown 模板、持久化 `raw_result/context_snapshot` 和相关测试。
+- 使用 Web/Bot/notification explorer subagent 只读盘点 Web 报告组件、历史 API client、Chat 追问、Bot `/ask`、通知模板和各通知 sender 的消费边界。
+- 新增 `docs/report-contract.md`，分层记录 LLM 原始输出、运行时结果、持久化、历史 API、Markdown、Web、Bot、通知渠道的字段依赖、空值行为、兼容风险和验证命令。
+- 更新 `docs/local_runbook.md`，把报告字段或通知展示缺失的排查入口指向专题文档。
+- 将 `docs/TASKS.md` 中 `T-003` 标记为 Done，并更新 `docs/CHANGELOG.md` 的 `[Unreleased]` 文档条目。
+
+Verification:
+- `git diff --check -- docs/report-contract.md docs/local_runbook.md docs/TASKS.md docs/CHANGELOG.md docs/SESSION_LOG.md` 通过。
+- `rg -n 'report-contract|T-003|AnalysisResult|raw_result|context_snapshot|ReportMarkdown|ReportNews|ChatPage|NotificationService|/ask|extract_strategy_payload|sentiment_score' docs/report-contract.md docs/local_runbook.md docs/TASKS.md docs/CHANGELOG.md docs/SESSION_LOG.md` 确认专题文档引用、任务状态和关键字段依赖存在。
+- reviewer subagent 初审发现 2 个阻断点：Bot `/ask` 文案误写成已兼容 root-level dashboard，以及会话日志审核状态未闭环；已按反馈修复。
+- 根据 reviewer 非阻断建议，补充 `/news` 未命中返回空列表、`/markdown` raw_result 损坏返回 500 的失败语义，并把单股报告和价格监控测试加入建议验证集。
+- reviewer subagent 最终复审无阻断；确认 Bot `/ask` 嵌套 dashboard 依赖、`/news` 空列表语义、`/markdown` raw_result 失败语义和新增测试引用均与当前实现一致。
+- reviewer subagent 在复审中补充运行了 `git diff --check`、`python -m unittest tests.test_ask_command -q`、定向 `tests.test_analysis_history` 用例、`python -m unittest tests.test_price_monitor_service -q` 和单股通知定向用例；`pytest` 命令因当前 `/Users/yunqiaoy/Play/.venv` 未安装 `pytest` 未补跑。
+
+Next:
+- 提交 T-003 聚焦 commit 后继续按 `docs/TASKS.md` 选择下一个未完成任务。

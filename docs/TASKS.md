@@ -9,7 +9,7 @@
 | T-000 | Done | M0 | 初始化持久项目记忆文档 | `docs/ROADMAP.md`、`docs/TASKS.md`、`docs/DECISIONS.md`、`docs/SESSION_LOG.md`、`docs/env_setup.md`、`docs/local_runbook.md` 存在并贴合当前仓库 |
 | T-001 | Done | M1 | 梳理数据源 fallback 与异常文案 | A/HK/US 主要数据源优先级、失败降级、超时和用户可见提示已记录到 `docs/data-source-fallback.md` |
 | T-002 | Done | M2 | 建立 API / Web / Desktop 联动检查清单 | 涉及认证、任务队列、报告载荷和历史接口的改动能按清单评估兼容性 |
-| T-003 | Todo | M3 | 收敛报告结构与通知消费方契约 | Markdown、API 历史、Web 抽屉、Bot 和通知模板的字段依赖被记录 |
+| T-003 | Done | M3 | 收敛报告结构与通知消费方契约 | Markdown、API 历史、Web 抽屉、Bot 和通知模板的字段依赖被记录 |
 | T-004 | Todo | M4 | 梳理发布、Docker、桌面打包和日常任务 runbook | CI、Docker、Release、桌面端构建和回滚路径有对应说明 |
 | T-005 | Todo | M2 | 修复首页日志栏点击后完整日志页长期停留在“正在读取 Markdown 报告...” | 点击任一日志文件后能进入完整日志页并稳定展示 Markdown 内容；读取中、空文件、读取失败分别有明确状态 |
 | T-006 | Todo | M3 | 修复历史分析详情与完整报告数据缺失 | 历史分析右侧详情栏展示完整策略点位信息；点击“显示完整报告”后，除当前价、支撑位、压力位外，买入/止损/止盈/仓位/理由/具体分析等报告字段不再缺失 |
