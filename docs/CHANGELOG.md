@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
 
+- [文档] 新增 `docs/data-source-fallback.md`，梳理 A 股、港股、美股数据源优先级、失败降级、超时边界和用户可见提示。
 - [新功能] 分析器配置化 — 新增 `src/analysis_config.py` 模块和 `strategies/analysis_config.yaml` 配置文件，支持评分权重、信号阈值、技术指标参数的自定义配置，提供 `aggressive`（激进）、`conservative`（保守）、`default`（均衡）三种评分风格。
 - [修复] Futu 实盘同步现在会在持仓查询失败时中止而不是清空本地镜像持仓，并会透传 `FUTU_TRADE_ENV` / `FUTU_SECURITY_FIRM`；通知报告同时恢复 `US.` / `NASDAQ` / `NYSE` 前缀美股代码的市场识别。
 - [修复] Web/API 批量分析汇总报告现在会校验 Agent 返回的股票名称与当前代码是否一致，修正裸美股代码的市场展示，并在实时价与 LLM 价格冲突时优先采用数据源价格，减少报告标的错配和价格失真。
