@@ -44,6 +44,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Manual environment checker; do not collect these helpers as pytest tests.
+__test__ = False
+
 
 def print_header(title: str):
     """打印标题"""

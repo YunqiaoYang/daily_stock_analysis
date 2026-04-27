@@ -16,13 +16,13 @@
 #   single      - 单股模式测试
 #   dry-run     - 仅获取数据不分析
 #   full        - 完整流程测试
-#   quick       - 快速测试（单只股票）
+#   quick       - 快速测试（单只股票，默认不推送通知）
 #   all         - 运行所有测试
 #
 # 示例：
 #   ./test.sh market      # 测试大盘复盘
 #   ./test.sh us-stock    # 测试美股分析
-#   ./test.sh quick       # 快速测试
+#   ./test.sh quick       # 快速测试（默认不推送通知）
 #
 
 set -e
@@ -155,7 +155,21 @@ test_full() {
 test_quick() {
     header "测试场景: 快速测试"
     info "单只股票快速测试..."
-    python3 main.py --stocks 600519 --no-market-review
+
+    local has_notify_flag=false
+    for arg in "$@"; do
+        case "$arg" in
+            --no-notify|--single-notify|--notify)
+                has_notify_flag=true
+                ;;
+        esac
+    done
+
+    if [ "$has_notify_flag" = true ]; then
+        python3 main.py --stocks 600519 --no-market-review "$@"
+    else
+        python3 main.py --stocks 600519 --no-market-review --no-notify "$@"
+    fi
     success "快速测试完成"
 }
 
@@ -367,7 +381,7 @@ main() {
             echo "  single      - 单股推送模式"
             echo "  dry-run     - 仅获取数据"
             echo "  full        - 完整流程"
-            echo "  quick       - 快速测试（推荐）"
+    echo "  quick       - 快速测试（推荐，默认不推送通知）"
             echo "  code        - 代码识别测试"
             echo "  yfinance    - YFinance转换测试"
             echo "  syntax      - 语法检查"
@@ -375,7 +389,7 @@ main() {
             echo "  all         - 运行所有测试"
             echo ""
             echo "示例:"
-            echo "  $0 quick     # 快速测试"
+            echo "  $0 quick     # 快速测试（默认不推送通知）"
             echo "  $0 us-stock  # 测试美股"
             echo "  $0 code      # 测试代码识别"
             echo "  $0 all       # 运行所有测试"

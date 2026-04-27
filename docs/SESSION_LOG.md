@@ -200,3 +200,34 @@ Review:
 
 Next:
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-04-28 - B-001 外部依赖网络验证边界盘点
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，区分网络测试、离线测试、公共实例禁用策略和 rate limit 风险。
+
+Actions:
+- 读取 `scripts/ci_gate.sh`、`.github/workflows/network-smoke.yml`、`test.sh`、`setup.cfg`、`src/config.py`、`src/search_service.py`、`main.py`、`src/core/pipeline.py` 和现有数据源/运行手册文档。
+- 使用 explorer subagent 只读盘点 CI/pytest 边界、SearXNG 公共实例、搜索 fallback、provider cooldown、`--futu` 公共实例禁用和现有文档漂移。
+- 新增 `docs/network-validation-boundaries.md`，记录阻断型离线 gate、非阻断网络 smoke、pytest marker、公共 SearXNG 实例策略、普通新闻与多维度情报搜索 fallback 差异、provider cooldown、rate limit 风险和交付说明要求。
+- 修复 `test.sh quick` 通知安全边界：默认追加 `--no-notify`，并继续透传显式参数，避免本地或 CI quick smoke 误触真实通知。
+- 将 `test_env.py` 标记为手动环境检查脚本，避免 pytest 把真实数据、LLM 和通知 helper 当默认测试收集；根目录临时 `test_*.py` 脚本继续按 `.gitignore` 规则不入库。
+- 在 `setup.cfg` 注册现有 `benchmark` marker，减少 pytest marker 漂移。
+- 更新 `.github/scripts/ai_review.py`，让自动 PR 审查提示与当前 `backend-gate` 已执行 `ci_gate.sh` 的事实一致。
+- 更新 `docs/local_runbook.md` 与 `docs/data-source-fallback.md`，把网络/外部依赖验证边界指向专题文档。
+- 将 `docs/TASKS.md` 中 `B-001` 标记为 Done，并更新 `docs/CHANGELOG.md`。
+- 未更新 `README.md`：本次是开发验证边界与脚本治理，入口落在 `docs/local_runbook.md` 与专题文档。
+
+Verification:
+- `python -m py_compile test_env.py .github/scripts/ai_review.py && bash -n test.sh` 通过。
+- `python -c "import test_env; print('manual env script import ok')"` 通过，确认手动脚本导入不触发真实外部调用。
+- `rg -n "network-validation-boundaries|B-001|SEARXNG_PUBLIC_INSTANCES_ENABLED|pytest -m network|quick|默认不推送|search_comprehensive_intel|provider cooldown|--futu|__test__|benchmark" ...` 确认专题文档、任务状态、SearXNG 边界、quick smoke、手动脚本和 marker 均有对应记录。
+- `git diff --check -- docs/network-validation-boundaries.md docs/local_runbook.md docs/data-source-fallback.md docs/TASKS.md docs/CHANGELOG.md docs/SESSION_LOG.md test.sh test_env.py setup.cfg .github/scripts/ai_review.py` 通过。
+- `python -m pytest test_env.py --collect-only -q` 未执行成功：当前虚拟环境 `/Users/yunqiaoy/Play/.venv/bin/python` 未安装 `pytest`。
+
+Review:
+- reviewer subagent 初审发现 3 个问题：`test.sh quick` 虽然透传 `--no-notify`，但本地 help 与 `test_all()` 仍可能误触通知；新文档不应提本地忽略的 `test_mini_max.py`；`docs/CHANGELOG.md` working diff 中含既有非 B-001 条目。已修复前两项；第三项会在提交时分块暂存，仅把 B-001 文档条目纳入本次 commit，保留既有未提交改动不回退。
+- reviewer subagent 复审未发现剩余问题；残余风险为当前环境缺少 `pytest`，无法运行 `test_env.py` collect-only 验证。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务。

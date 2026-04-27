@@ -102,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] 首页日志文件点击现在只打开完整日志页，并为 Markdown 报告读取补充超时、空文件和旧请求晚到保护，避免长期停留在“正在读取 Markdown 报告...”。
 - [修复] 历史分析详情与完整 Markdown 报告现在会展示仓位策略、执行检查清单、点位理由和传统详细分析字段，避免完整报告只剩当前价、支撑位和压力位。
 - [改进] 首页股票列表、可立刻操作和日志文件三栏改为固定高度内部滚动，避免长列表撑开首屏报告内容。
+- [文档] 新增 `docs/network-validation-boundaries.md`，区分离线 gate、网络 smoke、公共 SearXNG 实例禁用策略和 rate limit 风险，并收口 quick smoke 禁用通知与手动环境脚本 pytest 收集边界。
 
 ## [3.11.0] - 2026-03-27
 

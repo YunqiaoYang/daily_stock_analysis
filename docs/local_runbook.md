@@ -37,6 +37,8 @@ python -m py_compile <changed_python_files>
 
 若改动 API、任务编排、报告生成、通知发送、数据源 fallback、认证或调度，应在交付说明中写清覆盖路径和未覆盖风险。
 
+外部依赖、网络 smoke、公共 SearXNG 实例和 rate limit 风险的验证边界见 `docs/network-validation-boundaries.md`；PR 阻断验证默认不依赖公网或第三方服务。
+
 ## Web 验证
 
 ```bash
@@ -99,7 +101,7 @@ python scripts/check_ai_assets.py
 ## 常见排查方向
 
 - LLM 调用失败: 先核对 `.env` 和 `docs/LLM_CONFIG_GUIDE.md`。
-- 新闻或行情为空: 先判断是否为网络、限流、交易日或单一数据源失败，再按 `docs/data-source-fallback.md` 确认 fallback 是否生效。
+- 新闻或行情为空: 先判断是否为网络、限流、交易日或单一数据源失败，再按 `docs/data-source-fallback.md` 确认 fallback 是否生效；验证归类按 `docs/network-validation-boundaries.md` 区分离线 gate 与网络观测项。
 - Web 页面看不到报告: 检查后端是否生成报告文件，以及历史接口和报告文件接口是否返回预期数据。
 - 报告字段或通知展示缺失: 按 `docs/report-contract.md` 核对 LLM 原始报告、历史 API、Markdown、Web、Bot 和通知消费方契约。
 - API / Web / Desktop 联动异常: 按 `docs/api-web-desktop-contract-checklist.md` 核对认证、SSE、历史、报告、系统配置和桌面启动契约。

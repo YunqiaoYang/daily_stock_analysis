@@ -19,7 +19,7 @@
 
 | ID | State | Milestone | Task | Acceptance |
 | --- | --- | --- | --- | --- |
-| B-001 | Todo | M1 | 盘点外部依赖的网络验证边界 | 网络测试、离线测试、公共实例禁用策略和 rate limit 风险有区分 |
+| B-001 | Done | M1 | 盘点外部依赖的网络验证边界 | 网络测试、离线测试、公共实例禁用策略和 rate limit 风险有区分 |
 | B-002 | Todo | M2 | 记录后台任务队列持久化语义 | 服务重启、任务失败、SSE 重连和结果补拉的行为有稳定说明 |
 | B-003 | Todo | M3 | 记录 Prompt 变更审查规则 | 修改报告 Prompt 时能追踪上游输入、下游消费方和最新完整 Prompt |
 | B-004 | Todo | M4 | 补充本地 artifact 清理规则 | `logs/`、`runs/`、`reports/`、数据库和构建产物的保留与清理规则明确 |

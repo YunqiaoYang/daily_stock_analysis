@@ -6,6 +6,7 @@
 
 - 覆盖 A 股、港股、美股的日线行情、实时行情、基本面聚合、新闻搜索与报告/API 可见状态。
 - 不覆盖 Futu 交易下单路径。交易相关改动仍需单独检查风控、审计、幂等、`acc_id` 使用和默认禁止真实盘；这是交易改动的审查要求，不代表当前 `FUTU_TRADE_ENV` 运行默认值，实际交易配置见 `docs/FUTU_API.md`。
+- 外部依赖的离线验证、网络烟测、公共 SearXNG 实例和 rate limit 风险边界见 `docs/network-validation-boundaries.md`。
 
 ## 核心入口
 
@@ -118,13 +119,15 @@ YahooFinanceRSS -> GoogleNewsRSS -> BingNewsRSS
 
 若 RSS 成功并通过时效/相关性过滤，就直接返回；否则继续尝试配置型 provider。新闻窗口由 `NEWS_STRATEGY_PROFILE` 与 `NEWS_MAX_AGE_DAYS` 共同决定，实际窗口为两者代表天数的最小值。
 
-provider 失败、配额耗尽、鉴权失败会记录 error，并可能进入冷却；搜索成功但过滤后为空会继续尝试下一 provider。所有 provider 都失败时返回：
+普通股票新闻搜索中，provider 失败、配额耗尽、鉴权失败会记录 error，并可能进入冷却；搜索成功但过滤后为空会继续尝试下一 provider。所有 provider 都失败时返回：
 
 ```text
 success=False, provider="None", error_message="所有搜索引擎都不可用或搜索失败"
 ```
 
 搜索成功但全部结果被过滤时返回 `success=True, provider="Filtered", results=[]`，表示搜索链路可用但近期有效新闻为空。
+
+多维度情报搜索 `SearchService.search_comprehensive_intel()` 是按维度轮转 provider 的预算型搜索；某个维度失败时不保证继续尝试同维度的下一个 provider。搜索验证和故障归因时应区分普通新闻搜索的逐 provider fallback 与多维度情报搜索的预算轮转行为。
 
 ## 用户可见提示
 
@@ -150,6 +153,7 @@ success=False, provider="None", error_message="所有搜索引擎都不可用或
 - 美股是否仍避免 AkShare A 股链路，Yahoo/yfinance 与 Stooq 的字段口径是否写清。
 - `source_chain/coverage/errors` 是否保留结构化信息，避免只剩日志。
 - 用户可见错误是否稳定、可定位，且不泄露密钥、token、完整请求头。
+- 新增或调整真实外部请求测试时，是否按 `docs/network-validation-boundaries.md` 标记为非阻断网络 smoke，而不是混入默认离线 gate。
 
 ## 相关验证命令
 

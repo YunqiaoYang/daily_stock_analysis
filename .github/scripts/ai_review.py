@@ -94,7 +94,7 @@ def _build_ci_context():
     else:
         lines.append("- Python 文件: 无变更，语法检查已跳过")
     lines.append("")
-    lines.append("> 以上 CI 仅覆盖语法正确性（py_compile）和致命 lint 错误（flake8 E9/F63/F7/F82）。`./scripts/ci_gate.sh` **未包含在 CI 中**：对 Python 后端改动，若 PR 描述未说明该 gate 是否执行（或给出跳过原因），应在建议项中注明，但不构成阻断。语法/flake8 已通过则无需重复贴对应本地输出。")
+    lines.append("> `backend-gate` 会执行 `./scripts/ci_gate.sh` 的 syntax、flake8、deterministic 和 offline-tests 阶段；网络烟测不属于 PR 阻断检查。若 PR 改动了网络、行情、搜索或通知链路，仍应在描述中说明是否补跑了网络 smoke 或为何跳过。语法/flake8 已通过则无需重复贴对应本地输出。")
     lines.append("")
     return '\n'.join(lines)
 
