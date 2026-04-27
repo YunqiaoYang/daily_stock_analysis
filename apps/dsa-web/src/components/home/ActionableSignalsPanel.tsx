@@ -41,8 +41,8 @@ export const ActionableSignalsPanel: React.FC<ActionableSignalsPanelProps> = ({
   onOpenStock,
 }) => {
   return (
-    <aside className="dashboard-card flex min-h-[18rem] flex-col overflow-hidden">
-      <ScrollArea viewportClassName="p-4">
+    <aside className="dashboard-card flex h-full min-h-0 flex-col overflow-hidden">
+      <ScrollArea viewportClassName="p-4" testId="home-actionable-panel-scroll">
         <DashboardPanelHeader
           eyebrow="Live"
           title="可立刻操作"

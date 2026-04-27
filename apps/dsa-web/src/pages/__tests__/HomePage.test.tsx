@@ -206,6 +206,15 @@ describe('HomePage', () => {
     expect(await screen.findByText('股票列表')).toBeInTheDocument();
     expect(await screen.findByText('可立刻操作')).toBeInTheDocument();
     expect(await screen.findByText('日志文件')).toBeInTheDocument();
+    const topPanels = screen.getByTestId('home-top-panels');
+    expect(topPanels.className).toContain('grid-flow-col');
+    expect(topPanels.className).toContain('auto-rows-[18rem]');
+    expect(topPanels.className).toContain('overflow-x-auto');
+    expect(topPanels.className).toContain('xl:grid-flow-row');
+    expect(topPanels.className).toContain('xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,1.05fr)]');
+    expect(screen.getByText('股票列表').closest('aside')?.className).toContain('h-full');
+    expect(screen.getByText('可立刻操作').closest('aside')?.className).toContain('min-h-0');
+    expect(screen.getByText('日志文件').closest('aside')?.className).toContain('overflow-hidden');
     expect(
       screen.getByRole('button', {
         name: getReportText(normalizeReportLanguage(historyReport.meta.reportLanguage)).fullReport,
@@ -407,6 +416,90 @@ describe('HomePage', () => {
     expect(systemConfigApi.getConfig).toHaveBeenCalledTimes(1);
     expect(systemConfigApi.getPriceMonitorStatus).toHaveBeenCalledTimes(1);
     expect(stocksApi.getFutuStockList).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps long home side-panel lists inside fixed-height scroll areas', async () => {
+    vi.mocked(historyApi.getList).mockResolvedValue({
+      total: 0,
+      page: 1,
+      limit: 20,
+      items: [],
+    });
+    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
+      total: 24,
+      items: Array.from({ length: 24 }, (_, index) => ({
+        filename: `report_20260420_${String(index).padStart(2, '0')}.md`,
+        title: `分析报告 ${index}`,
+        fileSize: 1024 + index,
+        updatedAt: '2026-04-20T23:25:00Z',
+        preview: `完整日报内容 ${index}`,
+      })),
+    });
+    vi.mocked(systemConfigApi.getPriceMonitorStatus).mockResolvedValue({
+      enabled: true,
+      scheduleEnabled: true,
+      runtimeActive: true,
+      runtimeMode: 'price_monitor_only',
+      intervalSeconds: 60,
+      maxAnalysisAgeHours: 24,
+      monitoredStocks: ['AAPL', 'NVDA'],
+      usesStockListFallback: false,
+      ruleSource: 'runtime',
+      ruleCount: 16,
+      activeRuleCount: 16,
+      triggeredRuleCount: 8,
+      lastRefreshAt: '2026-04-20T23:30:00Z',
+      lastCheckAt: '2026-04-20T23:30:00Z',
+      lastTriggeredAt: '2026-04-20T23:30:00Z',
+      lastTriggeredCount: 8,
+      lastError: '',
+      message: 'ok',
+      rules: Array.from({ length: 16 }, (_, index) => ({
+        stockCode: index % 2 === 0 ? 'AAPL' : 'NVDA',
+        pointKey: `take_profit_${index}`,
+        pointLabel: '止盈位',
+        signalType: 'take_profit' as const,
+        direction: 'above' as const,
+        directionLabel: '向上触发',
+        price: 210 + index,
+        status: index % 2 === 0 ? 'triggered' as const : 'active' as const,
+        description: `第 ${index} 条监控信号`,
+        analysisTime: '2026-04-20T23:00:00Z',
+        referencePrice: 211 + index,
+        queryId: `q-${index}`,
+      })),
+    });
+
+    render(
+      <MemoryRouter>
+        <HomePage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('report_20260420_23.md')).toBeInTheDocument();
+    expect(await screen.findByText('第 14 条监控信号')).toBeInTheDocument();
+    expect(screen.getByText('开始分析')).toBeInTheDocument();
+
+    const topPanels = screen.getByTestId('home-top-panels');
+    expect(topPanels.className).toContain('auto-rows-[18rem]');
+
+    for (const panelTitle of ['股票列表', '可立刻操作', '日志文件']) {
+      const panel = screen.getByText(panelTitle).closest('aside');
+      expect(panel).toBeTruthy();
+      expect(panel?.className).toContain('h-full');
+      expect(panel?.className).toContain('min-h-0');
+      expect(panel?.className).toContain('overflow-hidden');
+    }
+
+    for (const testId of [
+      'home-stock-list-panel-scroll',
+      'home-actionable-panel-scroll',
+      'home-report-file-panel-scroll',
+    ]) {
+      const scrollViewport = screen.getByTestId(testId);
+      expect(scrollViewport.className).toContain('h-full');
+      expect(scrollViewport.className).toContain('overflow-y-auto');
+    }
   });
 
   it('supports one-click analysis for the currently selected stock list', async () => {

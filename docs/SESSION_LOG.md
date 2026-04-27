@@ -173,3 +173,30 @@ Review:
 
 Next:
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-04-28 - T-007 首页三栏固定高度与内部滚动优化
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，优化首页日志文件、股票列表、可立刻操作三栏展示高度。
+
+Actions:
+- 读取首页布局、股票列表面板、可立刻操作面板、日志文件面板、共享滚动容器和现有 HomePage 测试。
+- 将首页顶部三栏改为固定 `18rem` 行高；在 `xl` 及以上恢复三列布局，中等宽度下保持横向滚动，避免窄桌面把股票列表面板挤成两列。
+- 将三个面板外层改为 `h-full min-h-0 overflow-hidden`，内容交给内部 `ScrollArea` 滚动，避免日志文件或股票列表过长时撑开首页。
+- 为三个内部滚动视口补充稳定测试标识，并新增长日志文件/监控规则数据的回归测试。
+- 更新 `docs/TASKS.md` 与 `docs/CHANGELOG.md`。
+- 未更新 `README.md`：本次是 Web 首页布局修复，用户可见变更已记录到 `docs/CHANGELOG.md`。
+
+Verification:
+- `npm test -- src/pages/__tests__/HomePage.test.tsx` 通过：12 tests。
+- `npm run lint` 通过。
+- `npm run build` 通过，Vite 产物输出到根目录 `static/`。
+- `git diff --check -- apps/dsa-web/src/pages/HomePage.tsx apps/dsa-web/src/pages/__tests__/HomePage.test.tsx apps/dsa-web/src/components/home/StockListControlPanel.tsx apps/dsa-web/src/components/home/ActionableSignalsPanel.tsx apps/dsa-web/src/components/home/ReportFilePanel.tsx` 通过。
+
+Review:
+- reviewer subagent 初审发现 `lg` 三列断点会在 1024-1279px 区间把股票列表面板挤窄并触发内部两列布局，已改为 `xl` 三列断点并重新验证。
+- reviewer subagent 复审发现测试覆盖缺口：长列表用例未直接断言三个面板外层 `h-full/min-h-0/overflow-hidden` 约束；已补充断言并重新通过验证。
+- reviewer subagent 最终复审未发现剩余问题；残余风险仅为真实浏览器断点几何行为未做 Playwright 级验证。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务。

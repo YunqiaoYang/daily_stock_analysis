@@ -35,8 +35,8 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
   }, []);
 
   return (
-    <aside className="dashboard-card flex min-h-[18rem] flex-col overflow-hidden">
-      <ScrollArea viewportClassName="p-4">
+    <aside className="dashboard-card flex h-full min-h-0 flex-col overflow-hidden">
+      <ScrollArea viewportClassName="p-4" testId="home-report-file-panel-scroll">
         <DashboardPanelHeader
           eyebrow="Logs"
           title="日志文件"

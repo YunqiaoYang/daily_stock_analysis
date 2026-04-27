@@ -76,8 +76,8 @@ export const StockListControlPanel: React.FC<StockListControlPanelProps> = ({
   };
 
   return (
-    <aside className="dashboard-card flex min-h-[18rem] flex-col overflow-hidden">
-      <ScrollArea viewportClassName="p-4">
+    <aside className="dashboard-card flex h-full min-h-0 flex-col overflow-hidden">
+      <ScrollArea viewportClassName="p-4" testId="home-stock-list-panel-scroll">
         <DashboardPanelHeader
           eyebrow="Workspace"
           title="股票列表"

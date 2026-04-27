@@ -585,7 +585,10 @@ const HomePage: React.FC = () => {
               />
             ) : null}
             <div className="space-y-4 pb-8">
-              <div className="grid gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,1.05fr)]">
+              <div
+                data-testid="home-top-panels"
+                className="grid auto-cols-[minmax(18rem,82vw)] grid-flow-col auto-rows-[18rem] gap-4 overflow-x-auto pb-1 xl:grid-flow-row xl:auto-cols-auto xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,1.05fr)]"
+              >
                 <StockListControlPanel
                   items={stockListItems}
                   activeListId={activeStockListId}
