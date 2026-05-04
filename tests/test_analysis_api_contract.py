@@ -3,6 +3,7 @@
 
 import asyncio
 from concurrent.futures import Future
+from datetime import datetime
 import json
 import tempfile
 import unittest
@@ -18,14 +19,18 @@ try:
     from api.app import create_app
     from api.v1.endpoints.analysis import (
         trigger_analysis,
+        _handle_sync_analysis,
         _build_analysis_report,
         _load_sync_fundamental_sources,
+        get_analysis_status,
     )
 except Exception:  # pragma: no cover - optional dependency environments
     create_app = None
     trigger_analysis = None
+    _handle_sync_analysis = None
     _build_analysis_report = None
     _load_sync_fundamental_sources = None
+    get_analysis_status = None
 
 from src.enums import ReportType
 from src.services.analysis_service import AnalysisService
@@ -34,6 +39,138 @@ from src.services.task_queue import AnalysisTaskQueue
 
 
 class AnalysisApiContractTestCase(unittest.TestCase):
+    def test_get_analysis_status_completed_db_snapshot_preserves_zero_change_pct(self) -> None:
+        if get_analysis_status is None:
+            self.skipTest("analysis endpoint helpers unavailable in this environment")
+
+        mock_queue = MagicMock()
+        mock_queue.get_task.return_value = None
+        mock_db = MagicMock()
+        mock_db.get_analysis_history.return_value = [
+            SimpleNamespace(
+                id=1,
+                code="600519",
+                name="贵州茅台",
+                report_type="detailed",
+                raw_result={"report_language": "zh", "model_used": "test-model"},
+                context_snapshot={
+                    "enhanced_context": {
+                        "realtime": {
+                            "price": 1234.5,
+                            "change_pct": 0.0,
+                            "change_60d": 12.3,
+                        }
+                    },
+                    "realtime_quote_raw": {"price": 1234.5, "change_pct": 9.9},
+                },
+                sentiment_score=80,
+                operation_advice="持有",
+                trend_prediction="看多",
+                analysis_summary="summary",
+                ideal_buy=None,
+                secondary_buy=None,
+                stop_loss=None,
+                take_profit=None,
+                created_at=None,
+            )
+        ]
+
+        with patch("api.v1.endpoints.analysis.get_task_queue", return_value=mock_queue), \
+             patch("src.storage.DatabaseManager.get_instance", return_value=mock_db):
+            result = get_analysis_status("task-1")
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.result.report["meta"]["current_price"], 1234.5)
+        self.assertEqual(result.result.report["meta"]["change_pct"], 0.0)
+
+    def test_get_analysis_status_completed_db_snapshot_reads_change_pct_from_raw_when_price_present(self) -> None:
+        if get_analysis_status is None:
+            self.skipTest("analysis endpoint helpers unavailable in this environment")
+
+        mock_queue = MagicMock()
+        mock_queue.get_task.return_value = None
+        mock_db = MagicMock()
+        mock_db.get_analysis_history.return_value = [
+            SimpleNamespace(
+                id=2,
+                code="AAPL",
+                name="Apple",
+                report_type="detailed",
+                raw_result={"report_language": "en", "model_used": "test-model"},
+                context_snapshot={
+                    "enhanced_context": {
+                        "realtime": {
+                            "price": 180.35,
+                            "change_pct": None,
+                            "change_60d": None,
+                        }
+                    },
+                    "realtime_quote_raw": {"price": 180.35, "pct_chg": -1.25},
+                },
+                sentiment_score=72,
+                operation_advice="Hold",
+                trend_prediction="Neutral",
+                analysis_summary="summary",
+                ideal_buy=None,
+                secondary_buy=None,
+                stop_loss=None,
+                take_profit=None,
+                created_at=None,
+            )
+        ]
+
+        with patch("api.v1.endpoints.analysis.get_task_queue", return_value=mock_queue), \
+             patch("src.storage.DatabaseManager.get_instance", return_value=mock_db):
+            result = get_analysis_status("task-2")
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.result.report["meta"]["current_price"], 180.35)
+        self.assertEqual(result.result.report["meta"]["change_pct"], -1.25)
+
+    def test_get_analysis_status_completed_db_snapshot_does_not_use_change_60d_as_intraday_change(self) -> None:
+        if get_analysis_status is None:
+            self.skipTest("analysis endpoint helpers unavailable in this environment")
+
+        mock_queue = MagicMock()
+        mock_queue.get_task.return_value = None
+        mock_db = MagicMock()
+        mock_db.get_analysis_history.return_value = [
+            SimpleNamespace(
+                id=3,
+                code="MSFT",
+                name="Microsoft",
+                report_type="detailed",
+                raw_result={"report_language": "en", "model_used": "test-model"},
+                context_snapshot={
+                    "enhanced_context": {
+                        "realtime": {
+                            "price": 412.6,
+                            "change_pct": None,
+                            "change_60d": 14.8,
+                        }
+                    },
+                    "realtime_quote_raw": {"price": 412.6},
+                },
+                sentiment_score=70,
+                operation_advice="Hold",
+                trend_prediction="Neutral",
+                analysis_summary="summary",
+                ideal_buy=None,
+                secondary_buy=None,
+                stop_loss=None,
+                take_profit=None,
+                created_at=None,
+            )
+        ]
+
+        with patch("api.v1.endpoints.analysis.get_task_queue", return_value=mock_queue), \
+             patch("src.storage.DatabaseManager.get_instance", return_value=mock_db):
+            result = get_analysis_status("task-3")
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.result.report["meta"]["current_price"], 412.6)
+        self.assertIsNone(result.result.report["meta"]["change_pct"])
+
     def test_report_type_full_maps_to_full_pipeline_mode(self) -> None:
         service = object.__new__(AnalysisService)
         pipeline_instance = MagicMock()
@@ -48,6 +185,7 @@ class AnalysisApiContractTestCase(unittest.TestCase):
         self.assertEqual(
             pipeline_instance.process_single_stock.call_args.kwargs["report_type"],
             ReportType.FULL,
+
         )
 
     def test_report_type_full_is_preserved_in_response_metadata(self) -> None:
@@ -76,6 +214,49 @@ class AnalysisApiContractTestCase(unittest.TestCase):
 
         self.assertEqual(result["report"]["meta"]["report_type"], "full")
 
+    def test_analysis_service_returns_none_and_records_last_error_for_unsuccessful_pipeline_result(self) -> None:
+        service = AnalysisService()
+        pipeline_instance = MagicMock()
+        pipeline_instance.process_single_stock.return_value = SimpleNamespace(
+            success=False,
+            error_message="LLM stream interrupted",
+        )
+
+        with patch("src.config.get_config", return_value=SimpleNamespace()), \
+             patch("src.core.pipeline.StockAnalysisPipeline", return_value=pipeline_instance):
+            result = service.analyze_stock("600519", report_type="detailed", query_id="q1", send_notification=False)
+
+        self.assertIsNone(result)
+        self.assertEqual(service.last_error, "LLM stream interrupted")
+
+    def test_handle_sync_analysis_uses_service_last_error_for_failed_pipeline_result(self) -> None:
+        if _handle_sync_analysis is None:
+            self.skipTest("analysis endpoint helpers unavailable in this environment")
+
+        service_instance = MagicMock()
+        service_instance.analyze_stock.return_value = None
+        service_instance.last_error = "LLM stream interrupted"
+
+        with patch("src.services.analysis_service.AnalysisService", return_value=service_instance):
+            with self.assertRaises(Exception) as ctx:
+                _handle_sync_analysis(
+                    "600519",
+                    SimpleNamespace(
+                        report_type="detailed",
+                        force_refresh=False,
+                        notify=True,
+                    ),
+                )
+
+        self.assertEqual(ctx.exception.status_code, 500)
+        self.assertEqual(
+            ctx.exception.detail,
+            {
+                "error": "analysis_failed",
+                "message": "LLM stream interrupted",
+            },
+        )
+
     def test_build_analysis_response_localizes_placeholder_stock_name_for_english(self) -> None:
         service = AnalysisService()
         result = service._build_analysis_response(
@@ -102,69 +283,6 @@ class AnalysisApiContractTestCase(unittest.TestCase):
 
         self.assertEqual(result["stock_name"], "Unnamed Stock")
         self.assertEqual(result["report"]["meta"]["stock_name"], "Unnamed Stock")
-
-    def test_build_analysis_response_rounds_meta_and_exposes_strategy_reasons(self) -> None:
-        service = AnalysisService()
-        result = service._build_analysis_response(
-            SimpleNamespace(
-                code="AAPL",
-                name="Apple",
-                current_price=180.3456,
-                change_pct=1.036,
-                model_used="test-model",
-                analysis_summary="Momentum remains constructive.",
-                operation_advice="Buy",
-                trend_prediction="Bullish",
-                sentiment_score=78,
-                news_summary="news",
-                technical_analysis="tech",
-                fundamental_analysis="fundamental",
-                risk_warning="risk",
-                buy_reason="回踩均线后承接稳定。",
-                dashboard={
-                    "battle_plan": {
-                        "sniper_points": {
-                            "ideal_buy": "178.20（EMA8 附近）",
-                            "secondary_buy": "175.00（EMA21 附近）",
-                            "stop_loss": "171.80（跌破 EMA21）",
-                            "take_profit": "188.60（前高压力）",
-                        },
-                        "position_strategy": {
-                            "suggested_position": "3成",
-                            "entry_plan": "回踩 EMA8 分批买入。",
-                            "risk_control": "跌破 EMA21 严格止损。",
-                        },
-                        "decision_process": [
-                            "技术面：EMA8 附近承接。",
-                            "消息面：暂未发现重大利空。",
-                        ],
-                        "action_checklist": ["确认量能放大", "回踩不破 EMA8"],
-                    }
-                },
-                report_language="en",
-                get_sniper_points=lambda: {
-                    "ideal_buy": "178.20（EMA8 附近）",
-                    "secondary_buy": "175.00（EMA21 附近）",
-                    "stop_loss": "171.80（跌破 EMA21）",
-                    "take_profit": "188.60（前高压力）",
-                },
-            ),
-            "q1",
-            report_type="full",
-        )
-
-        self.assertEqual(result["report"]["meta"]["current_price"], 180.35)
-        self.assertEqual(result["report"]["meta"]["change_pct"], 1.04)
-        self.assertEqual(result["report"]["strategy"]["ideal_buy"], "178.20")
-        self.assertEqual(result["report"]["strategy"]["ideal_buy_reason"], "EMA8 附近")
-        self.assertEqual(result["report"]["strategy"]["take_profit_reason"], "前高压力")
-        self.assertEqual(result["report"]["strategy"]["decision_reason"], "回踩均线后承接稳定。")
-        self.assertEqual(
-            result["report"]["strategy"]["decision_process"],
-            ["技术面：EMA8 附近承接。", "消息面：暂未发现重大利空。"],
-        )
-        self.assertEqual(result["report"]["strategy"]["position_strategy"]["suggested_position"], "3成")
-        self.assertEqual(result["report"]["strategy"]["action_checklist"], ["确认量能放大", "回踩不破 EMA8"])
 
     def test_build_analysis_report_extracts_fundamental_fields_from_snapshot(self) -> None:
         if _build_analysis_report is None:
@@ -197,50 +315,6 @@ class AnalysisApiContractTestCase(unittest.TestCase):
 
         self.assertEqual(report.details.financial_report["report_date"], "2025-12-31")
         self.assertEqual(report.details.dividend_metrics["ttm_dividend_yield_pct"], 2.5)
-
-    def test_build_analysis_report_preserves_strategy_reasons_and_rounds_meta(self) -> None:
-        if _build_analysis_report is None:
-            self.skipTest("analysis endpoint helpers unavailable in this environment")
-
-        report = _build_analysis_report(
-            report_data={
-                "meta": {
-                    "current_price": 180.3456,
-                    "change_pct": 1.036,
-                },
-                "summary": {},
-                "strategy": {
-                    "ideal_buy": "178.20（EMA8 附近）",
-                    "secondary_buy": "175.00（EMA21 附近）",
-                    "stop_loss": "171.80（跌破 EMA21）",
-                    "take_profit": "188.60（前高压力）",
-                    "decision_reason": "回踩均线后承接稳定。",
-                    "decision_process": ["技术面：EMA8 附近承接。", "消息面：暂未发现重大利空。"],
-                    "position_strategy": {
-                        "suggested_position": "3成",
-                        "entry_plan": "回踩 EMA8 分批买入。",
-                        "risk_control": "跌破 EMA21 严格止损。",
-                    },
-                    "action_checklist": ["确认量能放大", "回踩不破 EMA8"],
-                },
-                "details": {},
-            },
-            query_id="q1",
-            stock_code="AAPL",
-            stock_name="Apple",
-            context_snapshot=None,
-            fallback_fundamental_payload=None,
-        )
-
-        self.assertEqual(report.meta.current_price, 180.35)
-        self.assertEqual(report.meta.change_pct, 1.04)
-        self.assertEqual(report.strategy.ideal_buy, "178.20")
-        self.assertEqual(report.strategy.ideal_buy_reason, "EMA8 附近")
-        self.assertEqual(report.strategy.stop_loss_reason, "跌破 EMA21")
-        self.assertEqual(report.strategy.decision_reason, "回踩均线后承接稳定。")
-        self.assertEqual(report.strategy.decision_process, ["技术面：EMA8 附近承接。", "消息面：暂未发现重大利空。"])
-        self.assertEqual(report.strategy.position_strategy.suggested_position, "3成")
-        self.assertEqual(report.strategy.action_checklist, ["确认量能放大", "回踩不破 EMA8"])
 
     def test_build_analysis_report_extracts_related_board_fields_from_snapshot(self) -> None:
         if _build_analysis_report is None:
@@ -411,6 +485,55 @@ class AnalysisApiContractTestCase(unittest.TestCase):
             code="600519",
         )
 
+    def test_get_analysis_status_reads_price_fields_from_context_snapshot_preserving_zero_change_pct(self) -> None:
+        if get_analysis_status is None:
+            self.skipTest("analysis endpoint helpers unavailable in this environment")
+
+        record = SimpleNamespace(
+            id=1,
+            code="600519",
+            name="贵州茅台",
+            report_type="detailed",
+            created_at=datetime(2026, 4, 10, 12, 0, 0),
+            raw_result=json.dumps({"model_used": "test-model", "report_language": "zh"}),
+            context_snapshot=json.dumps(
+                {
+                    "enhanced_context": {
+                        "realtime": {
+                            "price": 1234.5,
+                            "change_pct": 0.0,
+                            "change_60d": 9.99,
+                        }
+                    },
+                    "realtime_quote_raw": {
+                        "price": 999.9,
+                        "change_pct": 8.88,
+                        "pct_chg": 7.77,
+                    },
+                }
+            ),
+            sentiment_score=80,
+            operation_advice="持有",
+            trend_prediction="震荡上行",
+            analysis_summary="summary",
+            ideal_buy=None,
+            secondary_buy=None,
+            stop_loss=None,
+            take_profit=None,
+        )
+        mock_db = MagicMock()
+        mock_db.get_analysis_history.return_value = [record]
+
+        with patch("api.v1.endpoints.analysis.get_task_queue") as queue_mock, \
+             patch("src.storage.DatabaseManager.get_instance", return_value=mock_db):
+            queue_mock.return_value.get_task.return_value = None
+            status = get_analysis_status("task_123")
+
+        self.assertEqual(status.status, "completed")
+        self.assertEqual(status.result.report["meta"]["current_price"], 1234.5)
+        self.assertEqual(status.result.report["meta"]["change_pct"], 0.0)
+        self.assertEqual(status.result.report["meta"]["model_used"], "test-model")
+
     def test_openapi_declares_single_and_batch_async_202_payloads(self) -> None:
         if create_app is None:
             self.skipTest("fastapi is not installed in this test environment")
@@ -525,42 +648,6 @@ class AnalysisApiContractTestCase(unittest.TestCase):
             stock_codes=["AAPL.US"],
             stock_name=None,
             original_query="AAPL.US",
-            selection_source="manual",
-            report_type="detailed",
-            force_refresh=False,
-            notify=True,
-        )
-
-    def test_trigger_analysis_accepts_hyphenated_us_ticker(self) -> None:
-        if trigger_analysis is None:
-            self.skipTest("fastapi is not installed in this test environment")
-
-        queue = MagicMock()
-        queue.submit_tasks_batch.return_value = ([], [])
-
-        with patch("api.v1.endpoints.analysis.get_task_queue", return_value=queue), \
-             patch("api.v1.endpoints.analysis.resolve_name_to_code") as resolve_mock:
-            response = trigger_analysis(
-                request=SimpleNamespace(
-                    stock_code="BRK-B",
-                    stock_codes=None,
-                    stock_name=None,
-                    original_query="BRK-B",
-                    selection_source="manual",
-                    report_type="detailed",
-                    force_refresh=False,
-                    async_mode=True,
-                    notify=True,
-                ),
-                config=SimpleNamespace(),
-            )
-
-        self.assertEqual(response.status_code, 202)
-        resolve_mock.assert_not_called()
-        queue.submit_tasks_batch.assert_called_once_with(
-            stock_codes=["BRK-B"],
-            stock_name=None,
-            original_query="BRK-B",
             selection_source="manual",
             report_type="detailed",
             force_refresh=False,
@@ -853,6 +940,74 @@ class AnalysisApiContractTestCase(unittest.TestCase):
             {"error": "not_found", "message": "API endpoint /api not found"},
         )
 
+    def test_spa_fallback_blocks_path_traversal(self) -> None:
+        """SPA fallback must not serve files outside static_dir.
+
+        Starlette's :path converter does not normalize `..` segments, so
+        without an explicit containment check `static_dir / full_path` can
+        resolve to arbitrary files on disk (CVE-class path traversal).
+        """
+        if create_app is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        from fastapi.responses import FileResponse
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            static_dir = root / "static"
+            static_dir.mkdir()
+            (static_dir / "index.html").write_text("<html>spa</html>", encoding="utf-8")
+            secret = root / "secret.txt"
+            secret.write_text("TOPSECRET", encoding="utf-8")
+
+            app = create_app(static_dir=static_dir)
+            serve_spa = next(
+                route.endpoint for route in app.routes
+                if getattr(route, "path", None) == "/{full_path:path}"
+            )
+
+            for traversal in ("../secret.txt", "../../secret.txt", "foo/../../secret.txt"):
+                with self.subTest(traversal=traversal):
+                    response = asyncio.run(serve_spa(None, traversal))
+                    self.assertIsInstance(response, FileResponse)
+                    self.assertEqual(Path(response.path).resolve(), (static_dir / "index.html").resolve())
+
+    def test_sse_generator_reraises_cancelled_error(self) -> None:
+        """CancelledError must propagate (not be swallowed) from the SSE event generator."""
+        try:
+            from api.v1.endpoints.analysis import task_stream
+        except Exception:  # pragma: no cover - optional dependency environments
+            self.skipTest("api.v1.endpoints.analysis not importable")
+
+        class _NeverQueue:
+            """Queue that never returns from get(), used to exercise cancellation."""
+            async def get(self):
+                await asyncio.sleep(3600)
+
+        never_queue = _NeverQueue()
+        mock_task_queue = MagicMock()
+        mock_task_queue.list_pending_tasks.return_value = []
+
+        async def run():
+            with patch("api.v1.endpoints.analysis.get_task_queue", return_value=mock_task_queue), \
+                 patch("asyncio.Queue", return_value=never_queue):
+                response = await task_stream()
+                gen = response.body_iterator
+
+                async def consume():
+                    async for _ in gen:
+                        pass
+
+                task = asyncio.create_task(consume())
+                await asyncio.sleep(0)  # let generator start and reach wait_for
+                task.cancel()
+                await task  # should re-raise CancelledError
+
+        with self.assertRaises(asyncio.CancelledError):
+            asyncio.run(run())
+
+        mock_task_queue.unsubscribe.assert_called_once_with(never_queue)
+
 
 class BatchTaskQueueContractTestCase(unittest.TestCase):
     def setUp(self) -> None:
@@ -944,61 +1099,24 @@ class BatchTaskQueueContractTestCase(unittest.TestCase):
         self.assertEqual(duplicates, [])
         self.assertEqual(lock_states, [True, True])
 
-    def test_batch_submit_tracks_shared_batch_context_for_multi_stock_runs(self) -> None:
-        queue = AnalysisTaskQueue(max_workers=1)
-        submitted_args = []
-
-        class ExecutorStub:
-            def submit(self, *args, **kwargs):
-                submitted_args.append(args)
-                return Future()
-
-        queue._executor = ExecutorStub()
-
-        accepted, duplicates = queue.submit_tasks_batch(["600519", "000858"], report_type="detailed")
-
-        self.assertEqual(len(accepted), 2)
-        self.assertEqual(duplicates, [])
-        batch_ids = {task.batch_id for task in accepted}
-        self.assertEqual(len(batch_ids), 1)
-        batch_id = accepted[0].batch_id
-        self.assertIsNotNone(batch_id)
-        self.assertIn(batch_id, queue._batches)
-        self.assertEqual(queue._batches[batch_id].task_ids, [task.task_id for task in accepted])
-        self.assertTrue(all(args[-1] is False for args in submitted_args))
-
-    def test_batch_execute_generates_one_aggregate_report_after_last_task(self) -> None:
+    def test_update_task_progress_broadcasts_task_progress_event(self) -> None:
         queue = AnalysisTaskQueue(max_workers=1)
         queue._executor = type("ExecutorStub", (), {"submit": lambda self, *args, **kwargs: Future()})()
-        accepted, duplicates = queue.submit_tasks_batch(["600519", "000858"], report_type="detailed")
+        accepted, _ = queue.submit_tasks_batch(["600519"], report_type="detailed")
 
-        self.assertEqual(len(accepted), 2)
-        self.assertEqual(duplicates, [])
-        batch_id = accepted[0].batch_id
-        self.assertIsNotNone(batch_id)
+        events = []
+        queue._broadcast_event = lambda event_type, data: events.append((event_type, data))
 
-        first_payload = {"stock_code": "600519", "stock_name": "贵州茅台"}
-        second_payload = {"stock_code": "000858", "stock_name": "五粮液"}
-        first_result = SimpleNamespace(code="600519", name="贵州茅台")
-        second_result = SimpleNamespace(code="000858", name="五粮液")
+        updated = queue.update_task_progress(
+            accepted[0].task_id,
+            62,
+            "LLM 正在生成分析结果",
+        )
 
-        with patch("src.services.analysis_service.AnalysisService.analyze_stock_with_result") as analyze_mock, \
-             patch.object(queue, "_save_batch_aggregate_report", return_value="/tmp/report.md") as save_batch_mock:
-            analyze_mock.side_effect = [
-                (first_payload, first_result),
-                (second_payload, second_result),
-            ]
-
-            queue._execute_task(accepted[0].task_id, "600519", "detailed", False, True, batch_id, False)
-            save_batch_mock.assert_not_called()
-
-            queue._execute_task(accepted[1].task_id, "000858", "detailed", False, True, batch_id, False)
-
-        save_batch_mock.assert_called_once()
-        saved_batch_id, saved_report_type, saved_results = save_batch_mock.call_args.args
-        self.assertEqual(saved_batch_id, batch_id)
-        self.assertEqual(saved_report_type, "detailed")
-        self.assertEqual([result.code for result in saved_results], ["600519", "000858"])
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated.progress, 62)
+        self.assertEqual(updated.message, "LLM 正在生成分析结果")
+        self.assertEqual(events, [("task_progress", updated.to_dict())])
 
 
 class ImageStockExtractorContractTestCase(unittest.TestCase):

@@ -159,9 +159,15 @@ class PortfolioPositionItem(BaseModel):
     last_price: float
     market_value_base: float
     unrealized_pnl_base: float
+    unrealized_pnl_pct: Optional[float] = None
     valuation_currency: str
     market_value_base_reliable: bool = True
     unrealized_pnl_base_reliable: bool = True
+    price_source: str = "unknown"
+    price_provider: Optional[str] = None
+    price_date: Optional[str] = None
+    price_stale: bool = False
+    price_available: bool = True
 
 
 class PortfolioAccountSnapshot(BaseModel):

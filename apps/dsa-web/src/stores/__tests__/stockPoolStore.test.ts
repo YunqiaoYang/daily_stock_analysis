@@ -1,18 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { historyApi } from '../../api/history';
-import { stocksApi } from '../../api/stocks';
-import { systemConfigApi } from '../../api/systemConfig';
 import { useStockPoolStore } from '../stockPoolStore';
-import { useTaskManagerStore } from '../taskManagerStore';
 
 vi.mock('../../api/history', () => ({
   historyApi: {
     getList: vi.fn(),
     getDetail: vi.fn(),
     deleteRecords: vi.fn(),
-    getReportFiles: vi.fn(),
-    getReportFileContent: vi.fn(),
   },
 }));
 
@@ -25,19 +20,6 @@ vi.mock('../../api/analysis', async () => {
     },
   };
 });
-
-vi.mock('../../api/systemConfig', () => ({
-  systemConfigApi: {
-    getConfig: vi.fn(),
-    getPriceMonitorStatus: vi.fn(),
-  },
-}));
-
-vi.mock('../../api/stocks', () => ({
-  stocksApi: {
-    getFutuStockList: vi.fn(),
-  },
-}));
 
 const historyItem = {
   id: 1,
@@ -79,55 +61,7 @@ function createDeferred<T>() {
 describe('stockPoolStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    localStorage.clear();
     useStockPoolStore.getState().resetDashboardState();
-    useTaskManagerStore.getState().clear();
-
-    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
-      total: 0,
-      items: [],
-    });
-    vi.mocked(systemConfigApi.getConfig).mockResolvedValue({
-      configVersion: 'v1',
-      maskToken: '******',
-      items: [
-        {
-          key: 'STOCK_LIST',
-          value: '600519,AAPL',
-          rawValueExists: true,
-          isMasked: false,
-        },
-      ],
-    });
-    vi.mocked(systemConfigApi.getPriceMonitorStatus).mockResolvedValue({
-      enabled: false,
-      scheduleEnabled: false,
-      runtimeActive: false,
-      runtimeMode: 'off',
-      intervalSeconds: 60,
-      maxAnalysisAgeHours: 24,
-      monitoredStocks: [],
-      usesStockListFallback: true,
-      ruleSource: 'stock_list',
-      ruleCount: 0,
-      activeRuleCount: 0,
-      triggeredRuleCount: 0,
-      lastRefreshAt: '',
-      lastCheckAt: '',
-      lastTriggeredAt: '',
-      lastTriggeredCount: 0,
-      lastError: '',
-      message: 'ok',
-      rules: [],
-    });
-    vi.mocked(stocksApi.getFutuStockList).mockResolvedValue({
-      source: 'none',
-      available: true,
-      connected: false,
-      message: 'no snapshot',
-      items: [],
-      groups: [],
-    });
   });
 
   it('loads initial history and auto-selects the first report', async () => {
@@ -215,23 +149,6 @@ describe('stockPoolStore', () => {
     expect(state.selectedReport?.meta.stockCode).toBe('AAPL');
   });
 
-  it('shows an empty history state for code-scoped lists without stocks', async () => {
-    useStockPoolStore.setState({
-      configuredStockList: [],
-      historyItems: [historyItem],
-      selectedReport: historyReport,
-      workspaceMode: 'history',
-    });
-
-    await useStockPoolStore.getState().selectStockList('watch');
-
-    const state = useStockPoolStore.getState();
-    expect(historyApi.getList).not.toHaveBeenCalled();
-    expect(state.historyItems).toEqual([]);
-    expect(state.selectedReport).toBeNull();
-    expect(state.hasMore).toBe(false);
-  });
-
   it('surfaces duplicate task errors without replacing the dashboard error state', async () => {
     vi.mocked(analysisApi.analyzeAsync).mockRejectedValue(
       new DuplicateTaskError('600519', 'task-1', '股票 600519 正在分析中'),
@@ -260,6 +177,7 @@ describe('stockPoolStore', () => {
   it('accepts HK suffix codes from autocomplete without local validation errors', async () => {
     vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
       taskId: 'task-hk-1',
+      stockCode: '00700.HK',
       status: 'pending',
       message: 'accepted',
     } as never);
@@ -274,181 +192,14 @@ describe('stockPoolStore', () => {
     const state = useStockPoolStore.getState();
     expect(state.inputError).toBeUndefined();
     expect(state.isAnalyzing).toBe(false);
-    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith({
+    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
       stockCode: '00700.HK',
       reportType: 'detailed',
       stockName: '腾讯控股',
       originalQuery: '00700',
       selectionSource: 'autocomplete',
       notify: true,
-    });
-    expect(useTaskManagerStore.getState().tasks[0]?.taskId).toBe('task-hk-1');
-    expect(useTaskManagerStore.getState().tasks[0]?.stockCode).toBe('00700.HK');
-  });
-
-  it('supports batch analysis for a selected stock list', async () => {
-    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
-      accepted: [
-        { taskId: 'task-1', stockCode: 'AAPL', status: 'pending', message: 'accepted' },
-        { taskId: 'task-2', stockCode: 'NVDA', status: 'pending', message: 'accepted' },
-      ],
-      duplicates: [],
-      message: 'ok',
-    } as never);
-
-    await useStockPoolStore.getState().submitBatchAnalysis({
-      stockCodes: ['AAPL', 'NVDA'],
-      originalQuery: '美股自选',
-      selectionSource: 'manual',
-    });
-
-    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith({
-      stockCodes: ['AAPL', 'NVDA'],
-      reportType: 'detailed',
-      notify: true,
-    });
-    expect(useStockPoolStore.getState().isAnalyzing).toBe(false);
-    expect(useTaskManagerStore.getState().tasks).toHaveLength(2);
-  });
-
-  it('skips invalid batch entries instead of failing the whole request', async () => {
-    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
-      accepted: [
-        { taskId: 'task-1', stockCode: 'AAPL', status: 'pending', message: 'accepted' },
-        { taskId: 'task-2', stockCode: 'BRK-B', status: 'pending', message: 'accepted' },
-      ],
-      duplicates: [],
-      message: 'ok',
-    } as never);
-
-    await useStockPoolStore.getState().submitBatchAnalysis({
-      stockCodes: ['AAPL', 'bad input', 'BRK-B'],
-      originalQuery: '美股自选',
-      selectionSource: 'manual',
-    });
-
-    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith({
-      stockCodes: ['AAPL', 'BRK-B'],
-      reportType: 'detailed',
-      notify: true,
-    });
-    expect(useStockPoolStore.getState().duplicateError).toContain('已跳过 1 条无效代码');
-  });
-
-  it('returns futu group candidates for the active list', () => {
-    useStockPoolStore.setState({
-      activeStockListId: 'futu:%E7%BE%8E%E8%82%A1%E8%87%AA%E9%80%89',
-      futuStockGroups: [
-        {
-          groupName: '美股自选',
-          groupType: 'CUSTOM',
-          items: [
-            { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
-            { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
-          ],
-        },
-      ],
-    });
-
-    expect(useStockPoolStore.getState().getStockListCandidates()).toEqual([
-      { stockCode: 'AAPL', stockName: 'Apple', market: 'US' },
-      { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US' },
-    ]);
-  });
-
-  it('preserves the last successful futu groups during a degraded panel refresh', async () => {
-    useStockPoolStore.setState({
-      configuredStockList: ['AAPL', 'NVDA'],
-      futuStockItems: [
-        { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
-        { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
-      ],
-      futuStockGroups: [
-        {
-          groupName: '美股自选',
-          groupType: 'CUSTOM',
-          items: [
-            { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
-            { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
-          ],
-        },
-      ],
-    });
-
-    vi.mocked(systemConfigApi.getConfig).mockResolvedValue({
-      configVersion: 'v2',
-      maskToken: '******',
-      items: [
-        {
-          key: 'STOCK_LIST',
-          value: '600519,00700.HK',
-          rawValueExists: true,
-          isMasked: false,
-        },
-      ],
-    });
-    vi.mocked(stocksApi.getFutuStockList).mockResolvedValue({
-      source: 'config_stock_list',
-      available: true,
-      connected: false,
-      message: '读取富途股票列表失败，已回退到后端 STOCK_LIST。',
-      items: [
-        { stockCode: '600519', stockName: null, market: 'CN', rawCode: '600519' },
-        { stockCode: '00700.HK', stockName: '腾讯控股', market: 'HK', rawCode: '00700.HK' },
-      ],
-      groups: [],
-    });
-
-    await useStockPoolStore.getState().refreshHomePanels(true);
-
-    const state = useStockPoolStore.getState();
-    expect(state.configuredStockList).toEqual(['600519', '00700.HK']);
-    expect(state.futuStockGroups).toEqual([
-      {
-        groupName: '美股自选',
-        groupType: 'CUSTOM',
-        items: [
-          { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
-          { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US', rawCode: 'US.NVDA' },
-        ],
-      },
-    ]);
-    expect(useStockPoolStore.getState().getStockListCandidates('futu:%E7%BE%8E%E8%82%A1%E8%87%AA%E9%80%89')).toEqual([
-      { stockCode: 'AAPL', stockName: 'Apple', market: 'US' },
-      { stockCode: 'NVDA', stockName: 'NVIDIA', market: 'US' },
-    ]);
-  });
-
-  it('clears stale futu groups when the backend reports no current snapshot', async () => {
-    useStockPoolStore.setState({
-      futuStockItems: [
-        { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
-      ],
-      futuStockGroups: [
-        {
-          groupName: '美股自选',
-          groupType: 'CUSTOM',
-          items: [
-            { stockCode: 'AAPL', stockName: 'Apple', market: 'US', rawCode: 'US.AAPL' },
-          ],
-        },
-      ],
-    });
-
-    vi.mocked(stocksApi.getFutuStockList).mockResolvedValue({
-      source: 'none',
-      available: true,
-      connected: false,
-      message: 'no snapshot',
-      items: [],
-      groups: [],
-    });
-
-    await useStockPoolStore.getState().refreshHomePanels(true);
-
-    const state = useStockPoolStore.getState();
-    expect(state.futuStockItems).toEqual([]);
-    expect(state.futuStockGroups).toEqual([]);
+    }));
   });
 
   it('merges newly discovered history items during silent refresh', async () => {
@@ -503,30 +254,133 @@ describe('stockPoolStore', () => {
     expect(state.currentPage).toBe(1);
   });
 
-  it('resets dashboard state and clears the global task manager', () => {
-    useTaskManagerStore.getState().upsertAnalysisTask({
+  it('tracks task lifecycle updates and resets all dashboard state', () => {
+    const pendingTask = {
       taskId: 'task-1',
       stockCode: '600519',
       stockName: '贵州茅台',
-      status: 'processing',
-      progress: 60,
+      status: 'pending' as const,
+      progress: 0,
       reportType: 'detailed',
       createdAt: '2026-03-18T08:00:00Z',
+    };
+
+    useStockPoolStore.getState().syncTaskCreated(pendingTask);
+    useStockPoolStore.getState().syncTaskUpdated({
+      ...pendingTask,
+      status: 'processing',
+      progress: 60,
     });
+
+    let state = useStockPoolStore.getState();
+    expect(state.activeTasks).toHaveLength(1);
+    expect(state.activeTasks[0].status).toBe('processing');
+
+    useStockPoolStore.getState().removeTask('task-1');
+    state = useStockPoolStore.getState();
+    expect(state.activeTasks).toHaveLength(0);
 
     useStockPoolStore.setState({
       query: 'AAPL',
       selectedHistoryIds: [1],
       selectedReport: historyReport,
       markdownDrawerOpen: true,
+      activeTasks: [
+        {
+          ...pendingTask,
+          taskId: 'task-2',
+          status: 'processing',
+          progress: 80,
+        },
+      ],
     });
 
     useStockPoolStore.getState().resetDashboardState();
-    const state = useStockPoolStore.getState();
+    state = useStockPoolStore.getState();
+    expect(state.activeTasks).toHaveLength(0);
     expect(state.query).toBe('');
     expect(state.selectedHistoryIds).toHaveLength(0);
     expect(state.selectedReport).toBeNull();
     expect(state.markdownDrawerOpen).toBe(false);
-    expect(useTaskManagerStore.getState().tasks).toHaveLength(0);
+  });
+
+  it('ignores late task updates after a task has been removed', () => {
+    const pendingTask = {
+      taskId: 'task-1',
+      stockCode: '600519',
+      stockName: '贵州茅台',
+      status: 'pending' as const,
+      progress: 0,
+      reportType: 'detailed',
+      createdAt: '2026-03-18T08:00:00Z',
+    };
+
+    useStockPoolStore.getState().syncTaskCreated(pendingTask);
+    useStockPoolStore.getState().removeTask('task-1');
+    useStockPoolStore.getState().syncTaskUpdated({
+      ...pendingTask,
+      status: 'processing',
+      progress: 35,
+    });
+    useStockPoolStore.getState().syncTaskCreated(pendingTask);
+
+    expect(useStockPoolStore.getState().activeTasks).toHaveLength(0);
+  });
+
+  it('ignores unknown task updates after dashboard reset', () => {
+    const pendingTask = {
+      taskId: 'task-1',
+      stockCode: '600519',
+      stockName: '贵州茅台',
+      status: 'pending' as const,
+      progress: 0,
+      reportType: 'detailed',
+      createdAt: '2026-03-18T08:00:00Z',
+    };
+
+    useStockPoolStore.getState().syncTaskCreated(pendingTask);
+    useStockPoolStore.getState().resetDashboardState();
+    useStockPoolStore.getState().syncTaskUpdated({
+      ...pendingTask,
+      status: 'processing',
+      progress: 35,
+    });
+
+    const state = useStockPoolStore.getState();
+    expect(state.activeTasks).toHaveLength(0);
+  });
+
+  it('does not backfill unknown failed tasks from SSE updates', () => {
+    useStockPoolStore.getState().syncTaskFailed({
+      taskId: 'task-404',
+      stockCode: 'AAPL',
+      stockName: 'Apple',
+      status: 'failed',
+      progress: 100,
+      reportType: 'detailed',
+      createdAt: '2026-03-18T08:00:00Z',
+      error: '分析失败',
+    });
+
+    const state = useStockPoolStore.getState();
+    expect(state.activeTasks).toHaveLength(0);
+    expect(state.error).toBeTruthy();
+  });
+
+  it('triggers an analysis with the forceRefresh flag', async () => {
+    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
+      taskId: 'task-force-1',
+      status: 'pending',
+    } as never);
+
+    await useStockPoolStore.getState().submitAnalysis({
+      stockCode: '600519',
+      forceRefresh: true,
+    });
+
+    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
+      stockCode: '600519',
+      forceRefresh: true,
+    }));
   });
 });

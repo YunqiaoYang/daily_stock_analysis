@@ -46,9 +46,15 @@ export interface PortfolioPositionItem {
   lastPrice: number;
   marketValueBase: number;
   unrealizedPnlBase: number;
+  unrealizedPnlPct?: number | null;
   valuationCurrency: string;
   marketValueBaseReliable?: boolean;
   unrealizedPnlBaseReliable?: boolean;
+  priceSource?: 'realtime_quote' | 'history_close' | 'missing' | string;
+  priceProvider?: string | null;
+  priceDate?: string | null;
+  priceStale?: boolean;
+  priceAvailable?: boolean;
 }
 
 export interface PortfolioAccountSnapshot {

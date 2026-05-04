@@ -3,9 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analysisApi, DuplicateTaskError } from '../../api/analysis';
 import { historyApi } from '../../api/history';
-import { stocksApi } from '../../api/stocks';
-import { systemConfigApi } from '../../api/systemConfig';
-import { useStockPoolStore, useTaskManagerStore } from '../../stores';
+import { useStockPoolStore } from '../../stores';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import HomePage from '../HomePage';
 
@@ -26,106 +24,6 @@ vi.mock('../../api/history', () => ({
     deleteRecords: vi.fn(),
     getNews: vi.fn().mockResolvedValue({ total: 0, items: [] }),
     getMarkdown: vi.fn().mockResolvedValue('# report'),
-    getReportFiles: vi.fn().mockResolvedValue({ total: 0, items: [] }),
-    getReportFileContent: vi.fn(),
-  },
-}));
-
-vi.mock('../../api/systemConfig', () => ({
-  systemConfigApi: {
-    getConfig: vi.fn().mockResolvedValue({
-      configVersion: 'v1',
-      maskToken: '******',
-      items: [
-        {
-          key: 'STOCK_LIST',
-          value: '600519,AAPL,00700.HK',
-          rawValueExists: true,
-          isMasked: false,
-        },
-      ],
-    }),
-    getPriceMonitorStatus: vi.fn().mockResolvedValue({
-      enabled: true,
-      scheduleEnabled: true,
-      runtimeActive: true,
-      runtimeMode: 'price_monitor_only',
-      intervalSeconds: 60,
-      maxAnalysisAgeHours: 24,
-      monitoredStocks: ['AAPL', '00700.HK'],
-      usesStockListFallback: false,
-      ruleSource: 'runtime',
-      ruleCount: 2,
-      activeRuleCount: 1,
-      triggeredRuleCount: 1,
-      lastRefreshAt: '2026-04-20T23:30:00Z',
-      lastCheckAt: '2026-04-20T23:30:00Z',
-      lastTriggeredAt: '2026-04-20T23:30:00Z',
-      lastTriggeredCount: 1,
-      lastError: '',
-      message: 'ok',
-      rules: [
-        {
-          stockCode: 'AAPL',
-          pointKey: 'take_profit',
-          pointLabel: '止盈位',
-          signalType: 'take_profit',
-          direction: 'above',
-          directionLabel: '向上触发',
-          price: 210,
-          status: 'triggered',
-          description: '已命中止盈位',
-          analysisTime: '2026-04-20T23:00:00Z',
-          referencePrice: 211,
-          queryId: 'q-1',
-        },
-      ],
-    }),
-  },
-}));
-
-vi.mock('../../api/stocks', () => ({
-  stocksApi: {
-    getFutuStockList: vi.fn().mockResolvedValue({
-      source: 'futu_watchlist',
-      available: true,
-      connected: true,
-      message: 'ok',
-      items: [
-        {
-          stockCode: '00700.HK',
-          stockName: '腾讯控股',
-          market: 'HK',
-          rawCode: 'HK.00700',
-        },
-        {
-          stockCode: 'AAPL',
-          stockName: 'Apple',
-          market: 'US',
-          rawCode: 'US.AAPL',
-        },
-      ],
-      groups: [
-        {
-          groupName: '美股自选',
-          groupType: 'CUSTOM',
-          items: [
-            {
-              stockCode: 'AAPL',
-              stockName: 'Apple',
-              market: 'US',
-              rawCode: 'US.AAPL',
-            },
-            {
-              stockCode: 'NVDA',
-              stockName: 'NVIDIA',
-              market: 'US',
-              rawCode: 'US.NVDA',
-            },
-          ],
-        },
-      ],
-    }),
   },
 }));
 
@@ -138,6 +36,10 @@ vi.mock('../../api/analysis', async () => {
     },
   };
 });
+
+vi.mock('../../hooks/useTaskStream', () => ({
+  useTaskStream: vi.fn(),
+}));
 
 const historyItem = {
   id: 1,
@@ -171,9 +73,7 @@ describe('HomePage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     navigateMock.mockReset();
-    localStorage.clear();
     useStockPoolStore.getState().resetDashboardState();
-    useTaskManagerStore.getState().clear();
   });
 
   it('renders the dashboard workspace and auto-loads the first report', async () => {
@@ -203,18 +103,6 @@ describe('HomePage', () => {
     expect(dashboard.querySelector('.flex-1.flex.min-h-0.overflow-hidden')).toBeTruthy();
     expect(screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL')).toBeInTheDocument();
     expect(await screen.findByText('趋势维持强势')).toBeInTheDocument();
-    expect(await screen.findByText('股票列表')).toBeInTheDocument();
-    expect(await screen.findByText('可立刻操作')).toBeInTheDocument();
-    expect(await screen.findByText('日志文件')).toBeInTheDocument();
-    const topPanels = screen.getByTestId('home-top-panels');
-    expect(topPanels.className).toContain('grid-flow-col');
-    expect(topPanels.className).toContain('auto-rows-[18rem]');
-    expect(topPanels.className).toContain('overflow-x-auto');
-    expect(topPanels.className).toContain('xl:grid-flow-row');
-    expect(topPanels.className).toContain('xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,1.05fr)]');
-    expect(screen.getByText('股票列表').closest('aside')?.className).toContain('h-full');
-    expect(screen.getByText('可立刻操作').closest('aside')?.className).toContain('min-h-0');
-    expect(screen.getByText('日志文件').closest('aside')?.className).toContain('overflow-hidden');
     expect(
       screen.getByRole('button', {
         name: getReportText(normalizeReportLanguage(historyReport.meta.reportLanguage)).fullReport,
@@ -238,7 +126,7 @@ describe('HomePage', () => {
 
     expect(await screen.findByText('开始分析')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '开始分析', level: 3 })).toBeInTheDocument();
-    expect(screen.getByText('输入股票代码进行分析，或切换股票列表后一键批量提交分析。')).toBeInTheDocument();
+    expect(screen.getByText('输入股票代码进行分析，或从左侧选择历史报告查看。')).toBeInTheDocument();
     expect(screen.getByText('暂无历史分析记录')).toBeInTheDocument();
   });
 
@@ -354,7 +242,7 @@ describe('HomePage', () => {
     });
   });
 
-  it('renders active task panel content from the global task manager', async () => {
+  it('renders active task panel content from dashboard state', async () => {
     vi.mocked(historyApi.getList).mockResolvedValue({
       total: 0,
       page: 1,
@@ -362,15 +250,19 @@ describe('HomePage', () => {
       items: [],
     });
 
-    useTaskManagerStore.getState().upsertAnalysisTask({
-      taskId: 'task-1',
-      stockCode: '600519',
-      stockName: '贵州茅台',
-      status: 'processing',
-      progress: 45,
-      message: '正在抓取最新行情',
-      reportType: 'detailed',
-      createdAt: '2026-03-18T08:00:00Z',
+    useStockPoolStore.setState({
+      activeTasks: [
+        {
+          taskId: 'task-1',
+          stockCode: '600519',
+          stockName: '贵州茅台',
+          status: 'processing',
+          progress: 45,
+          message: '正在抓取最新行情',
+          reportType: 'detailed',
+          createdAt: '2026-03-18T08:00:00Z',
+        },
+      ],
     });
 
     render(
@@ -383,139 +275,17 @@ describe('HomePage', () => {
     expect(screen.getByText('正在抓取最新行情')).toBeInTheDocument();
   });
 
-  it('loads home workspace side panels for stock lists, monitor signals, and report files', async () => {
+  it('triggers reanalyze for the current report even if the search input has other text', async () => {
     vi.mocked(historyApi.getList).mockResolvedValue({
-      total: 0,
-      page: 1,
-      limit: 20,
-      items: [],
-    });
-    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
       total: 1,
-      items: [
-        {
-          filename: 'report_20260420_2325.md',
-          title: '分析报告 20260420 2325',
-          fileSize: 1024,
-          updatedAt: '2026-04-20T23:25:00Z',
-          preview: '完整日报内容',
-        },
-      ],
-    });
-
-    render(
-      <MemoryRouter>
-        <HomePage />
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByText('自选股')).toBeInTheDocument();
-    expect(await screen.findByText('美股自选')).toBeInTheDocument();
-    expect(await screen.findByText('AAPL')).toBeInTheDocument();
-    expect(await screen.findByText('report_20260420_2325.md')).toBeInTheDocument();
-    expect(systemConfigApi.getConfig).toHaveBeenCalledTimes(1);
-    expect(systemConfigApi.getPriceMonitorStatus).toHaveBeenCalledTimes(1);
-    expect(stocksApi.getFutuStockList).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps long home side-panel lists inside fixed-height scroll areas', async () => {
-    vi.mocked(historyApi.getList).mockResolvedValue({
-      total: 0,
       page: 1,
       limit: 20,
-      items: [],
+      items: [historyItem],
     });
-    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
-      total: 24,
-      items: Array.from({ length: 24 }, (_, index) => ({
-        filename: `report_20260420_${String(index).padStart(2, '0')}.md`,
-        title: `分析报告 ${index}`,
-        fileSize: 1024 + index,
-        updatedAt: '2026-04-20T23:25:00Z',
-        preview: `完整日报内容 ${index}`,
-      })),
-    });
-    vi.mocked(systemConfigApi.getPriceMonitorStatus).mockResolvedValue({
-      enabled: true,
-      scheduleEnabled: true,
-      runtimeActive: true,
-      runtimeMode: 'price_monitor_only',
-      intervalSeconds: 60,
-      maxAnalysisAgeHours: 24,
-      monitoredStocks: ['AAPL', 'NVDA'],
-      usesStockListFallback: false,
-      ruleSource: 'runtime',
-      ruleCount: 16,
-      activeRuleCount: 16,
-      triggeredRuleCount: 8,
-      lastRefreshAt: '2026-04-20T23:30:00Z',
-      lastCheckAt: '2026-04-20T23:30:00Z',
-      lastTriggeredAt: '2026-04-20T23:30:00Z',
-      lastTriggeredCount: 8,
-      lastError: '',
-      message: 'ok',
-      rules: Array.from({ length: 16 }, (_, index) => ({
-        stockCode: index % 2 === 0 ? 'AAPL' : 'NVDA',
-        pointKey: `take_profit_${index}`,
-        pointLabel: '止盈位',
-        signalType: 'take_profit' as const,
-        direction: 'above' as const,
-        directionLabel: '向上触发',
-        price: 210 + index,
-        status: index % 2 === 0 ? 'triggered' as const : 'active' as const,
-        description: `第 ${index} 条监控信号`,
-        analysisTime: '2026-04-20T23:00:00Z',
-        referencePrice: 211 + index,
-        queryId: `q-${index}`,
-      })),
-    });
-
-    render(
-      <MemoryRouter>
-        <HomePage />
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByText('report_20260420_23.md')).toBeInTheDocument();
-    expect(await screen.findByText('第 14 条监控信号')).toBeInTheDocument();
-    expect(screen.getByText('开始分析')).toBeInTheDocument();
-
-    const topPanels = screen.getByTestId('home-top-panels');
-    expect(topPanels.className).toContain('auto-rows-[18rem]');
-
-    for (const panelTitle of ['股票列表', '可立刻操作', '日志文件']) {
-      const panel = screen.getByText(panelTitle).closest('aside');
-      expect(panel).toBeTruthy();
-      expect(panel?.className).toContain('h-full');
-      expect(panel?.className).toContain('min-h-0');
-      expect(panel?.className).toContain('overflow-hidden');
-    }
-
-    for (const testId of [
-      'home-stock-list-panel-scroll',
-      'home-actionable-panel-scroll',
-      'home-report-file-panel-scroll',
-    ]) {
-      const scrollViewport = screen.getByTestId(testId);
-      expect(scrollViewport.className).toContain('h-full');
-      expect(scrollViewport.className).toContain('overflow-y-auto');
-    }
-  });
-
-  it('supports one-click analysis for the currently selected stock list', async () => {
-    vi.mocked(historyApi.getList).mockResolvedValue({
-      total: 0,
-      page: 1,
-      limit: 20,
-      items: [],
-    });
+    vi.mocked(historyApi.getDetail).mockResolvedValue(historyReport);
     vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
-      accepted: [
-        { taskId: 'task-1', stockCode: 'AAPL', status: 'pending', message: 'accepted' },
-        { taskId: 'task-2', stockCode: 'NVDA', status: 'pending', message: 'accepted' },
-      ],
-      duplicates: [],
-      message: 'ok',
+      taskId: 'task-re-1',
+      status: 'pending',
     });
 
     render(
@@ -524,92 +294,22 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const futuGroupLabel = await screen.findByText('美股自选');
-    const futuGroupButton = futuGroupLabel.closest('button');
-    expect(futuGroupButton).toBeTruthy();
-    fireEvent.click(futuGroupButton as HTMLButtonElement);
-    fireEvent.click(await screen.findByRole('button', { name: '一键分析 美股自选' }));
+    // Wait for the report to load
+    await screen.findByText('趋势维持强势');
 
-    await waitFor(() => {
-      expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
-        stockCodes: ['AAPL', 'NVDA'],
-      }));
-    });
-  });
+    // Type something else in the search box
+    const input = screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    fireEvent.change(input, { target: { value: 'AAPL' } });
 
-  it('supports selecting part of a stock list before analysis', async () => {
-    vi.mocked(historyApi.getList).mockResolvedValue({
-      total: 0,
-      page: 1,
-      limit: 20,
-      items: [],
-    });
-    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
-      accepted: [
-        { taskId: 'task-1', stockCode: 'NVDA', status: 'pending', message: 'accepted' },
-      ],
-      duplicates: [],
-      message: 'ok',
-    });
+    // Click "Reanalyze"
+    const reanalyzeButton = screen.getByRole('button', { name: '重新分析' });
+    fireEvent.click(reanalyzeButton);
 
-    render(
-      <MemoryRouter>
-        <HomePage />
-      </MemoryRouter>,
-    );
-
-    const futuGroupLabel = await screen.findByText('美股自选');
-    const futuGroupButton = futuGroupLabel.closest('button');
-    expect(futuGroupButton).toBeTruthy();
-    fireEvent.click(futuGroupButton as HTMLButtonElement);
-    fireEvent.click(await screen.findByRole('button', { name: '选择后分析' }));
-
-    expect(await screen.findByText('当前列表共 2 只股票')).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText('Apple · AAPL'));
-    fireEvent.click(screen.getByRole('button', { name: '分析选中 (1)' }));
-
-    await waitFor(() => {
-      expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
-        stockCodes: ['NVDA'],
-      }));
-    });
-  });
-
-  it('opens the log viewer page in a new tab when clicking a log file', async () => {
-    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
-    vi.mocked(historyApi.getList).mockResolvedValue({
-      total: 0,
-      page: 1,
-      limit: 20,
-      items: [],
-    });
-    vi.mocked(historyApi.getReportFiles).mockResolvedValue({
-      total: 1,
-      items: [
-        {
-          filename: 'report_20260420_2325.md',
-          title: '分析报告 20260420 2325',
-          fileSize: 1024,
-          updatedAt: '2026-04-20T23:25:00Z',
-          preview: '完整日报内容',
-        },
-      ],
-    });
-
-    render(
-      <MemoryRouter>
-        <HomePage />
-      </MemoryRouter>,
-    );
-
-    fireEvent.click(await screen.findByText('report_20260420_2325.md'));
-
-    expect(historyApi.getReportFileContent).not.toHaveBeenCalled();
-    expect(openSpy).toHaveBeenCalledWith(
-      expect.stringContaining('/logs/report_20260420_2325.md'),
-      '_blank',
-      'noopener,noreferrer',
-    );
-    openSpy.mockRestore();
+    // Verify that analyzeAsync is called with the report's stock code, not the search box text
+    expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
+      stockCode: '600519',
+      originalQuery: '600519',
+      forceRefresh: true,
+    }));
   });
 });

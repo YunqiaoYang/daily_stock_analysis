@@ -27,12 +27,14 @@ export interface BacktestRunResponse {
 export interface BacktestResultItem {
   analysisHistoryId: number;
   code: string;
+  stockName?: string;
   analysisDate?: string;
   evalWindowDays: number;
   engineVersion: string;
   evalStatus: string;
   evaluatedAt?: string;
   operationAdvice?: string;
+  trendPrediction?: string;
   positionRecommendation?: string;
   analysisMode?: string;
   primarySkillId?: string;
@@ -47,6 +49,8 @@ export interface BacktestResultItem {
   maxHigh?: number;
   minLow?: number;
   stockReturnPct?: number;
+  actualReturnPct?: number;
+  actualMovement?: string;
   directionExpected?: string;
   directionCorrect?: boolean;
   outcome?: string;

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from typing import Optional, Union
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -26,6 +27,20 @@ from src.storage import DatabaseManager
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _validate_analysis_date_range(
+    analysis_date_from: Optional[date],
+    analysis_date_to: Optional[date],
+) -> None:
+    if analysis_date_from and analysis_date_to and analysis_date_from > analysis_date_to:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_params",
+                "message": "analysis_date_from cannot be after analysis_date_to",
+            },
+        )
 
 
 @router.post(
@@ -113,12 +128,14 @@ def get_backtest_results(
     eval_status: Optional[str] = Query(None, description="评估状态过滤：completed/insufficient_data/error"),
     outcome: Optional[str] = Query(None, description="结果过滤：win/loss/neutral"),
     skill_id: Optional[str] = Query(None, description="Skill ID 过滤"),
-    days: Optional[int] = Query(None, ge=1, le=3650, description="仅返回最近 N 天评估结果"),
+    days: Optional[int] = Query(None, ge=1, le=3650, description="仅返回最近 N 天评估结果"),    analysis_date_from: Optional[date] = Query(None, description="分析日期起始（含）"),
+    analysis_date_to: Optional[date] = Query(None, description="分析日期结束（含）"),
     page: int = Query(1, ge=1, description="页码"),
     limit: int = Query(20, ge=1, le=200, description="每页数量"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> BacktestResultsResponse:
     try:
+        _validate_analysis_date_range(analysis_date_from, analysis_date_to)
         service = BacktestService(db_manager)
         data = service.get_recent_evaluations(
             code=code,
@@ -129,6 +146,8 @@ def get_backtest_results(
             days=days,
             limit=limit,
             page=page,
+            analysis_date_from=analysis_date_from,
+            analysis_date_to=analysis_date_to,
         )
         items = [BacktestResultItem(**item) for item in data.get("items", [])]
         return BacktestResultsResponse(
@@ -137,6 +156,8 @@ def get_backtest_results(
             limit=limit,
             items=items,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(f"查询回测结果失败: {exc}", exc_info=True)
         raise HTTPException(
@@ -191,17 +212,31 @@ def get_skill_performance(
 )
 def get_overall_performance(
     eval_window_days: Optional[int] = Query(None, ge=1, le=120, description="评估窗口过滤"),
+    analysis_date_from: Optional[date] = Query(None, description="分析日期起始（含）"),
+    analysis_date_to: Optional[date] = Query(None, description="分析日期结束（含）"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> PerformanceMetrics:
     try:
+        _validate_analysis_date_range(analysis_date_from, analysis_date_to)
         service = BacktestService(db_manager)
-        summary = service.get_summary(scope="overall", code=None, eval_window_days=eval_window_days)
+        summary = service.get_summary(
+            scope="overall",
+            code=None,
+            eval_window_days=eval_window_days,
+            analysis_date_from=analysis_date_from,
+            analysis_date_to=analysis_date_to,
+        )
         if summary is None:
             raise HTTPException(
                 status_code=404,
                 detail={"error": "not_found", "message": "未找到整体回测汇总"},
             )
         return PerformanceMetrics(**summary)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "invalid_params", "message": str(exc)},
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -225,17 +260,31 @@ def get_overall_performance(
 def get_stock_performance(
     code: str,
     eval_window_days: Optional[int] = Query(None, ge=1, le=120, description="评估窗口过滤"),
+    analysis_date_from: Optional[date] = Query(None, description="分析日期起始（含）"),
+    analysis_date_to: Optional[date] = Query(None, description="分析日期结束（含）"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> PerformanceMetrics:
     try:
+        _validate_analysis_date_range(analysis_date_from, analysis_date_to)
         service = BacktestService(db_manager)
-        summary = service.get_summary(scope="stock", code=code, eval_window_days=eval_window_days)
+        summary = service.get_summary(
+            scope="stock",
+            code=code,
+            eval_window_days=eval_window_days,
+            analysis_date_from=analysis_date_from,
+            analysis_date_to=analysis_date_to,
+        )
         if summary is None:
             raise HTTPException(
                 status_code=404,
                 detail={"error": "not_found", "message": f"未找到 {code} 的回测汇总"},
             )
         return PerformanceMetrics(**summary)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "invalid_params", "message": str(exc)},
+        )
     except HTTPException:
         raise
     except Exception as exc:

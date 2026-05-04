@@ -103,6 +103,7 @@ class RealtimeSource(Enum):
     FUTU = "futu"                   # 富途 OpenD（港股全权限实时）
     YFINANCE = "yfinance"           # Yahoo Finance（美股主要数据源）
     STOOQ = "stooq"                 # Stooq 美股兜底
+    LONGBRIDGE = "longbridge"       # 长桥（美股/港股兜底）
     FALLBACK = "fallback"           # 降级兜底
 
 

@@ -7,7 +7,6 @@ import type {
   BacktestResultItem,
   PerformanceMetrics,
 } from '../types/backtest';
-import type { OperationTaskAccepted } from '../types/taskManager';
 
 // ============ API ============
 
@@ -15,11 +14,10 @@ export const backtestApi = {
   /**
    * Trigger backtest evaluation
    */
-  run: async (params: BacktestRunRequest = {}): Promise<BacktestRunResponse | OperationTaskAccepted> => {
+  run: async (params: BacktestRunRequest = {}): Promise<BacktestRunResponse> => {
     const requestData: Record<string, unknown> = {};
     if (params.code) requestData.code = params.code;
     if (params.force) requestData.force = params.force;
-    if (params.asyncMode) requestData.async_mode = params.asyncMode;
     if (params.evalWindowDays) requestData.eval_window_days = params.evalWindowDays;
     if (params.minAgeDays != null) requestData.min_age_days = params.minAgeDays;
     if (params.limit) requestData.limit = params.limit;
@@ -37,22 +35,18 @@ export const backtestApi = {
   getResults: async (params: {
     code?: string;
     evalWindowDays?: number;
-    evalStatus?: string;
-    outcome?: string;
-    skillId?: string;
-    days?: number;
+    analysisDateFrom?: string;
+    analysisDateTo?: string;
     page?: number;
     limit?: number;
   } = {}): Promise<BacktestResultsResponse> => {
-    const { code, evalWindowDays, evalStatus, outcome, skillId, days, page = 1, limit = 20 } = params;
+    const { code, evalWindowDays, analysisDateFrom, analysisDateTo, page = 1, limit = 20 } = params;
 
     const queryParams: Record<string, string | number> = { page, limit };
     if (code) queryParams.code = code;
     if (evalWindowDays) queryParams.eval_window_days = evalWindowDays;
-    if (evalStatus) queryParams.eval_status = evalStatus;
-    if (outcome) queryParams.outcome = outcome;
-    if (skillId) queryParams.skill_id = skillId;
-    if (days) queryParams.days = days;
+    if (analysisDateFrom) queryParams.analysis_date_from = analysisDateFrom;
+    if (analysisDateTo) queryParams.analysis_date_to = analysisDateTo;
 
     const response = await apiClient.get<Record<string, unknown>>(
       '/api/v1/backtest/results',
@@ -71,13 +65,19 @@ export const backtestApi = {
   /**
    * Get overall performance metrics
    */
-  getOverallPerformance: async (evalWindowDays?: number): Promise<PerformanceMetrics | null> => {
+  getOverallPerformance: async (params: {
+    evalWindowDays?: number;
+    analysisDateFrom?: string;
+    analysisDateTo?: string;
+  } = {}): Promise<PerformanceMetrics | null> => {
     try {
-      const params: Record<string, number> = {};
-      if (evalWindowDays) params.eval_window_days = evalWindowDays;
+      const queryParams: Record<string, string | number> = {};
+      if (params.evalWindowDays) queryParams.eval_window_days = params.evalWindowDays;
+      if (params.analysisDateFrom) queryParams.analysis_date_from = params.analysisDateFrom;
+      if (params.analysisDateTo) queryParams.analysis_date_to = params.analysisDateTo;
       const response = await apiClient.get<Record<string, unknown>>(
         '/api/v1/backtest/performance',
-        { params },
+        { params: queryParams },
       );
       return toCamelCase<PerformanceMetrics>(response.data);
     } catch (err: unknown) {
@@ -92,34 +92,19 @@ export const backtestApi = {
   /**
    * Get per-stock performance metrics
    */
-  getStockPerformance: async (code: string, evalWindowDays?: number): Promise<PerformanceMetrics | null> => {
+  getStockPerformance: async (code: string, params: {
+    evalWindowDays?: number;
+    analysisDateFrom?: string;
+    analysisDateTo?: string;
+  } = {}): Promise<PerformanceMetrics | null> => {
     try {
-      const params: Record<string, number> = {};
-      if (evalWindowDays) params.eval_window_days = evalWindowDays;
+      const queryParams: Record<string, string | number> = {};
+      if (params.evalWindowDays) queryParams.eval_window_days = params.evalWindowDays;
+      if (params.analysisDateFrom) queryParams.analysis_date_from = params.analysisDateFrom;
+      if (params.analysisDateTo) queryParams.analysis_date_to = params.analysisDateTo;
       const response = await apiClient.get<Record<string, unknown>>(
         `/api/v1/backtest/performance/${encodeURIComponent(code)}`,
-        { params },
-      );
-      return toCamelCase<PerformanceMetrics>(response.data);
-    } catch (err: unknown) {
-      if (err && typeof err === 'object' && 'response' in err) {
-        const axiosErr = err as { response?: { status?: number } };
-        if (axiosErr.response?.status === 404) return null;
-      }
-      throw err;
-    }
-  },
-
-  /**
-   * Get per-skill performance metrics
-   */
-  getSkillPerformance: async (skillId: string, evalWindowDays?: number): Promise<PerformanceMetrics | null> => {
-    try {
-      const params: Record<string, number> = {};
-      if (evalWindowDays) params.eval_window_days = evalWindowDays;
-      const response = await apiClient.get<Record<string, unknown>>(
-        `/api/v1/backtest/performance/skills/${encodeURIComponent(skillId)}`,
-        { params },
+        { params: queryParams },
       );
       return toCamelCase<PerformanceMetrics>(response.data);
     } catch (err: unknown) {
