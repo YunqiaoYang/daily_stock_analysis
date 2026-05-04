@@ -196,8 +196,6 @@ class NotificationService(
 
         return normalize_report_language(getattr(get_config(), "report_language", "zh"))
 
-    def _get_labels(self, payload: Optional[Any] = None) -> Dict[str, str]:
-        return get_report_labels(self._get_report_language(payload))
 
     def _get_display_name(self, result: AnalysisResult, language: Optional[str] = None) -> str:
         report_language = normalize_report_language(language or self._get_report_language(result))
@@ -239,6 +237,22 @@ class NotificationService(
             return clean_name
         connector = f" ({clean_code})" if spaced else f"({clean_code})"
         return f"{clean_name}{connector}"
+
+    @staticmethod
+    def _is_placeholder_metric(value: Any) -> bool:
+        if value is None:
+            return True
+        text = str(value).strip().lower()
+        return text in {"", "-", "n/a", "na", "none", "null", "未知", "待补充"}
+
+    @classmethod
+    def _format_metric_value(cls, value: Any, suffix: str = "") -> str:
+        if cls._is_placeholder_metric(value):
+            return "N/A"
+        text = str(value).strip()
+        if suffix and not text.endswith(suffix):
+            return f"{text}{suffix}"
+        return text
 
     @staticmethod
     def _get_market_label(code: str, report_language: str) -> str:
@@ -517,6 +531,27 @@ class NotificationService(
                 deduped.append(part)
             return "；".join(deduped)
         return cls._format_report_item(value)
+
+    @staticmethod
+    def _format_news_evidence_item(item: Any) -> str:
+        """Format one structured news evidence item for Markdown reports."""
+        if not isinstance(item, dict):
+            return NotificationService._format_report_item(item)
+
+        title = str(item.get("title") or "").strip()
+        snippet = str(item.get("snippet") or "").strip()
+        source = str(item.get("source") or "").strip()
+        published_date = str(item.get("published_date") or item.get("date") or "").strip()
+        url = str(item.get("url") or "").strip()
+
+        prefix_parts = [part for part in (published_date, source) if part]
+        prefix = f"{' | '.join(prefix_parts)} | " if prefix_parts else ""
+        text = f"{prefix}{title}".strip()
+        if snippet:
+            text = f"{text}: {snippet[:180]}"
+        if url:
+            text = f"{text} ({url})"
+        return text.strip()
 
     @staticmethod
     def _build_default_position_advice(result: AnalysisResult, report_language: str) -> Dict[str, str]:
@@ -1311,7 +1346,7 @@ class NotificationService(
         # 逐个股票的决策仪表盘（Issue #262: summary_only 时跳过详情）
         if not self._report_summary_only:
             for result in sorted_results:
-                signal_text, signal_emoji, signal_tag = self._get_signal_level(result)
+                signal_text, signal_emoji, _ = self._get_signal_level(result)
                 dashboard = result.dashboard if hasattr(result, 'dashboard') and result.dashboard else {}
                 
                 # 股票名称（优先使用 dashboard 或 result 中的名称，转义 *ST 等特殊字符）
@@ -1377,6 +1412,15 @@ class NotificationService(
                     if latest_news:
                         report_lines.append("")
                         report_lines.append(f"**📢 {labels['latest_news_label']}**: {latest_news}")
+                    news_items = intel.get('news_items', []) if isinstance(intel, dict) else []
+                    if news_items:
+                        evidence_label = "News Evidence" if report_language == "en" else "新闻证据"
+                        report_lines.append("")
+                        report_lines.append(f"**🧾 {evidence_label}**:")
+                        for item in news_items[:5]:
+                            formatted_item = self._format_news_evidence_item(item)
+                            if formatted_item:
+                                report_lines.append(f"- {formatted_item}")
                     report_lines.append("")
                 
                 # ========== 核心结论 ==========
@@ -1472,9 +1516,11 @@ class NotificationService(
                             ])
                     # 量能分析
                     if vol_data:
+                        volume_ratio_display = self._format_metric_value(vol_data.get('volume_ratio'))
+                        turnover_rate_display = self._format_metric_value(vol_data.get('turnover_rate'), "%")
                         report_lines.extend([
-                            f"**{labels['volume_label']}**: {labels['volume_ratio_label']} {vol_data.get('volume_ratio', 'N/A')} ({vol_data.get('volume_status', '')}) | "
-                            f"{labels['turnover_rate_label']} {vol_data.get('turnover_rate', 'N/A')}%",
+                            f"**{labels['volume_label']}**: {labels['volume_ratio_label']} {volume_ratio_display} ({vol_data.get('volume_status', '')}) | "
+                            f"{labels['turnover_rate_label']} {turnover_rate_display}",
                             f"💡 *{vol_data.get('volume_meaning', '')}*",
                             "",
                         ])
@@ -1552,6 +1598,24 @@ class NotificationService(
                         ])
                         for reason in battle_plan_reasons:
                             report_lines.append(f"- {reason}")
+                        report_lines.append("")
+                    strategy_payload = extract_strategy_payload(
+                        {
+                            "dashboard": getattr(result, "dashboard", None),
+                            "buy_reason": getattr(result, "buy_reason", None),
+                            "report_language": report_language,
+                            "current_price": getattr(result, "current_price", None),
+                        }
+                    )
+                    decision_process = strategy_payload.get("decision_process") or []
+                    if decision_process:
+                        process_heading = "Decision Process" if report_language == "en" else "决策过程"
+                        report_lines.extend([
+                            f"**🔎 {process_heading}**",
+                            "",
+                        ])
+                        for step in decision_process[:5]:
+                            report_lines.append(f"- {step}")
                         report_lines.append("")
                     # 检查清单
                     if checklist:
@@ -1780,81 +1844,6 @@ class NotificationService(
 
         return content
 
-    def generate_wechat_summary(self, results: List[AnalysisResult]) -> str:
-        """
-        生成企业微信精简版日报（控制在4000字符内）
-
-        Args:
-            results: 分析结果列表
-
-        Returns:
-            精简版 Markdown 内容
-        """
-        report_date = datetime.now().strftime('%Y-%m-%d')
-        report_language = self._get_report_language(results)
-        labels = get_report_labels(report_language)
-
-        # 按评分排序
-        sorted_results = sorted(results, key=lambda x: x.sentiment_score, reverse=True)
-
-        # 统计 - 使用 decision_type 字段准确统计
-        buy_count = sum(1 for r in results if getattr(r, 'decision_type', '') == 'buy')
-        sell_count = sum(1 for r in results if getattr(r, 'decision_type', '') == 'sell')
-        hold_count = sum(1 for r in results if getattr(r, 'decision_type', '') in ('hold', ''))
-        avg_score = sum(r.sentiment_score for r in results) / len(results) if results else 0
-
-        lines = [
-            f"## 📅 {report_date} {labels['report_title']}",
-            "",
-            f"> {labels['analyzed_prefix']} **{len(results)}** {labels['stock_unit_compact']} | "
-            f"🟢{labels['buy_label']}:{buy_count} 🟡{labels['watch_label']}:{hold_count} 🔴{labels['sell_label']}:{sell_count} | "
-            f"{labels['avg_score_label']}:{avg_score:.0f}",
-            "",
-        ]
-        
-        # 每只股票精简信息（控制长度）
-        for result in sorted_results:
-            _, emoji, _ = self._get_signal_level(result)
-            
-            # 核心信息行
-            lines.append(f"### {emoji} {self._format_stock_name_with_code(self._get_display_name(result, report_language), result.code)}")
-            lines.append(
-                f"**{localize_operation_advice(result.operation_advice, report_language)}** | "
-                f"{labels['score_label']}:{result.sentiment_score} | "
-                f"{localize_trend_prediction(result.trend_prediction, report_language)}"
-            )
-            
-            # 操作理由（截断）
-            if hasattr(result, 'buy_reason') and result.buy_reason:
-                reason = result.buy_reason[:80] + "..." if len(result.buy_reason) > 80 else result.buy_reason
-                lines.append(f"💡 {reason}")
-            
-            # 核心看点
-            if hasattr(result, 'key_points') and result.key_points:
-                points = result.key_points[:60] + "..." if len(result.key_points) > 60 else result.key_points
-                lines.append(f"🎯 {points}")
-            
-            # 风险提示（截断）
-            if hasattr(result, 'risk_warning') and result.risk_warning:
-                risk = result.risk_warning[:50] + "..." if len(result.risk_warning) > 50 else result.risk_warning
-                lines.append(f"⚠️ {risk}")
-            
-            lines.append("")
-        
-        # 底部（模型行在 --- 之前，Issue #528）
-        models = self._collect_models_used(results)
-        if models:
-            lines.append(f"*{labels['analysis_model_label']}: {', '.join(models)}*")
-        lines.extend([
-            "---",
-            f"*{labels['not_investment_advice']}*",
-            f"*{labels['details_report_hint']} reports/report_{report_date.replace('-', '')}.md*"
-        ])
-
-        content = "\n".join(lines)
-
-        return content
-
     def generate_brief_report(
         self,
         results: List[AnalysisResult],
@@ -1990,15 +1979,42 @@ class NotificationService(
                 lines.append("")
                 lines.append(f"🚨 **{labels['risk_alerts_label']}**:")
                 for risk in risks[:3]:
-                    lines.append(f"- {str(risk)[:60]}")
+                    lines.append(f"- {self._format_report_item(risk)[:90]}")
             
             # 利好催化
             catalysts = intel.get('positive_catalysts', [])
             if catalysts:
+                if not info_added:
+                    lines.append(f"### 📰 {labels['info_heading']}")
+                    lines.append("")
+                    info_added = True
                 lines.append("")
                 lines.append(f"✨ **{labels['positive_catalysts_label']}**:")
                 for cat in catalysts[:3]:
-                    lines.append(f"- {str(cat)[:60]}")
+                    lines.append(f"- {self._format_report_item(cat)[:90]}")
+
+            latest_news = self._format_report_field(intel.get('latest_news') or getattr(result, 'news_summary', ''))
+            if latest_news:
+                if not info_added:
+                    lines.append(f"### 📰 {labels['info_heading']}")
+                    lines.append("")
+                    info_added = True
+                lines.append("")
+                lines.append(f"📢 **{labels['latest_news_label']}**: {latest_news[:160]}")
+
+            news_items = intel.get('news_items', [])
+            if news_items:
+                if not info_added:
+                    lines.append(f"### 📰 {labels['info_heading']}")
+                    lines.append("")
+                    info_added = True
+                evidence_label = "News Evidence" if report_language == "en" else "新闻证据"
+                lines.append("")
+                lines.append(f"🧾 **{evidence_label}**:")
+                for item in news_items[:4]:
+                    formatted_item = self._format_news_evidence_item(item)
+                    if formatted_item:
+                        lines.append(f"- {formatted_item[:220]}")
         
         if info_added:
             lines.append("")
@@ -2038,6 +2054,17 @@ class NotificationService(
                     lines.append(f"- **{label}**: {reason}")
             lines.append("")
 
+        decision_process = strategy_payload.get("decision_process") or []
+        if decision_process:
+            process_heading = "Decision Process" if report_language == "en" else "决策过程"
+            lines.extend([
+                f"### 🔎 {process_heading}",
+                "",
+            ])
+            for step in decision_process[:5]:
+                lines.append(f"- {step}")
+            lines.append("")
+
         # 持仓建议
         pos_advice = self._normalize_position_advice(
             core.get('position_advice', {}) if core else {},
@@ -2070,6 +2097,8 @@ class NotificationService(
         "efinance": {"zh": "东方财富(efinance)", "en": "Eastmoney (efinance)"},
         "tushare": {"zh": "Tushare Pro", "en": "Tushare Pro"},
         "sina": {"zh": "新浪财经", "en": "Sina Finance"},
+        "yfinance": {"zh": "Yahoo Finance", "en": "Yahoo Finance"},
+        "stooq": {"zh": "Stooq", "en": "Stooq"},
         "fallback": {"zh": "降级兜底", "en": "Fallback"},
     }
 
@@ -2102,12 +2131,14 @@ class NotificationService(
 
         if "price" in snapshot:
             display_source = self._get_source_display_name(snapshot.get('source', 'N/A'), report_language)
+            volume_ratio_display = self._format_metric_value(snapshot.get('volume_ratio'))
+            turnover_rate_display = self._format_metric_value(snapshot.get('turnover_rate'), "%")
             lines.extend([
                 "",
                 f"| {labels['current_price_label']} | {labels['volume_ratio_label']} | {labels['turnover_rate_label']} | {labels['source_label']} |",
                 "|-------|------|--------|----------|",
-                f"| {snapshot.get('price', 'N/A')} | {snapshot.get('volume_ratio', 'N/A')} | "
-                f"{snapshot.get('turnover_rate', 'N/A')} | {display_source} |",
+                f"| {snapshot.get('price', 'N/A')} | {volume_ratio_display} | "
+                f"{turnover_rate_display} | {display_source} |",
             ])
 
         lines.append("")
@@ -2331,115 +2362,3 @@ class NotificationBuilder:
         emoji = emoji_map.get(alert_type, "📢")
         
         return f"{emoji} **{title}**\n\n{content}"
-    
-    @staticmethod
-    def build_stock_summary(results: List[AnalysisResult]) -> str:
-        """
-        构建股票摘要（简短版）
-        
-        适用于快速通知
-        """
-        report_language = normalize_report_language(
-            next((getattr(result, "report_language", None) for result in results if getattr(result, "report_language", None)), None)
-        )
-        labels = get_report_labels(report_language)
-        lines = [f"📊 **{labels['summary_heading']}**", ""]
-        
-        for r in sorted(results, key=lambda x: x.sentiment_score, reverse=True):
-            _, emoji, _ = get_signal_level(r.operation_advice, r.sentiment_score, report_language)
-            name = get_localized_stock_name(r.name, r.code, report_language)
-            lines.append(
-                f"{emoji} {name}({r.code}): {localize_operation_advice(r.operation_advice, report_language)} | "
-                f"{labels['score_label']} {r.sentiment_score}"
-            )
-        
-        return "\n".join(lines)
-
-
-# 便捷函数
-def get_notification_service() -> NotificationService:
-    """获取通知服务实例"""
-    return NotificationService()
-
-
-def send_daily_report(results: List[AnalysisResult]) -> bool:
-    """
-    发送每日报告的快捷方式
-    
-    自动识别渠道并推送
-    """
-    service = get_notification_service()
-    
-    # 生成报告
-    report = service.generate_daily_report(results)
-    
-    # 保存到本地
-    service.save_report_to_file(report)
-    
-    # 推送到配置的渠道（自动识别）
-    return service.send(report)
-
-
-if __name__ == "__main__":
-    # 测试代码
-    logging.basicConfig(level=logging.DEBUG)
-    
-    # 模拟分析结果
-    test_results = [
-        AnalysisResult(
-            code='600519',
-            name='贵州茅台',
-            sentiment_score=75,
-            trend_prediction='看多',
-            analysis_summary='技术面强势，消息面利好',
-            operation_advice='买入',
-            technical_analysis='放量突破 MA20，MACD 金叉',
-            news_summary='公司发布分红公告，业绩超预期',
-        ),
-        AnalysisResult(
-            code='000001',
-            name='平安银行',
-            sentiment_score=45,
-            trend_prediction='震荡',
-            analysis_summary='横盘整理，等待方向',
-            operation_advice='持有',
-            technical_analysis='均线粘合，成交量萎缩',
-            news_summary='近期无重大消息',
-        ),
-        AnalysisResult(
-            code='300750',
-            name='宁德时代',
-            sentiment_score=35,
-            trend_prediction='看空',
-            analysis_summary='技术面走弱，注意风险',
-            operation_advice='卖出',
-            technical_analysis='跌破 MA10 支撑，量能不足',
-            news_summary='行业竞争加剧，毛利率承压',
-        ),
-    ]
-    
-    service = NotificationService()
-    
-    # 显示检测到的渠道
-    print("=== 通知渠道检测 ===")
-    print(f"当前渠道: {service.get_channel_names()}")
-    print(f"渠道列表: {service.get_available_channels()}")
-    print(f"服务可用: {service.is_available()}")
-    
-    # 生成日报
-    print("\n=== 生成日报测试 ===")
-    report = service.generate_daily_report(test_results)
-    print(report)
-    
-    # 保存到文件
-    print("\n=== 保存日报 ===")
-    filepath = service.save_report_to_file(report)
-    print(f"保存成功: {filepath}")
-    
-    # 推送测试
-    if service.is_available():
-        print(f"\n=== 推送测试（{service.get_channel_names()}）===")
-        success = service.send(report)
-        print(f"推送结果: {'成功' if success else '失败'}")
-    else:
-        print("\n通知渠道未配置，跳过推送测试")

@@ -129,6 +129,50 @@ class TestReportRenderer(unittest.TestCase):
         self.assertIn("Market Snapshot", out)
         self.assertIn("Volume Ratio", out)
 
+    def test_render_markdown_stop_loss_only_triggers_below_stop(self) -> None:
+        """Stop loss action should trigger when price is at/below stop, not above it."""
+        base_dashboard = {
+            "core_conclusion": {"one_sentence": "按计划执行"},
+            "data_perspective": {
+                "price_position": {
+                    "current_price": 100.0,
+                    "support_level": 95.0,
+                    "resistance_level": 110.0,
+                }
+            },
+            "battle_plan": {
+                "sniper_points": {
+                    "ideal_buy": 92.0,
+                    "secondary_buy": 96.0,
+                    "stop_loss": 95.0,
+                    "take_profit": 110.0,
+                }
+            },
+        }
+        safe = _make_result(dashboard=base_dashboard)
+
+        safe_out = render("markdown", [safe], summary_only=False)
+
+        self.assertIsNotNone(safe_out)
+        self.assertNotIn("触发止损", safe_out)
+
+        triggered_dashboard = {
+            **base_dashboard,
+            "data_perspective": {
+                "price_position": {
+                    "current_price": 94.0,
+                    "support_level": 95.0,
+                    "resistance_level": 110.0,
+                }
+            },
+        }
+        triggered = _make_result(dashboard=triggered_dashboard)
+
+        triggered_out = render("markdown", [triggered], summary_only=False)
+
+        self.assertIsNotNone(triggered_out)
+        self.assertIn("触发止损", triggered_out)
+
     def test_render_unknown_platform_returns_none(self) -> None:
         """Unknown platform returns None (caller fallback)."""
         r = _make_result()

@@ -57,7 +57,11 @@ from src.services.task_queue import (
     DuplicateTaskError,
     TaskStatus as TaskStatusEnum,
 )
-from src.utils.analysis_output import extract_strategy_payload, round_numeric_payload
+from src.utils.analysis_output import (
+    extract_strategy_payload,
+    normalize_strategy_point_value,
+    round_numeric_payload,
+)
 from src.utils.data_processing import (
     normalize_model_used,
     parse_json_field,
@@ -619,8 +623,14 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                     report_type=getattr(record, 'report_type', None),
                     report_language=report_language,
                     created_at=record.created_at.isoformat() if record.created_at else None,
-                    current_price=round_numeric_payload((raw_result or {}).get("current_price")) if isinstance(raw_result, dict) else None,
-                    change_pct=round_numeric_payload((raw_result or {}).get("change_pct")) if isinstance(raw_result, dict) else None,
+                    current_price=round_numeric_payload(
+                        (raw_result or {}).get("current_price"),
+                        coerce_numeric_strings=True,
+                    ) if isinstance(raw_result, dict) else None,
+                    change_pct=round_numeric_payload(
+                        (raw_result or {}).get("change_pct"),
+                        coerce_numeric_strings=True,
+                    ) if isinstance(raw_result, dict) else None,
                     model_used=model_used,
                 ),
                 summary=ReportSummary(
@@ -630,15 +640,16 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                     analysis_summary=record.analysis_summary,
                 ),
                 strategy=ReportStrategy(
-                    ideal_buy=strategy_payload.get("ideal_buy") or (str(getattr(record, 'ideal_buy', None)) if getattr(record, 'ideal_buy', None) is not None else None),
+                    ideal_buy=strategy_payload.get("ideal_buy") or normalize_strategy_point_value(getattr(record, 'ideal_buy', None)),
                     ideal_buy_reason=strategy_payload.get("ideal_buy_reason"),
-                    secondary_buy=strategy_payload.get("secondary_buy") or (str(getattr(record, 'secondary_buy', None)) if getattr(record, 'secondary_buy', None) is not None else None),
+                    secondary_buy=strategy_payload.get("secondary_buy") or normalize_strategy_point_value(getattr(record, 'secondary_buy', None)),
                     secondary_buy_reason=strategy_payload.get("secondary_buy_reason"),
-                    stop_loss=strategy_payload.get("stop_loss") or (str(getattr(record, 'stop_loss', None)) if getattr(record, 'stop_loss', None) is not None else None),
+                    stop_loss=strategy_payload.get("stop_loss") or normalize_strategy_point_value(getattr(record, 'stop_loss', None)),
                     stop_loss_reason=strategy_payload.get("stop_loss_reason"),
-                    take_profit=strategy_payload.get("take_profit") or (str(getattr(record, 'take_profit', None)) if getattr(record, 'take_profit', None) is not None else None),
+                    take_profit=strategy_payload.get("take_profit") or normalize_strategy_point_value(getattr(record, 'take_profit', None)),
                     take_profit_reason=strategy_payload.get("take_profit_reason"),
                     decision_reason=strategy_payload.get("decision_reason"),
+                    decision_process=strategy_payload.get("decision_process"),
                     position_strategy=strategy_payload.get("position_strategy"),
                     action_checklist=strategy_payload.get("action_checklist"),
                 ),
@@ -739,17 +750,19 @@ def _build_analysis_report(
     strategy_data = report_data.get("strategy", {})
     details_data = report_data.get("details", {})
     raw_result = details_data.get("raw_result")
+    report_language = normalize_report_language(
+        meta_data.get("report_language")
+        or (context_snapshot or {}).get("report_language")
+        or getattr(Config.get_instance(), "report_language", "zh")
+    )
     strategy_payload = extract_strategy_payload(
         {
             "strategy": strategy_data,
             "dashboard": (raw_result or {}).get("dashboard") if isinstance(raw_result, dict) else None,
             "buy_reason": (raw_result or {}).get("buy_reason") if isinstance(raw_result, dict) else None,
+            "report_language": report_language,
+            "current_price": meta_data.get("current_price"),
         }
-    )
-    report_language = normalize_report_language(
-        meta_data.get("report_language")
-        or (context_snapshot or {}).get("report_language")
-        or getattr(Config.get_instance(), "report_language", "zh")
     )
     localized_stock_name = get_localized_stock_name(
         meta_data.get("stock_name", stock_name),
@@ -764,8 +777,14 @@ def _build_analysis_report(
         report_type=meta_data.get("report_type", "detailed"),
         report_language=report_language,
         created_at=meta_data.get("created_at", datetime.now().isoformat()),
-        current_price=round_numeric_payload(meta_data.get("current_price")),
-        change_pct=round_numeric_payload(meta_data.get("change_pct")),
+        current_price=round_numeric_payload(
+            meta_data.get("current_price"),
+            coerce_numeric_strings=True,
+        ),
+        change_pct=round_numeric_payload(
+            meta_data.get("change_pct"),
+            coerce_numeric_strings=True,
+        ),
         model_used=normalize_model_used(meta_data.get("model_used")),
     )
 
@@ -789,6 +808,7 @@ def _build_analysis_report(
             take_profit=strategy_payload.get("take_profit"),
             take_profit_reason=strategy_payload.get("take_profit_reason"),
             decision_reason=strategy_payload.get("decision_reason"),
+            decision_process=strategy_payload.get("decision_process"),
             position_strategy=strategy_payload.get("position_strategy"),
             action_checklist=strategy_payload.get("action_checklist"),
         )

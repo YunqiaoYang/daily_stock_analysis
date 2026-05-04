@@ -34,6 +34,8 @@ LLM 输出的主 schema 是 `AnalysisReportSchema`。关键字段组如下：
 - `dashboard.intelligence`: `latest_news`、`risk_alerts`、`positive_catalysts`、`earnings_outlook`、`sentiment_summary`。`news_items` 是运行时注入字段，依赖 `extra="allow"` 保留。
 - `dashboard.battle_plan.sniper_points`: A/HK 兼容 `ideal_buy`、`secondary_buy`、`stop_loss`、`take_profit`；美股可额外使用 `breakout_buy`、`pullback_buy`，并保留兼容字段。
 - `dashboard.battle_plan.position_strategy`: `suggested_position`、`entry_plan`、`risk_control`。
+- `dashboard.battle_plan.decision_reason`: 综合技术面、消息面和风险后的整体决策理由。
+- `dashboard.battle_plan.decision_process`: 面向用户展示的决策过程列表，应至少说明技术面依据、新闻/情绪依据、风险约束和最终点位计划；该字段禁止承载模型内部推理原文。
 - `dashboard.battle_plan.action_checklist`: 可执行检查项列表。
 - 传统叙事字段：`analysis_summary`、`key_points`、`risk_warning`、`buy_reason`、`trend_analysis`、`technical_analysis`、`fundamental_analysis`、`news_summary` 等。
 
@@ -42,9 +44,9 @@ LLM 输出的主 schema 是 `AnalysisReportSchema`。关键字段组如下：
 ## 规范化与持久化
 
 - `src/analyzer.py` 会宽松解析 LLM JSON：schema 校验失败会记录 warning，但仍尝试构造 `AnalysisResult`。
-- `_normalize_dashboard_payload()` 会合并 `decision_dashboard`，提升嵌套的 `intelligence`、`battle_plan`，补齐 summary/advice，并把结构化叙事字段转换为可展示文本。
+- `src/analyzer.py::_normalize_llm_payload()` 与 Agent `src/agent/orchestrator.py::_normalize_dashboard_payload()` 会合并 `decision_dashboard`，提升嵌套的 `intelligence`、`battle_plan`，补齐 summary/advice，并把结构化叙事字段转换为可展示文本。
 - pipeline 在 LLM 之后继续补齐 `news_items`、chip structure、price position、volume analysis、enhanced indicators 和 chan theory。
-- `src/utils/analysis_output.py::extract_strategy_payload()` 是点位字段、理由字段、仓位策略和检查清单的公共提取器；修改点位或作战计划格式时必须确认 API、Markdown、通知都能继续提取。
+- `src/utils/analysis_output.py::extract_strategy_payload()` 是点位字段、理由字段、决策过程、仓位策略和检查清单的公共提取器；修改点位或作战计划格式时必须确认 API、Markdown、通知都能继续提取。
 - `src/storage.py::save_analysis_history()` 保存标量历史列、完整 `raw_result`、可选 `context_snapshot`，并把点位解析为数值列供历史列表/价格监控使用。
 - `context_snapshot` 由 pipeline 构造，包含 `enhanced_context`、`news_content`、`realtime_quote_raw`、`chip_distribution_raw`。关闭 snapshot 保存时，历史 API 的部分详情字段会缺失。
 
@@ -60,7 +62,7 @@ LLM 输出的主 schema 是 `AnalysisReportSchema`。关键字段组如下：
 
 - `meta`: `id`、`query_id`、`stock_code`、`stock_name`、`report_type`、`report_language`、`created_at`、`current_price`、`change_pct`、`model_used`。
 - `summary`: `analysis_summary`、`operation_advice`、`trend_prediction`、`sentiment_score`、`sentiment_label`。
-- `strategy`: `ideal_buy`、`secondary_buy`、`stop_loss`、`take_profit` 及对应 reason 字段、`decision_reason`、`position_strategy.suggested_position/entry_plan/risk_control`、`action_checklist`。
+- `strategy`: `ideal_buy`、`secondary_buy`、`stop_loss`、`take_profit` 及对应 reason 字段、`decision_reason`、`decision_process`、`position_strategy.suggested_position/entry_plan/risk_control`、`action_checklist`。
 - `details`: `news_content`、`raw_result`、`context_snapshot`、`financial_report`、`dividend_metrics`、`belong_boards`、`sector_rankings`。
 
 历史 API 只把 `dashboard` 暴露在 `details.raw_result` 中；若新增 dashboard 子字段希望 Web 稳定展示，应同步提升到 typed API 字段或明确由 Web 解析 raw JSON。
@@ -86,7 +88,8 @@ Markdown 消费字段包括：
 - 情报区：`dashboard.intelligence.*`，尤其 `news_items` 的 `published_date/source/title/snippet/url`。
 - 核心结论：`dashboard.core_conclusion.one_sentence`、`time_sensitivity`、`position_advice`。
 - 数据透视：trend、price、volume、chip、enhanced indicators、chan theory。
-- 作战计划：sniper points、position strategy、action checklist、point reasons。
+- 作战计划：sniper points、position strategy、action checklist、point reasons、decision process。
+- 长仓止损触发方向统一按 `current_price <= stop_loss` 判断；`current_price >= stop_loss` 只表示价格仍在止损位上方，不应显示“触发止损”。
 - 传统 fallback：`buy_reason`、`risk_warning`、`ma_analysis`、`volume_analysis`、`news_summary`。
 
 已知风险：
@@ -104,7 +107,7 @@ Web 通过 `apps/dsa-web/src/api/history.ts` 深度执行 snake_case 到 camelCa
 - `HistoryList`: 依赖 `HistoryItem.id` 作为选择、删除和后续详情 ID；`queryId` 仅展示/追踪。
 - `ReportSummary`: 兼容同步分析 `AnalysisResult.report` 和历史 `AnalysisReport`；`meta.id` 是新闻、Markdown、追问入口的 record id。
 - `ReportOverview`: 依赖 `meta.stockName/stockCode/currentPrice/changePct/createdAt`、`summary.analysisSummary/operationAdvice/trendPrediction/sentimentScore`、`details.belongBoards/sectorRankings`。
-- `ReportStrategy`: 依赖 `strategy.idealBuy/secondaryBuy/stopLoss/takeProfit`、reason 字段、`positionStrategy` 和 `actionChecklist`；`strategy` 缺失时隐藏，空对象会显示空点位卡。
+- `ReportStrategy`: 依赖 `strategy.idealBuy/secondaryBuy/stopLoss/takeProfit`、reason 字段、`decisionProcess`、`positionStrategy` 和 `actionChecklist`；`strategy` 缺失时隐藏，空对象会显示空点位卡。
 - `ReportNews`: 需要 `recordId` 和 `NewsIntelResponse.items[]`；无 `recordId` 隐藏，无新闻显示空态。
 - `ReportDetails`: 展示 `rawResult`、`contextSnapshot`，即使只有 `recordId` 也会展示追溯卡。
 - `ReportMarkdown`: 调用 `/markdown`，期待 `{ content }`；timeout 显示报告加载超时文案，支持复制 Markdown 和纯文本。
@@ -141,7 +144,7 @@ Bot：
 - 是否改变了 `AnalysisResult.to_dict()`、`raw_result`、`context_snapshot` 或历史标量列的语义。
 - 是否新增/删除/改名了 `dashboard.core_conclusion`、`data_perspective`、`intelligence`、`battle_plan` 字段。
 - 是否仍保留 A/HK 点位 `ideal_buy/secondary_buy/stop_loss/take_profit` 与美股 `breakout_buy/pullback_buy` 的兼容关系。
-- `extract_strategy_payload()` 是否仍能提取点位、reason 字段、仓位策略和检查清单。
+- `extract_strategy_payload()` 是否仍能提取点位、reason 字段、决策过程、仓位策略和检查清单。
 - 历史 API `meta/summary/strategy/details`、Web TS type 和组件是否同步。
 - `ReportSummary`、`ReportMarkdown`、`ReportNews`、`ReportDetails`、`ChatPage` 追问路径是否覆盖。
 - Jinja 模板、Python fallback、单股通知、历史 Markdown 是否都能渲染同一字段。

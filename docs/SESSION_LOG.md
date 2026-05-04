@@ -2,6 +2,31 @@
 
 本文档记录关键工作会话、动作和验证证据。不要只写“已完成”；应记录执行过的命令、结果路径、失败和限制。
 
+## 2026-04-28 - T-006 历史详情策略点位与两位小数修复
+
+Request:
+- 修复 `docs/TASKS.md` 中 T-006 未实际满足的问题：主页策略点位/狙击点位和完整报告大量显示 `N/A`，并要求拿到数据后统一保留两位小数。
+
+Actions:
+- 补充 `tests/test_analysis_output_utils.py` 回归用例，覆盖数值字符串两位小数转换，以及 `sniper_points` 缺失时从 `dashboard.data_perspective.price_position` 兜底策略点位。
+- 补充 `tests/test_analysis_history.py` 回归用例，覆盖历史详情 API 与历史 Markdown 报告从支撑位、当前价、压力位补齐理想买入、二次买入、止损、止盈、理由和仓位策略。
+- 更新 `src/utils/analysis_output.py`，让策略提取兼容 `N/A`/`待补充` 占位值，统一清洗点位数值到两位小数，并在缺失时生成与价格位置一致的理由和仓位策略。
+- 更新历史详情、任务状态、同步分析响应与上下文快照链路，在明确数值字段中启用数值字符串两位小数归一化，避免后续 API/报告继续透传长小数。
+- 更新 `src/services/history_service.py` 的历史 Markdown 生成逻辑，避免已有但全是占位值的 `sniper_points` 阻止兜底点位进入完整报告。
+- 在 `src/core/pipeline.py` 保存/通知前对运行时 `AnalysisResult` 做一次数值归一化，并兼容测试构造的趋势结果缺少 `weekly_trend_signal` 属性。
+- 更新 `docs/CHANGELOG.md` 的 `[Unreleased]` 修复条目；未更新 `README.md`，因为本次是历史详情/API/报告 bugfix，用户可见变更已记录到 changelog。
+
+Verification:
+- `/Users/yunqiaoy/Play/env/stock/bin/python -m unittest tests.test_analysis_output_utils tests.test_analysis_history.AnalysisHistoryTestCase.test_history_detail_falls_back_to_price_position_for_strategy_points` 先失败后通过：新增 RED 覆盖数值字符串参数缺失、策略兜底缺失和历史详情空点位。
+- `/Users/yunqiaoy/Play/env/stock/bin/python -m unittest tests.test_analysis_output_utils tests.test_analysis_history tests.test_analysis_api_contract` 通过：65 tests OK；过程中出现 `exchange-calendars not installed` 提示，不影响结果。
+- `/Users/yunqiaoy/Play/env/stock/bin/python -m unittest tests.test_pipeline_api_single_stock_report tests.test_pipeline_realtime_indicators` 通过：17 tests OK；过程中出现同样的 `exchange-calendars not installed` 提示，不影响结果。
+- `/Users/yunqiaoy/Play/env/stock/bin/python -m py_compile src/utils/analysis_output.py src/analyzer.py src/core/pipeline.py src/services/analysis_service.py src/services/history_service.py api/v1/endpoints/history.py api/v1/endpoints/analysis.py` 通过。
+- `git diff --check -- src/utils/analysis_output.py src/analyzer.py src/core/pipeline.py src/services/analysis_service.py src/services/history_service.py api/v1/endpoints/history.py api/v1/endpoints/analysis.py tests/test_analysis_output_utils.py tests/test_analysis_history.py docs/CHANGELOG.md docs/SESSION_LOG.md` 通过。
+
+Risks / Limits:
+- 未跑完整 `./scripts/ci_gate.sh`；本次改动集中在分析输出、历史 API 与报告生成，已跑相关单元与 API 契约测试。
+- 未跑 Web 构建；未修改 Web 前端代码，主页修复来自历史详情 API 返回字段补齐。
+
 ## 2026-04-27 - 持久项目记忆初始化
 
 Request:

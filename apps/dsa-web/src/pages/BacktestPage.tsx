@@ -27,6 +27,9 @@ function isOperationTaskAccepted(
 type SubmittedBacktestFilters = {
   code?: string;
   evalWindowDays?: number;
+  evalStatus?: string;
+  outcome?: string;
+  skillId?: string;
 };
 
 // ============ Helpers ============
@@ -55,6 +58,7 @@ function statusBadge(status: string) {
     case 'completed':
       return <Badge variant="success">completed</Badge>;
     case 'insufficient':
+    case 'insufficient_data':
       return <Badge variant="warning">insufficient</Badge>;
     case 'error':
       return <Badge variant="danger">error</Badge>;
@@ -166,6 +170,9 @@ const BacktestPage: React.FC = () => {
   // Input state
   const [codeFilter, setCodeFilter] = useState('');
   const [evalDays, setEvalDays] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [outcomeFilter, setOutcomeFilter] = useState('');
+  const [skillFilter, setSkillFilter] = useState('');
   const [forceRerun, setForceRerun] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
@@ -194,10 +201,16 @@ const BacktestPage: React.FC = () => {
   ));
 
   // Fetch results
-  const fetchResults = useCallback(async (page = 1, code?: string, windowDays?: number) => {
+  const fetchResults = useCallback(async (page = 1, filters: SubmittedBacktestFilters = {}) => {
     setIsLoadingResults(true);
     try {
-      const response = await backtestApi.getResults({ code: code || undefined, evalWindowDays: windowDays, page, limit: pageSize });
+      const resultParams: SubmittedBacktestFilters & { page: number; limit: number } = { page, limit: pageSize };
+      if (filters.code) resultParams.code = filters.code;
+      if (filters.evalWindowDays) resultParams.evalWindowDays = filters.evalWindowDays;
+      if (filters.evalStatus) resultParams.evalStatus = filters.evalStatus;
+      if (filters.outcome) resultParams.outcome = filters.outcome;
+      if (filters.skillId) resultParams.skillId = filters.skillId;
+      const response = await backtestApi.getResults(resultParams);
       setResults(response.items);
       setTotalResults(response.total);
       setCurrentPage(response.page);
@@ -243,7 +256,7 @@ const BacktestPage: React.FC = () => {
       if (windowDays && !evalDays) {
         setEvalDays(String(windowDays));
       }
-      fetchResults(1, undefined, windowDays);
+      fetchResults(1, { evalWindowDays: windowDays });
     };
     init();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -258,7 +271,13 @@ const BacktestPage: React.FC = () => {
     try {
       const code = codeFilter.trim() || undefined;
       const evalWindowDays = evalDays ? parseInt(evalDays, 10) : undefined;
-      const nextSubmittedFilters = { code, evalWindowDays };
+      const nextSubmittedFilters = {
+        code,
+        evalWindowDays,
+        evalStatus: statusFilter || undefined,
+        outcome: outcomeFilter || undefined,
+        skillId: skillFilter.trim() || undefined,
+      };
       const response = await backtestApi.run({
         code,
         force: forceRerun || undefined,
@@ -273,7 +292,7 @@ const BacktestPage: React.FC = () => {
         setSubmittedFilters(nextSubmittedFilters);
       } else {
         setRunResult(response);
-        fetchResults(1, nextSubmittedFilters.code, nextSubmittedFilters.evalWindowDays);
+        fetchResults(1, nextSubmittedFilters);
         fetchPerformance(nextSubmittedFilters.code, nextSubmittedFilters.evalWindowDays);
       }
     } catch (err) {
@@ -305,20 +324,25 @@ const BacktestPage: React.FC = () => {
       setRunResult(submittedTask.result as BacktestRunResponse);
     }
 
-    const code = submittedFilters?.code;
-    const evalWindowDays = submittedFilters?.evalWindowDays;
-    void fetchResults(1, code, evalWindowDays);
-    void fetchPerformance(code, evalWindowDays);
+    void fetchResults(1, submittedFilters ?? {});
+    void fetchPerformance(submittedFilters?.code, submittedFilters?.evalWindowDays);
   }, [submittedTask, submittedFilters, fetchPerformance, fetchResults]);
 
   // Filter by code
   const handleFilter = () => {
-    const code = codeFilter.trim() || undefined;
-    const windowDays = evalDays ? parseInt(evalDays, 10) : undefined;
+    const filters = collectFilters();
     setCurrentPage(1);
-    fetchResults(1, code, windowDays);
-    fetchPerformance(code, windowDays);
+    fetchResults(1, filters);
+    fetchPerformance(filters.code, filters.evalWindowDays);
   };
+
+  const collectFilters = (): SubmittedBacktestFilters => ({
+    code: codeFilter.trim() || undefined,
+    evalWindowDays: evalDays ? parseInt(evalDays, 10) : undefined,
+    evalStatus: statusFilter || undefined,
+    outcome: outcomeFilter || undefined,
+    skillId: skillFilter.trim() || undefined,
+  });
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
@@ -329,8 +353,7 @@ const BacktestPage: React.FC = () => {
   // Pagination
   const totalPages = Math.ceil(totalResults / pageSize);
   const handlePageChange = (page: number) => {
-    const windowDays = evalDays ? parseInt(evalDays, 10) : undefined;
-    fetchResults(page, codeFilter.trim() || undefined, windowDays);
+    fetchResults(page, collectFilters());
   };
 
   return (
@@ -368,6 +391,47 @@ const BacktestPage: React.FC = () => {
               placeholder="10"
               disabled={isRunning}
               className={`${BACKTEST_COMPACT_INPUT_CLASS} w-24 text-center tabular-nums`}
+            />
+          </div>
+          <label className="flex items-center gap-2 whitespace-nowrap">
+            <span className="text-xs text-muted-text">Status</span>
+            <select
+              aria-label="Status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              disabled={isRunning}
+              className={`${BACKTEST_COMPACT_INPUT_CLASS} w-36`}
+            >
+              <option value="">All</option>
+              <option value="completed">Completed</option>
+              <option value="insufficient_data">Insufficient</option>
+              <option value="error">Error</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2 whitespace-nowrap">
+            <span className="text-xs text-muted-text">Outcome</span>
+            <select
+              aria-label="Outcome"
+              value={outcomeFilter}
+              onChange={(e) => setOutcomeFilter(e.target.value)}
+              disabled={isRunning}
+              className={`${BACKTEST_COMPACT_INPUT_CLASS} w-28`}
+            >
+              <option value="">All</option>
+              <option value="win">Win</option>
+              <option value="loss">Loss</option>
+              <option value="neutral">Neutral</option>
+            </select>
+          </label>
+          <div className="relative min-w-0 flex-[0_1_160px]">
+            <input
+              type="text"
+              value={skillFilter}
+              onChange={(e) => setSkillFilter(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Skill ID"
+              disabled={isRunning}
+              className={BACKTEST_COMPACT_INPUT_CLASS}
             />
           </div>
           <button
@@ -489,17 +553,21 @@ const BacktestPage: React.FC = () => {
                   <span className="text-xs text-secondary-text">
                     {codeFilter.trim() ? `Filtered by ${codeFilter.trim()}` : 'All stocks'}
                     {evalDays ? ` · ${evalDays} day window` : ''}
+                    {statusFilter ? ` · ${statusFilter}` : ''}
+                    {outcomeFilter ? ` · ${outcomeFilter}` : ''}
+                    {skillFilter.trim() ? ` · ${skillFilter.trim()}` : ''}
                   </span>
                 </div>
                 <span className="backtest-table-scroll-hint">Scroll horizontally on small screens</span>
               </div>
               <div className="backtest-table-wrapper">
-                <table className="backtest-table min-w-[760px] w-full text-sm">
+                <table className="backtest-table min-w-[920px] w-full text-sm">
                   <thead className="backtest-table-head">
                     <tr className="text-left">
                       <th className="backtest-table-head-cell">Code</th>
                       <th className="backtest-table-head-cell">Date</th>
                       <th className="backtest-table-head-cell">Advice</th>
+                      <th className="backtest-table-head-cell">Skill</th>
                       <th className="backtest-table-head-cell">Dir.</th>
                       <th className="backtest-table-head-cell">Outcome</th>
                       <th className="backtest-table-head-cell text-right">Return%</th>
@@ -523,6 +591,9 @@ const BacktestPage: React.FC = () => {
                             </Tooltip>
                           ) : '--'}
                         </td>
+                        <td className="backtest-table-cell text-secondary-text">
+                          {row.primarySkillId || row.skillIds?.[0] || '--'}
+                        </td>
                         <td className="backtest-table-cell">
                           <span className="flex items-center gap-2">
                             {boolIcon(row.directionCorrect)}
@@ -541,7 +612,18 @@ const BacktestPage: React.FC = () => {
                         </td>
                         <td className="backtest-table-cell text-center">{boolIcon(row.hitStopLoss)}</td>
                         <td className="backtest-table-cell text-center">{boolIcon(row.hitTakeProfit)}</td>
-                        <td className="backtest-table-cell">{statusBadge(row.evalStatus)}</td>
+                        <td className="backtest-table-cell">
+                          <Tooltip
+                            content={[
+                              row.evalReason,
+                              row.dataFillStatus ? `data: ${row.dataFillStatus}` : '',
+                              row.evaluationMode,
+                            ].filter(Boolean).join(' · ') || row.evalStatus}
+                            focusable
+                          >
+                            <span>{statusBadge(row.evalStatus)}</span>
+                          </Tooltip>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

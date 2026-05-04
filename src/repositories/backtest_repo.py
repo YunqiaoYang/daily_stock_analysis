@@ -11,7 +11,7 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import List, Optional, Tuple
 
-from sqlalchemy import and_, delete, desc, func, select
+from sqlalchemy import and_, delete, desc, func, or_, select
 
 from src.storage import BacktestResult, BacktestSummary, DatabaseManager, AnalysisHistory
 
@@ -97,6 +97,9 @@ class BacktestRepository:
         *,
         code: Optional[str],
         eval_window_days: Optional[int] = None,
+        eval_status: Optional[str] = None,
+        outcome: Optional[str] = None,
+        skill_id: Optional[str] = None,
         days: Optional[int],
         offset: int,
         limit: int,
@@ -107,6 +110,18 @@ class BacktestRepository:
                 conditions.append(BacktestResult.code == code)
             if eval_window_days is not None:
                 conditions.append(BacktestResult.eval_window_days == eval_window_days)
+            if eval_status:
+                conditions.append(BacktestResult.eval_status == eval_status)
+            if outcome:
+                conditions.append(BacktestResult.outcome == outcome)
+            if skill_id:
+                skill_token = f'%"{skill_id}"%'
+                conditions.append(
+                    or_(
+                        BacktestResult.primary_skill_id == skill_id,
+                        BacktestResult.skill_ids_json.like(skill_token),
+                    )
+                )
             if days:
                 cutoff = datetime.now() - timedelta(days=int(days))
                 conditions.append(BacktestResult.evaluated_at >= cutoff)

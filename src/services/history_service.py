@@ -65,6 +65,22 @@ class HistoryService:
         self.db = db_manager or DatabaseManager.get_instance()
 
     @staticmethod
+    def _is_placeholder_metric(value: Any) -> bool:
+        if value is None:
+            return True
+        text = str(value).strip().lower()
+        return text in {"", "-", "n/a", "na", "none", "null", "未知", "待补充"}
+
+    @classmethod
+    def _format_metric_value(cls, value: Any, suffix: str = "") -> str:
+        if cls._is_placeholder_metric(value):
+            return "N/A"
+        text = str(value).strip()
+        if suffix and not text.endswith(suffix):
+            return f"{text}{suffix}"
+        return text
+
+    @staticmethod
     def normalize_sentiment_score(value: Any) -> Optional[int]:
         """Normalize persisted sentiment scores into the API contract range."""
         if value is None:
@@ -91,6 +107,24 @@ class HistoryService:
                 return None
 
         return max(0, min(100, numeric_value))
+
+    @staticmethod
+    def _format_news_evidence_item(item: Any) -> str:
+        if not isinstance(item, dict):
+            return str(item).strip()
+        title = str(item.get("title") or "").strip()
+        snippet = str(item.get("snippet") or "").strip()
+        source = str(item.get("source") or "").strip()
+        published_date = str(item.get("published_date") or item.get("date") or "").strip()
+        url = str(item.get("url") or "").strip()
+        prefix_parts = [part for part in (published_date, source) if part]
+        prefix = f"{' | '.join(prefix_parts)} | " if prefix_parts else ""
+        text = f"{prefix}{title}".strip()
+        if snippet:
+            text = f"{text}: {snippet[:180]}"
+        if url:
+            text = f"{text} ({url})"
+        return text.strip()
     
     def get_history_list(
         self,
@@ -654,6 +688,8 @@ class HistoryService:
             strategy_source["dashboard"] = dashboard
         if "buy_reason" not in strategy_source:
             strategy_source["buy_reason"] = getattr(result, "buy_reason", None)
+        strategy_source.setdefault("report_language", report_language)
+        strategy_source.setdefault("current_price", getattr(result, "current_price", None))
         strategy_payload = extract_strategy_payload(strategy_source)
 
         report_lines = [
@@ -696,6 +732,15 @@ class HistoryService:
             if intel.get('latest_news'):
                 report_lines.append("")
                 report_lines.append(f"**📢 {labels['latest_news_label']}**: {intel['latest_news']}")
+            news_items = intel.get('news_items', [])
+            if news_items:
+                evidence_label = "News Evidence" if report_language == "en" else "新闻证据"
+                report_lines.append("")
+                report_lines.append(f"**🧾 {evidence_label}**:")
+                for item in news_items[:5]:
+                    formatted_item = self._format_news_evidence_item(item)
+                    if formatted_item:
+                        report_lines.append(f"- {formatted_item}")
             report_lines.append("")
 
         # ========== 核心结论 ==========
@@ -771,9 +816,11 @@ class HistoryService:
                 ])
             # 量能分析
             if vol_data:
+                volume_ratio_display = self._format_metric_value(vol_data.get('volume_ratio'))
+                turnover_rate_display = self._format_metric_value(vol_data.get('turnover_rate'), "%")
                 report_lines.extend([
-                    f"**{labels['volume_label']}**: {labels['volume_ratio_label']} {vol_data.get('volume_ratio', 'N/A')} "
-                    f"({vol_data.get('volume_status', '')}) | {labels['turnover_rate_label']} {vol_data.get('turnover_rate', 'N/A')}%",
+                    f"**{labels['volume_label']}**: {labels['volume_ratio_label']} {volume_ratio_display} "
+                    f"({vol_data.get('volume_status', '')}) | {labels['turnover_rate_label']} {turnover_rate_display}",
                     f"💡 *{vol_data.get('volume_meaning', '')}*",
                     "",
                 ])
@@ -809,6 +856,7 @@ class HistoryService:
                 "secondary_buy_reason",
                 "stop_loss_reason",
                 "take_profit_reason",
+                "decision_process",
                 "position_strategy",
                 "action_checklist",
             )
@@ -819,7 +867,12 @@ class HistoryService:
                 "",
             ])
             # 狙击点位
-            sniper = battle.get('sniper_points') or strategy_point_values
+            sniper = dict(battle.get('sniper_points') or {})
+            for key, fallback_value in strategy_point_values.items():
+                if self._clean_sniper_value(sniper.get(key)) == "N/A" and fallback_value:
+                    sniper[key] = fallback_value
+            if not sniper:
+                sniper = strategy_point_values
             if any(sniper.get(key) for key in ("ideal_buy", "secondary_buy", "stop_loss", "take_profit")):
                 report_lines.extend([
                     f"**📍 {labels['action_points_heading']}**",
@@ -847,6 +900,16 @@ class HistoryService:
                 ])
                 for label, value in reason_items:
                     report_lines.append(f"- {label}: {value}")
+                report_lines.append("")
+            decision_process = strategy_payload.get("decision_process") or []
+            if decision_process:
+                process_heading = "Decision Process" if report_language == "en" else "决策过程"
+                report_lines.extend([
+                    f"**🔎 {process_heading}**",
+                    "",
+                ])
+                for step in decision_process[:5]:
+                    report_lines.append(f"- {step}")
                 report_lines.append("")
             # 仓位策略
             position = battle.get('position_strategy') or strategy_payload.get("position_strategy") or {}

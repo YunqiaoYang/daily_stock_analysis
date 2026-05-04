@@ -12,11 +12,13 @@ A股自选股智能分析系统 - 搜索服务模块
 """
 
 import logging
+import html
 import os
 import re
 import subprocess
 import threading
 import time
+import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -320,6 +322,237 @@ class BaseSearchProvider(ABC):
                 error_message=str(e),
                 search_time=elapsed
             )
+
+
+class YahooFinanceRSSProvider:
+    """API-key-free latest-news fallback for US stock headlines."""
+
+    name = "YahooFinanceRSS"
+    _RSS_URL = "https://feeds.finance.yahoo.com/rss/2.0/headline"
+    _DEFAULT_SOURCE = "Yahoo Finance"
+    _SYMBOL_RE = re.compile(r"(?<![A-Z0-9.])([A-Z]{1,5}(?:\.[A-Z])?)(?![A-Z0-9.])")
+    _SYMBOL_STOPWORDS = {
+        "AI", "CEO", "CFO", "EPS", "ETF", "FED", "GDP", "INC", "IPO",
+        "LLC", "NYSE", "QQQ", "SEC", "SPY", "THE", "US", "USA",
+    }
+
+    def __init__(self) -> None:
+        self._disabled_until = 0.0
+        self._disabled_reason = ""
+
+    @property
+    def is_available(self) -> bool:
+        return time.time() >= self._disabled_until
+
+    def _disable_provider(self, reason: str, cooldown_seconds: int = 300) -> None:
+        self._disabled_until = time.time() + cooldown_seconds
+        self._disabled_reason = reason
+        logger.warning(
+            "[%s] Provider disabled for %ss: %s",
+            self.name,
+            cooldown_seconds,
+            reason,
+        )
+
+    @classmethod
+    def _extract_symbol(cls, query: str) -> Optional[str]:
+        for match in cls._SYMBOL_RE.findall(str(query or "").upper()):
+            if match not in cls._SYMBOL_STOPWORDS:
+                return match
+        return None
+
+    @staticmethod
+    def _clean_feed_text(value: Optional[str]) -> str:
+        text = html.unescape(value or "")
+        text = re.sub(r"<[^>]+>", " ", text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    @staticmethod
+    def _parse_feed_date(value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        try:
+            parsed = parsedate_to_datetime(value)
+            if parsed.tzinfo is not None:
+                local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+                return parsed.astimezone(local_tz).date().isoformat()
+            return parsed.date().isoformat()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+
+    def _fetch_rss(
+        self,
+        query: str,
+        params: Dict[str, Any],
+        max_results: int = 5,
+    ) -> SearchResponse:
+        if not self.is_available:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=self._disabled_reason or f"{self.name} 暂时不可用",
+            )
+
+        start_time = time.time()
+        try:
+            response = requests.get(
+                self._RSS_URL,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+                    ),
+                    "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+                },
+                params=params,
+                timeout=5,
+            )
+            response.raise_for_status()
+
+            root = ET.fromstring(response.text)
+            results: List[SearchResult] = []
+            for item in root.findall(".//item"):
+                title = self._clean_feed_text(item.findtext("title"))
+                if not title:
+                    continue
+                snippet = self._clean_feed_text(item.findtext("description"))
+                url = (item.findtext("link") or "").strip()
+                source = self._clean_feed_text(item.findtext("source")) or self._DEFAULT_SOURCE
+                results.append(
+                    SearchResult(
+                        title=title,
+                        snippet=snippet,
+                        url=url,
+                        source=source,
+                        published_date=self._parse_feed_date(item.findtext("pubDate")),
+                    )
+                )
+                if len(results) >= max_results:
+                    break
+
+            return SearchResponse(
+                query=query,
+                results=results,
+                provider=self.name,
+                success=True,
+                search_time=time.time() - start_time,
+            )
+        except Exception as e:
+            self._disable_provider(str(e))
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=str(e),
+                search_time=time.time() - start_time,
+            )
+
+    def search_symbol(
+        self,
+        symbol: str,
+        query: str,
+        max_results: int = 5,
+        days: int = 7,
+    ) -> SearchResponse:
+        clean_symbol = str(symbol or "").strip().upper()
+        if not clean_symbol:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="缺少美股代码",
+            )
+        return self._fetch_rss(
+            query,
+            params={"s": clean_symbol, "region": "US", "lang": "en-US"},
+            max_results=max_results,
+        )
+
+    def search(self, query: str, max_results: int = 5, days: int = 7) -> SearchResponse:
+        symbol = self._extract_symbol(query)
+        if not symbol:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="无法从 query 中识别美股代码",
+            )
+        return self.search_symbol(symbol, query, max_results=max_results, days=days)
+
+
+class GoogleNewsRSSProvider(YahooFinanceRSSProvider):
+    """Google News RSS fallback for US stock headlines."""
+
+    name = "GoogleNewsRSS"
+    _RSS_URL = "https://news.google.com/rss/search"
+    _DEFAULT_SOURCE = "Google News"
+
+    def search_symbol(
+        self,
+        symbol: str,
+        query: str,
+        max_results: int = 5,
+        days: int = 7,
+    ) -> SearchResponse:
+        clean_symbol = str(symbol or "").strip().upper()
+        if not clean_symbol:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="缺少美股代码",
+            )
+        rss_query = f"{clean_symbol} stock when:{max(1, int(days or 1))}d"
+        return self._fetch_rss(
+            query,
+            params={
+                "q": rss_query,
+                "hl": "en-US",
+                "gl": "US",
+                "ceid": "US:en",
+            },
+            max_results=max_results,
+        )
+
+
+class BingNewsRSSProvider(YahooFinanceRSSProvider):
+    """Bing News RSS fallback for US stock headlines."""
+
+    name = "BingNewsRSS"
+    _RSS_URL = "https://www.bing.com/news/search"
+    _DEFAULT_SOURCE = "Bing News"
+
+    def search_symbol(
+        self,
+        symbol: str,
+        query: str,
+        max_results: int = 5,
+        days: int = 7,
+    ) -> SearchResponse:
+        clean_symbol = str(symbol or "").strip().upper()
+        if not clean_symbol:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="缺少美股代码",
+            )
+        return self._fetch_rss(
+            query,
+            params={
+                "q": f"{clean_symbol} stock latest news",
+                "format": "rss",
+                "cc": "US",
+            },
+            max_results=max_results,
+        )
 
 
 class TavilySearchProvider(BaseSearchProvider):
@@ -1925,7 +2158,10 @@ class SearchService:
             enable_relevance_filter: 是否启用相关性过滤（排除无关热门新闻）
             min_relevance_score: 相关性过滤最低分数阈值
         """
-        self._providers: List[BaseSearchProvider] = []
+        self._providers: List[Any] = []
+        self._yahoo_finance_rss_provider = YahooFinanceRSSProvider()
+        self._google_news_rss_provider = GoogleNewsRSSProvider()
+        self._bing_news_rss_provider = BingNewsRSSProvider()
         self.news_max_age_days = max(1, news_max_age_days)
         raw_profile = (news_strategy_profile or "short").strip().lower()
         self.news_strategy_profile = normalize_news_strategy_profile(news_strategy_profile)
@@ -1996,7 +2232,11 @@ class SearchService:
             self._providers.append(mcp_provider)
             logger.info("已启用 MCP Web Search（Claude Code MCP 工具）")
 
-        if not self._providers:
+        logger.info("已启用 Yahoo Finance RSS 美股新闻兜底源")
+        logger.info("已启用 Google News RSS 美股新闻兜底源")
+        logger.info("已启用 Bing News RSS 美股新闻兜底源")
+
+        if not self.is_available:
             logger.warning("未配置任何搜索能力，新闻搜索功能将不可用")
 
         # In-memory search result cache: {cache_key: (timestamp, SearchResponse)}
@@ -2030,6 +2270,75 @@ class SearchService:
         if code.isdigit() and len(code) == 5:
             return True
         return False
+
+    @staticmethod
+    def _is_hk_stock_code(stock_code: str) -> bool:
+        """判断是否为港股代码。"""
+        code = (stock_code or '').strip()
+        lower = code.lower()
+        return lower.startswith('hk') or (code.isdigit() and len(code) == 5)
+
+    @staticmethod
+    def _has_non_ascii(text: str) -> bool:
+        """判断字符串是否包含非 ASCII 字符。"""
+        return any(ord(char) > 127 for char in str(text or ''))
+
+    @classmethod
+    def _build_us_search_terms(cls, stock_code: str, stock_name: str) -> Tuple[str, str]:
+        """
+        Build US-stock search terms.
+
+        Some upstream name resolvers return localized names such as "苹果" for
+        AAPL. For English news providers, using that localized name makes the
+        query less relevant, so fall back to the ticker only.
+        """
+        code = (stock_code or '').strip().upper()
+        name = (stock_name or '').strip()
+        if not name or name.upper() == code or cls._has_non_ascii(name):
+            return code, code
+
+        safe_name = name.replace('"', '').strip()
+        if not safe_name:
+            return code, code
+
+        quoted_name = f'"{safe_name}"'
+        return quoted_name, f"{quoted_name} {code}" if code else quoted_name
+
+    def _search_us_latest_news_rss(
+        self,
+        stock_code: str,
+        query: str,
+        max_results: int,
+        search_days: int,
+    ) -> Optional[SearchResponse]:
+        """Try Yahoo Finance RSS for US latest-news queries."""
+        if self._is_hk_stock_code(stock_code) or not self._is_foreign_stock(stock_code):
+            return None
+        for provider in (
+            self._yahoo_finance_rss_provider,
+            self._google_news_rss_provider,
+            self._bing_news_rss_provider,
+        ):
+            response = provider.search_symbol(
+                stock_code,
+                query,
+                max_results=self._provider_request_size(max_results),
+                days=search_days,
+            )
+            filtered_response = self._filter_news_response(
+                response,
+                search_days=search_days,
+                max_results=max_results,
+                log_scope=f"{stock_code}:{provider.name}:stock_news",
+            )
+            if filtered_response.success and filtered_response.results:
+                logger.info("使用 %s 美股新闻兜底成功", provider.name)
+                return filtered_response
+            if response.success:
+                logger.info("%s 未返回有效美股新闻，继续尝试下一新闻源", provider.name)
+            else:
+                logger.warning("%s 美股新闻兜底失败: %s", provider.name, response.error_message)
+        return None
 
     def _next_provider_start_index(self, provider_count: int) -> int:
         if provider_count <= 0:
@@ -2067,7 +2376,14 @@ class SearchService:
     @property
     def is_available(self) -> bool:
         """检查是否有可用的搜索引擎"""
-        return any(p.is_available for p in self._providers)
+        rss_providers = (
+            self._yahoo_finance_rss_provider,
+            self._google_news_rss_provider,
+            self._bing_news_rss_provider,
+        )
+        return any(p.is_available for p in self._providers) or any(
+            getattr(provider, "is_available", False) for provider in rss_providers
+        )
 
     def _cache_key(self, query: str, max_results: int, days: int) -> str:
         """Build a cache key from query parameters."""
@@ -2508,8 +2824,13 @@ class SearchService:
             # 如果提供了关键词，直接使用关键词作为查询
             query = " ".join(focus_keywords)
         elif is_foreign:
-            # 港股/美股使用英文搜索关键词
-            query = f"{stock_name} {stock_code} stock latest news"
+            if self._is_hk_stock_code(stock_code):
+                # 港股保留中文名以兼容本地财经源，附加英文关键词提升通用搜索覆盖。
+                query = f"{stock_name} {stock_code} stock latest news"
+            else:
+                # 美股如果上游返回中文名，优先用 ticker 避免偏离英文新闻语境。
+                _, name_and_code = self._build_us_search_terms(stock_code, stock_name)
+                query = f"{name_and_code} stock latest news"
         else:
             # 默认主查询：股票名称 + 核心关键词
             query = f"{stock_name} {stock_code} 股票 最新消息"
@@ -2544,6 +2865,21 @@ class SearchService:
             if cached is not None:
                 logger.info(f"使用等待后命中的缓存搜索结果: {stock_name}({stock_code})")
                 return cached
+
+        if not focus_keywords and is_foreign and not self._is_hk_stock_code(stock_code):
+            rss_response = self._search_us_latest_news_rss(
+                stock_code,
+                query,
+                max_results=max_results,
+                search_days=search_days,
+            )
+            if rss_response is not None:
+                self._put_cache(cache_key, rss_response)
+                if cache_owner and cache_event is not None:
+                    self._release_cache_fill(cache_key, cache_event)
+                    cache_owner = False
+                    cache_event = None
+                return rss_response
 
         try:
             # 依次尝试各个搜索引擎（若过滤后为空，继续尝试下一引擎）
@@ -2683,13 +3019,7 @@ class SearchService:
         if is_foreign:
             # 港股/美股搜索query优化：使用市场前缀增强识别，添加排除关键词
             # 判断是港股还是美股
-            is_hk = stock_code.lower().startswith('hk') or (
-                stock_code.isdigit() and len(stock_code) == 5
-            )
-            is_us = not is_hk and (
-                stock_code.replace('.', '').isalpha() or
-                '.' in stock_code
-            )
+            is_hk = self._is_hk_stock_code(stock_code)
 
             if is_hk:
                 # 港股：使用 HK:前缀，排除无关热门新闻
@@ -2709,19 +3039,20 @@ class SearchService:
                 )
             else:
                 # 美股：使用股票代码格式，添加引号避免匹配其他公司
-                latest_news_query = f'"{stock_name}" {stock_code} stock news -market -index -Warren Buffett -Fed -rate'
-                market_analysis_query = f'"{stock_name}" analyst rating target price report'
+                quoted_name, name_and_code = self._build_us_search_terms(stock_code, stock_name)
+                latest_news_query = f'{name_and_code} stock news -market -index -Warren Buffett -Fed -rate'
+                market_analysis_query = f'{name_and_code} analyst rating target price report'
                 risk_check_query = (
-                    f"{stock_name} {stock_code} index performance outlook tracking error"
-                    if is_index_etf else f'"{stock_name}" risk insider selling lawsuit litigation'
+                    f"{name_and_code} index performance outlook tracking error"
+                    if is_index_etf else f'{quoted_name} risk insider selling lawsuit litigation'
                 )
                 earnings_query = (
-                    f"{stock_name} {stock_code} index performance composition outlook"
-                    if is_index_etf else f'"{stock_name}" earnings revenue profit growth forecast'
+                    f"{name_and_code} index performance composition outlook"
+                    if is_index_etf else f'{quoted_name} earnings revenue profit growth forecast'
                 )
                 industry_query = (
-                    f"{stock_name} {stock_code} index sector allocation holdings"
-                    if is_index_etf else f'"{stock_name}" industry competitors market share outlook'
+                    f"{name_and_code} index sector allocation holdings"
+                    if is_index_etf else f'{quoted_name} industry competitors market share outlook'
                 )
 
             search_dimensions = [
@@ -2831,6 +3162,19 @@ class SearchService:
         for dim in search_dimensions:
             if search_count >= max_searches:
                 break
+
+            if is_foreign and not is_hk and dim.get('name') == 'latest_news':
+                rss_response = self._search_us_latest_news_rss(
+                    stock_code,
+                    dim['query'],
+                    max_results=target_per_dimension,
+                    search_days=search_days,
+                )
+                if rss_response is not None:
+                    results[dim['name']] = rss_response
+                    search_count += 1
+                    time.sleep(0.5)
+                    continue
             
             # 选择搜索引擎（轮流使用）
             available_providers = [p for p in self._providers if p.is_available]
@@ -2941,10 +3285,13 @@ class SearchService:
                 # 增加显示条数
                 for i, r in enumerate(resp.results[:4], 1):
                     date_str = f" [{r.published_date}]" if r.published_date else ""
-                    lines.append(f"  {i}. {r.title}{date_str}")
+                    source_str = f" ({r.source})" if r.source else ""
+                    lines.append(f"  {i}. {r.title}{date_str}{source_str}")
                     # 如果摘要太短，可能信息量不足
-                    snippet = r.snippet[:150] if len(r.snippet) > 20 else r.snippet
+                    snippet = r.snippet[:300] if len(r.snippet) > 20 else r.snippet
                     lines.append(f"     {snippet}...")
+                    if r.url:
+                        lines.append(f"     URL: {r.url}")
             else:
                 lines.append("  未找到相关信息")
         

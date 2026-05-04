@@ -772,6 +772,64 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         self.assertEqual(report.strategy.position_strategy.entry_plan, "回踩 EMA8 分批买入。")
         self.assertEqual(report.strategy.action_checklist, ["✅ 均线多头排列", "⚠️ 量能需要继续放大"])
 
+    def test_history_detail_falls_back_to_price_position_for_strategy_points(self) -> None:
+        """History detail should reuse dashboard price-position data when sniper points are missing."""
+        if get_history_detail is None:
+            self.skipTest("fastapi is not installed in this test environment")
+
+        result = self._build_result()
+        result.buy_reason = "等待回踩确认后再执行。"
+        result.dashboard = {
+            "data_perspective": {
+                "price_position": {
+                    "current_price": "123.4567",
+                    "support_level": "120.234",
+                    "resistance_level": "130.987",
+                }
+            },
+            "battle_plan": {
+                "sniper_points": {
+                    "ideal_buy": "N/A",
+                    "secondary_buy": "N/A",
+                    "stop_loss": "待补充",
+                    "take_profit": "N/A",
+                }
+            },
+        }
+
+        saved = self.db.save_analysis_history(
+            result=result,
+            query_id="query_strategy_price_position_fallback_001",
+            report_type="full",
+            news_content="news",
+            context_snapshot=None,
+            save_snapshot=False,
+        )
+        self.assertEqual(saved, 1)
+
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(
+                AnalysisHistory.query_id == "query_strategy_price_position_fallback_001"
+            ).first()
+            if row is None:
+                self.fail("未找到保存的历史记录")
+            record_id = row.id
+
+        report = get_history_detail(str(record_id), db_manager=self.db)
+
+        self.assertEqual(report.strategy.ideal_buy, "120.23")
+        self.assertEqual(report.strategy.secondary_buy, "123.46")
+        self.assertEqual(report.strategy.stop_loss, "120.23")
+        self.assertEqual(report.strategy.take_profit, "130.99")
+        self.assertIn("关键支撑位", report.strategy.ideal_buy_reason)
+        self.assertIn("当前价", report.strategy.secondary_buy_reason)
+        self.assertIn("120.23", report.strategy.position_strategy.risk_control)
+
+        markdown = HistoryService(self.db).get_markdown_report(str(record_id))
+        self.assertIn("120.23", markdown)
+        self.assertIn("130.99", markdown)
+        self.assertNotIn("| 🎯 理想买入点 | N/A |", markdown)
+
     def test_history_markdown_uses_safe_bias_emoji_for_english_status(self) -> None:
         """English bias status should keep the correct non-risk emoji in markdown."""
         result = AnalysisResult(

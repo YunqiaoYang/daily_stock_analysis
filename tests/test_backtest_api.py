@@ -69,6 +69,92 @@ class BacktestApiTestCase(unittest.TestCase):
         self.assertEqual(payload["metadata"]["code"], "TSLA")
         mock_queue.submit_task.assert_called_once()
 
+    @patch("src.auth.is_auth_enabled", return_value=False)
+    def test_results_endpoint_passes_extended_filters_to_service(self, _mock_auth) -> None:
+        client = self._make_client()
+        service = MagicMock()
+        service.get_recent_evaluations.return_value = {
+            "total": 1,
+            "page": 2,
+            "limit": 5,
+            "items": [
+                {
+                    "analysis_history_id": 123,
+                    "code": "AAPL",
+                    "eval_window_days": 15,
+                    "engine_version": "v1",
+                    "eval_status": "completed",
+                    "outcome": "win",
+                    "primary_skill_id": "bull_trend",
+                    "skill_ids": ["bull_trend"],
+                }
+            ],
+        }
+
+        with patch("api.v1.endpoints.backtest.BacktestService", return_value=service):
+            response = client.get(
+                "/api/v1/backtest/results",
+                params={
+                    "code": "AAPL",
+                    "eval_window_days": 15,
+                    "eval_status": "completed",
+                    "outcome": "win",
+                    "skill_id": "bull_trend",
+                    "days": 30,
+                    "page": 2,
+                    "limit": 5,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["items"][0]["primary_skill_id"], "bull_trend")
+        service.get_recent_evaluations.assert_called_once_with(
+            code="AAPL",
+            eval_window_days=15,
+            eval_status="completed",
+            outcome="win",
+            skill_id="bull_trend",
+            days=30,
+            limit=5,
+            page=2,
+        )
+
+    @patch("src.auth.is_auth_enabled", return_value=False)
+    def test_skill_performance_endpoint_returns_real_skill_summary_or_404(self, _mock_auth) -> None:
+        client = self._make_client()
+        service = MagicMock()
+        service.get_skill_summary.return_value = {
+            "scope": "skill",
+            "skill_id": "bull_trend",
+            "eval_window_days": 10,
+            "engine_version": "v1",
+            "total_evaluations": 2,
+            "completed_count": 2,
+            "insufficient_count": 0,
+            "long_count": 2,
+            "cash_count": 0,
+            "win_count": 1,
+            "loss_count": 1,
+            "neutral_count": 0,
+            "advice_breakdown": {},
+            "diagnostics": {},
+            "coverage": {"completed_rate_pct": 100.0},
+        }
+
+        with patch("api.v1.endpoints.backtest.BacktestService", return_value=service):
+            response = client.get("/api/v1/backtest/performance/skills/bull_trend")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["skill_id"], "bull_trend")
+
+        service.get_skill_summary.return_value = None
+        with patch("api.v1.endpoints.backtest.BacktestService", return_value=service):
+            missing = client.get("/api/v1/backtest/performance/skills/missing")
+
+        self.assertEqual(missing.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

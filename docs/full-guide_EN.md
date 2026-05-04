@@ -688,7 +688,8 @@ Set the following variables in `.env` (all optional, have defaults):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BACKTEST_ENABLED` | `true` | Whether to auto-run backtest after daily analysis |
+| `BACKTEST_ENABLED` | `true` | Enables backtest APIs, Web UI, and Agent tool access |
+| `BACKTEST_AUTO_RUN` | `false` | Auto-runs backtest after daily analysis; requires `BACKTEST_ENABLED=true` |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | Evaluation window (trading days) |
 | `BACKTEST_MIN_AGE_DAYS` | `14` | Only backtest records older than N days to avoid incomplete data |
 | `BACKTEST_ENGINE_VERSION` | `v1` | Engine version, used to distinguish results when logic is updated |
@@ -696,7 +697,9 @@ Set the following variables in `.env` (all optional, have defaults):
 
 ### Auto-run
 
-Backtesting triggers automatically after the daily analysis flow completes (non-blocking; failures do not affect notifications). It can also be triggered manually via API.
+Backtesting triggers automatically only when both `BACKTEST_ENABLED=true` and `BACKTEST_AUTO_RUN=true` (non-blocking; failures do not affect notifications). It can also be triggered manually via API or Web UI.
+
+The result list can be filtered by `eval_status`, `outcome`, `skill_id`, stock code, and evaluation window. `insufficient_data` and `error` rows preserve diagnostic reason and data-fill status.
 
 ### Evaluation Metrics
 
@@ -708,6 +711,8 @@ Backtesting triggers automatically after the daily analysis flow completes (non-
 | `avg_simulated_return_pct` | Average simulated execution return (including SL/TP exits) |
 | `stop_loss_trigger_rate` | Stop-loss trigger rate (only counts records with SL configured) |
 | `take_profit_trigger_rate` | Take-profit trigger rate (only counts records with TP configured) |
+| `coverage` | Coverage diagnostics, including completed, insufficient, and error rates |
+| `diagnostics` | Counts by status, first hit, data-fill status, and evaluation mode |
 
 ---
 

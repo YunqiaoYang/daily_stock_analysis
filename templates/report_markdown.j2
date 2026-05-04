@@ -31,7 +31,7 @@
 {% if secondary_buy and current_price <= secondary_buy %}
 **🟡 {{ e.stock_name }}**: {{ labels.consider_secondary_label | default('可次优买入') }} @ {{ secondary_buy }}
 {% set ns.has_action = true %}{% endif %}
-{% if stop_loss and current_price >= stop_loss %}
+{% if stop_loss and current_price <= stop_loss %}
 **🔴 {{ e.stock_name }}**: {{ labels.stop_loss_hit_label | default('触发止损') }} @ {{ stop_loss }}
 {% set ns.has_action = true %}{% endif %}
 {% if take_profit and current_price >= take_profit %}
@@ -62,7 +62,7 @@
 {% if sniper and current_price %}
 {% set ns.can_buy = current_price <= sniper.get('ideal_buy') if (sniper.get('ideal_buy') and current_price) else false %}
 {% set ns.can_secondary = current_price <= sniper.get('secondary_buy') if (sniper.get('secondary_buy') and current_price) else false %}
-{% set ns.stop_loss_hit = current_price >= sniper.get('stop_loss') if (sniper.get('stop_loss') and current_price) else false %}
+{% set ns.stop_loss_hit = current_price <= sniper.get('stop_loss') if (sniper.get('stop_loss') and current_price) else false %}
 {% set ns.take_profit_hit = current_price >= sniper.get('take_profit') if (sniper.get('take_profit') and current_price) else false %}
 {% set ns.has_action = ns.can_buy or ns.can_secondary or ns.stop_loss_hit or ns.take_profit_hit %}
 {% endif %}
@@ -96,6 +96,13 @@
 {% if intel.get('latest_news') %}
 
 **📢 {{ labels.latest_news_label }}**: {{ intel.latest_news }}
+{% endif %}
+{% if intel.get('news_items') %}
+
+**🧾 {{ 'News Evidence' if report_language == 'en' else '新闻证据' }}**:
+{% for item in intel.news_items[:5] %}
+- {% if item.get('published_date') %}{{ item.published_date }} | {% endif %}{% if item.get('source') %}{{ item.source }} | {% endif %}{{ item.get('title', '') }}{% if item.get('snippet') %}: {{ item.snippet[:180] }}{% endif %}{% if item.get('url') %} ({{ item.url }}){% endif %}
+{% endfor %}
 {% endif %}
 
 {% endif %}
@@ -141,7 +148,12 @@
 
 {% set vol_data = data_persp.get('volume_analysis', {}) %}
 {% if vol_data %}
-**{{ labels.volume_label }}**: {{ labels.volume_ratio_label }} {{ vol_data.get('volume_ratio', 'N/A') }} ({{ vol_data.get('volume_status', '') }}) | {{ labels.turnover_rate_label }} {{ vol_data.get('turnover_rate', 'N/A') }}%
+{% set volume_ratio_value = vol_data.get('volume_ratio') %}
+{% set volume_ratio_text = volume_ratio_value|string|trim %}
+{% set turnover_value = vol_data.get('turnover_rate') %}
+{% set turnover_text = turnover_value|string|trim %}
+{% set turnover_display = 'N/A' if turnover_value is none or turnover_text|lower in ['', '-', 'n/a', 'na', 'none', 'null', '未知', '待补充'] else turnover_text ~ ('' if turnover_text.endswith('%') else '%') %}
+**{{ labels.volume_label }}**: {{ labels.volume_ratio_label }} {{ 'N/A' if volume_ratio_value is none or volume_ratio_text|lower in ['', '-', 'n/a', 'na', 'none', 'null', '未知', '待补充'] else volume_ratio_text }} ({{ vol_data.get('volume_status', '') }}) | {{ labels.turnover_rate_label }} {{ turnover_display }}
 💡 *{{ vol_data.get('volume_meaning', '') }}*
 {% endif %}
 
@@ -253,7 +265,7 @@
 |---------|------|---------|
 | 🎯 {{ labels.ideal_buy_label }} | {{ clean_sniper(sniper.get('ideal_buy')) }} | {% if current_price and sniper.get('ideal_buy') and current_price <= sniper.get('ideal_buy') %}🟢 {{ labels.can_buy_label | default('可买入') }}{% elif current_price and sniper.get('ideal_buy') %}📍 {% endif %}|
 | 🔵 {{ labels.secondary_buy_label }} | {{ clean_sniper(sniper.get('secondary_buy')) }} | {% if current_price and sniper.get('secondary_buy') and current_price <= sniper.get('secondary_buy') %}🟡 {{ labels.consider_secondary_label | default('可次优买入') }}{% elif current_price and sniper.get('secondary_buy') %}📍 {% endif %}|
-| 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss')) }} | {% if current_price and sniper.get('stop_loss') and current_price >= sniper.get('stop_loss') %}🔴 {{ labels.stop_loss_hit_label | default('触发止损') }}{% elif current_price and sniper.get('stop_loss') %}✅ {% endif %}|
+| 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss')) }} | {% if current_price and sniper.get('stop_loss') and current_price <= sniper.get('stop_loss') %}🔴 {{ labels.stop_loss_hit_label | default('触发止损') }}{% elif current_price and sniper.get('stop_loss') %}✅ {% endif %}|
 | 🎊 {{ labels.take_profit_label }} | {{ clean_sniper(sniper.get('take_profit')) }} | {% if current_price and sniper.get('take_profit') and current_price >= sniper.get('take_profit') %}🎯 {{ labels.take_profit_hit_label | default('可达目标') }}{% elif current_price and sniper.get('take_profit') %}📍 {% endif %}|
 {% endif %}
 
@@ -265,6 +277,14 @@
 {% if strategy.stop_loss_reason %}- {{ labels.stop_loss_reason_label | default('止损理由') }}: {{ strategy.stop_loss_reason }}{% endif %}
 {% if strategy.take_profit_reason %}- {{ labels.take_profit_reason_label | default('止盈理由') }}: {{ strategy.take_profit_reason }}{% endif %}
 {% if strategy.decision_reason %}- {{ labels.decision_reason_label | default('决策理由') }}: {{ strategy.decision_reason }}{% endif %}
+{% endif %}
+
+{% if strategy.decision_process %}
+**🔎 {{ labels.decision_process_heading | default('决策过程') }}**
+
+{% for step in strategy.decision_process %}
+- {{ step }}
+{% endfor %}
 {% endif %}
 
 {% set position = battle.get('position_strategy', {}) %}

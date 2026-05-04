@@ -10,6 +10,7 @@ import os
 import tempfile
 import unittest
 from datetime import date, datetime
+from types import SimpleNamespace
 
 from src.config import Config
 from src.core.backtest_engine import OVERALL_SENTINEL_CODE
@@ -197,6 +198,85 @@ class BacktestServiceTestCase(unittest.TestCase):
         self.assertIsNone(skill_summary)
         self.assertIsNone(strategy_summary)
 
+    def test_save_analysis_history_persists_skill_attribution_from_snapshot(self) -> None:
+        fake_result = SimpleNamespace(
+            code="AAPL",
+            name="Apple",
+            sentiment_score=75,
+            operation_advice="buy",
+            trend_prediction="bullish",
+            analysis_summary="agent summary",
+            data_sources="agent:test",
+            raw_response=None,
+            dashboard={},
+            to_dict=lambda: {},
+            get_sniper_points=lambda: {},
+        )
+
+        saved = self.db.save_analysis_history(
+            result=fake_result,
+            query_id="agent-q1",
+            report_type="simple",
+            news_content=None,
+            context_snapshot={
+                "analysis_mode": "agent",
+                "skills": ["bull_trend", "risk_guard"],
+                "primary_skill_id": "bull_trend",
+                "skill_consensus": {"signal": "buy", "confidence": 0.8},
+                "skill_opinions": [{"skill_id": "risk_guard", "signal": "hold"}],
+            },
+        )
+
+        self.assertEqual(saved, 1)
+        with self.db.get_session() as session:
+            row = session.query(AnalysisHistory).filter(AnalysisHistory.query_id == "agent-q1").one()
+            self.assertEqual(row.analysis_mode, "agent")
+            self.assertEqual(row.primary_skill_id, "bull_trend")
+            self.assertEqual(row.skill_ids_json, '["bull_trend", "risk_guard"]')
+            self.assertIn("skill_consensus", row.skill_snapshot_json)
+
+    def test_run_backtest_copies_skill_attribution_and_builds_skill_summary(self) -> None:
+        with self.db.get_session() as session:
+            analysis = session.query(AnalysisHistory).filter(AnalysisHistory.query_id == "q1").one()
+            analysis.analysis_mode = "agent"
+            analysis.primary_skill_id = "bull_trend"
+            analysis.skill_ids_json = '["bull_trend", "risk_guard"]'
+            analysis.skill_snapshot_json = '{"skill_consensus": {"signal": "buy"}}'
+            session.commit()
+
+        service = BacktestService(self.db)
+        service.run_backtest(code="600519", force=False, eval_window_days=3, min_age_days=0, limit=10)
+
+        with self.db.get_session() as session:
+            result = session.query(BacktestResult).one()
+            self.assertEqual(result.analysis_mode, "agent")
+            self.assertEqual(result.primary_skill_id, "bull_trend")
+            self.assertEqual(result.skill_ids_json, '["bull_trend", "risk_guard"]')
+            self.assertEqual(result.evaluation_mode, "signal_close")
+            self.assertEqual(result.data_fill_status, "not_needed")
+            self.assertEqual(result.eval_reason, "completed")
+
+            skill = session.query(BacktestSummary).filter(
+                BacktestSummary.scope == "skill",
+                BacktestSummary.code == "bull_trend",
+            ).one()
+            self.assertEqual(skill.total_evaluations, 1)
+            self.assertEqual(skill.completed_count, 1)
+            self.assertEqual(skill.win_count, 1)
+
+        skill_summary = service.get_skill_summary("bull_trend", eval_window_days=3)
+        self.assertIsNotNone(skill_summary)
+        self.assertEqual(skill_summary["scope"], "skill")
+        self.assertEqual(skill_summary["skill_id"], "bull_trend")
+        self.assertAlmostEqual(skill_summary["win_rate"], 1.0)
+
+    def test_old_analysis_without_skill_attribution_remains_unattributed(self) -> None:
+        result = self._run_and_get_result()
+
+        self.assertIsNone(result.analysis_mode)
+        self.assertIsNone(result.primary_skill_id)
+        self.assertIsNone(result.skill_ids_json)
+
     def test_get_recent_evaluations(self) -> None:
         """Verify get_recent_evaluations returns correct paginated results."""
         service = BacktestService(self.db)
@@ -213,6 +293,52 @@ class BacktestServiceTestCase(unittest.TestCase):
         self.assertEqual(item["outcome"], "win")
         self.assertEqual(item["direction_expected"], "up")
         self.assertTrue(item["direction_correct"])
+
+    def test_get_recent_evaluations_filters_status_outcome_skill_and_days(self) -> None:
+        service = BacktestService(self.db)
+        with self.db.get_session() as session:
+            session.add_all(
+                [
+                    BacktestResult(
+                        analysis_history_id=1,
+                        code="600519",
+                        eval_window_days=3,
+                        engine_version="v1",
+                        eval_status="completed",
+                        outcome="win",
+                        primary_skill_id="bull_trend",
+                        skill_ids_json='["bull_trend", "risk_guard"]',
+                        evaluated_at=datetime.now(),
+                    ),
+                    BacktestResult(
+                        analysis_history_id=2,
+                        code="600519",
+                        eval_window_days=3,
+                        engine_version="v1",
+                        eval_status="insufficient_data",
+                        outcome=None,
+                        primary_skill_id=None,
+                        skill_ids_json=None,
+                        evaluated_at=datetime.now(),
+                    ),
+                ]
+            )
+            session.commit()
+
+        data = service.get_recent_evaluations(
+            code="600519",
+            eval_window_days=3,
+            eval_status="completed",
+            outcome="win",
+            skill_id="risk_guard",
+            days=7,
+            limit=10,
+            page=1,
+        )
+
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["items"][0]["primary_skill_id"], "bull_trend")
+        self.assertEqual(data["items"][0]["skill_ids"], ["bull_trend", "risk_guard"])
 
     def test_multi_stock_summaries(self) -> None:
         """Verify separate summaries for multiple stocks + correct overall aggregate."""

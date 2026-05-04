@@ -73,6 +73,11 @@ beforeEach(() => {
         hitStopLoss: false,
         hitTakeProfit: true,
         simulatedReturnPct: 3.8,
+        evalReason: 'completed',
+        dataFillStatus: 'not_needed',
+        evaluationMode: 'signal_close',
+        primarySkillId: 'bull_trend',
+        skillIds: ['bull_trend'],
       },
     ],
   });
@@ -126,6 +131,29 @@ describe('BacktestPage', () => {
         limit: 20,
       });
       expect(mockGetStockPerformance).toHaveBeenLastCalledWith('AAPL', 20);
+    });
+  });
+
+  it('passes status, outcome, and skill filters to the result query', async () => {
+    render(<BacktestPage />);
+
+    await screen.findByPlaceholderText('Filter by stock code (leave empty for all)');
+
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'completed' } });
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'win' } });
+    fireEvent.change(screen.getByPlaceholderText('Skill ID'), { target: { value: 'bull_trend' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+
+    await waitFor(() => {
+      expect(mockGetResults).toHaveBeenLastCalledWith({
+        code: undefined,
+        evalWindowDays: 10,
+        evalStatus: 'completed',
+        outcome: 'win',
+        skillId: 'bull_trend',
+        page: 1,
+        limit: 20,
+      });
     });
   });
 

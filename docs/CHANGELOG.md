@@ -12,7 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
 
+- [修复] 买入、止损、止盈点位现在会在报告中展示技术面、消息面和风险综合后的决策过程，并修正 Markdown 报告中长仓止损触发方向被反向判断的问题。
+- [修复] 历史详情与完整 Markdown 报告现在会在狙击点位缺失时复用 dashboard 价格位置数据补齐买点、止损、止盈、理由和仓位策略，并把传递到后续 API/报告的数据统一收敛到两位小数。
+- [改进] 回测结果新增 Skill 归因、状态/结果/Skill 筛选、数据补全诊断与真实 Skill 汇总；`BACKTEST_ENABLED` 与 `BACKTEST_AUTO_RUN` 的配置语义也拆分为功能开关和每日自动运行开关。
 - [文档] 新增 `docs/data-source-fallback.md`，梳理 A 股、港股、美股数据源优先级、失败降级、超时边界和用户可见提示。
+- [修复] 美股分析现在会在 Yahoo Finance 限流时使用 Stooq 日线兜底，并补充换手率估算、成交量成本区参考和 Yahoo/Google/Bing RSS 新闻兜底与结构化新闻证据，减少 AAPL 等美股报告中的 `N/A` 与泛化新闻摘要。
 - [新功能] 分析器配置化 — 新增 `src/analysis_config.py` 模块和 `strategies/analysis_config.yaml` 配置文件，支持评分权重、信号阈值、技术指标参数的自定义配置，提供 `aggressive`（激进）、`conservative`（保守）、`default`（均衡）三种评分风格。
 - [修复] Futu 实盘同步现在会在持仓查询失败时中止而不是清空本地镜像持仓，并会透传 `FUTU_TRADE_ENV` / `FUTU_SECURITY_FIRM`；通知报告同时恢复 `US.` / `NASDAQ` / `NYSE` 前缀美股代码的市场识别。
 - [修复] Web/API 批量分析汇总报告现在会校验 Agent 返回的股票名称与当前代码是否一致，修正裸美股代码的市场展示，并在实时价与 LLM 价格冲突时优先采用数据源价格，减少报告标的错配和价格失真。
@@ -96,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] Web 选股页现在会校验并归一化后台任务详情中的选股结果，避免旧任务或空结果快照导致进入 `/screener` 后黑屏。
 - [修复] 选股页默认市场改为“全部市场”，后端在股票池被市场过滤为空时返回明确提示，避免港股/美股 `STOCK_LIST` 被默认 A 股过滤后误报“未提供任何可筛选股票”。
 - [文档] `docs/full-guide.md` 补充本地 WebUI 前端构建、Vite 开发服务、`--serve --schedule` 与 `--serve-only --schedule` 的运行语义说明。
+- [文档] 新增持久项目记忆文档，补齐路线图、任务队列、决策记录、会话日志、环境说明和本地运行手册。
 - [文档] 新增 `docs/report-contract.md`，记录报告结构在历史 API、Markdown、Web、Bot 与通知渠道中的字段依赖和兼容检查项。
 - [文档] 新增 `docs/api-web-desktop-contract-checklist.md`，建立认证、任务队列、历史/报告载荷、系统配置和桌面启动链路的联动检查清单。
 - [文档] 新增 `docs/runbooks/release-docker-desktop-runbook.md`，梳理 CI、Release、Docker、桌面打包、daily workflow、验证命令和回滚路径。

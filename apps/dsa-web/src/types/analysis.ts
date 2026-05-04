@@ -75,6 +75,7 @@ export interface ReportStrategy {
   takeProfit?: string;
   takeProfitReason?: string;
   decisionReason?: string;
+  decisionProcess?: string[];
   positionStrategy?: ReportPositionStrategy;
   actionChecklist?: string[];
 }

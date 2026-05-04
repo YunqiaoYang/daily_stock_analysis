@@ -782,6 +782,7 @@ STOCK_LIST=600519,hk00700,hk01810
 
 - 现已提供 Web 选股工作台（路由 `/screener`）和 FastAPI 接口；但暂未新增独立 CLI 命令
 - A 股的基本面、资金、板块支持最完整；港股和美股目前更多依赖价格、技术结构、可用估值字段和新闻
+- 美股报告会优先使用 Yahoo Finance，遇到限流时用 Stooq 日线兜底；换手率按成交量/可用股本估算，筹码结构以近 120 个交易日成交量成本区作为参考；新闻检索会在通用搜索外补充 Yahoo/Google/Bing RSS 兜底，不再裸显示 `N/A`
 - 本次没有新增专用环境变量，直接复用现有 `STOCK_LIST`、富途自选、新闻搜索和数据源配置
 
 Web 端使用方式：
@@ -891,7 +892,8 @@ python main.py --debug
 
 | 变量 | 默认值 | 说明 |
 |------|-------|------|
-| `BACKTEST_ENABLED` | `true` | 是否在每日分析后自动运行回测 |
+| `BACKTEST_ENABLED` | `true` | 是否启用回测功能（API、Web、Agent 工具入口） |
+| `BACKTEST_AUTO_RUN` | `false` | 是否在每日分析后自动运行回测；必须同时开启 `BACKTEST_ENABLED` |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | 评估窗口（交易日数） |
 | `BACKTEST_MIN_AGE_DAYS` | `14` | 仅回测 N 天前的记录，避免数据不完整 |
 | `BACKTEST_ENGINE_VERSION` | `v1` | 引擎版本号，升级逻辑时用于区分结果 |
@@ -899,7 +901,7 @@ python main.py --debug
 
 ### 自动运行
 
-回测在每日分析流程完成后自动触发（非阻塞，失败不影响通知推送）。也可通过 API 手动触发。
+只有 `BACKTEST_ENABLED=true` 且 `BACKTEST_AUTO_RUN=true` 时，回测才会在每日分析流程完成后自动触发（非阻塞，失败不影响通知推送）。也可通过 API 或 Web 页面手动触发。
 
 ### Web 后台运行
 
@@ -908,6 +910,7 @@ Web 回测页现在默认走后台任务模式：
 - 点击 `Run Backtest` 后，页面会立即返回可交互状态，不会因长回测阻塞整个前端
 - 即使切换到首页、问股、持仓或设置页，后台回测任务仍会继续执行
 - 右下角 `任务中心` 会持续显示回测进度；任务完成后，回测页会自动刷新结果列表与表现汇总
+- 结果列表可按 `eval_status`、`outcome`、`skill_id`、股票代码和评估窗口筛选；`insufficient_data` 与 `error` 会保留诊断原因和数据补全状态
 
 ### 评估指标
 
@@ -919,6 +922,8 @@ Web 回测页现在默认走后台任务模式：
 | `avg_simulated_return_pct` | 平均模拟执行收益率（含止盈止损退出） |
 | `stop_loss_trigger_rate` | 止损触发率（仅统计配置了止损的记录） |
 | `take_profit_trigger_rate` | 止盈触发率（仅统计配置了止盈的记录） |
+| `coverage` | 回测覆盖率诊断，包括完成、数据不足和错误占比 |
+| `diagnostics` | 状态、命中、数据补全和评估模式计数 |
 
 ---
 

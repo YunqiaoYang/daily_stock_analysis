@@ -231,9 +231,10 @@
 | `/api/v1/analysis/status/{task_id}` | GET | 查詢任務狀態 |
 | `/api/v1/history` | GET | 查詢分析歷史記錄 |
 | `/api/v1/backtest/run` | POST | 觸發回測 |
-| `/api/v1/backtest/results` | GET | 查詢回測結果（分頁） |
+| `/api/v1/backtest/results` | GET | 查詢回測結果（分頁；支援狀態/結果/Skill 篩選） |
 | `/api/v1/backtest/performance` | GET | 獲取整體回測表現 |
 | `/api/v1/backtest/performance/{code}` | GET | 獲取單股回測表現 |
+| `/api/v1/backtest/performance/skills/{skill_id}` | GET | 獲取 Skill 維度回測表現 |
 | `/api/v1/agent/skills` | GET | 取得可用策略技能清單（內建/自訂） |
 | `/api/v1/agent/chat/stream` | POST (SSE) | Agent 多輪策略對話（流式） |
 | `/api/health` | GET | 健康檢查 |

@@ -35,6 +35,14 @@ class BacktestResultItem(BaseModel):
     evaluated_at: Optional[str] = None
     operation_advice: Optional[str] = None
     position_recommendation: Optional[str] = None
+    analysis_mode: Optional[str] = None
+    primary_skill_id: Optional[str] = None
+    skill_ids: List[str] = Field(default_factory=list)
+    skill_snapshot: Dict[str, Any] = Field(default_factory=dict)
+    eval_reason: Optional[str] = None
+    data_fill_status: Optional[str] = None
+    evaluation_mode: Optional[str] = None
+    diagnostics: Dict[str, Any] = Field(default_factory=dict)
     start_price: Optional[float] = None
     end_close: Optional[float] = None
     max_high: Optional[float] = None
@@ -66,6 +74,8 @@ class BacktestResultsResponse(BaseModel):
 class PerformanceMetrics(BaseModel):
     scope: str
     code: Optional[str] = None
+    skill_id: Optional[str] = None
+    analysis_mode: Optional[str] = None
     eval_window_days: int
     engine_version: str
     computed_at: Optional[str] = None
@@ -92,3 +102,4 @@ class PerformanceMetrics(BaseModel):
 
     advice_breakdown: Dict[str, Any] = Field(default_factory=dict)
     diagnostics: Dict[str, Any] = Field(default_factory=dict)
+    coverage: Dict[str, Any] = Field(default_factory=dict)

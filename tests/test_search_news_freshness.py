@@ -4,6 +4,8 @@ Unit tests for strict news freshness filtering and strategy window logic (Issue 
 """
 
 import sys
+import os
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -16,7 +18,7 @@ if "newspaper" not in sys.modules:
     mock_np.Config = MagicMock()
     sys.modules["newspaper"] = mock_np
 
-from src.search_service import SearchResponse, SearchResult, SearchService
+from src.search_service import SearchResponse, SearchResult, SearchService, YahooFinanceRSSProvider
 
 
 def _result(title: str, published_date: str | None) -> SearchResult:
@@ -35,6 +37,19 @@ def _response(results) -> SearchResponse:
         results=results,
         provider="Mock",
         success=True,
+    )
+
+
+def _disabled_rss_provider(name: str = "YahooFinanceRSS") -> SimpleNamespace:
+    return SimpleNamespace(
+        name=name,
+        search_symbol=MagicMock(return_value=SearchResponse(
+            query="rss",
+            results=[],
+            provider=name,
+            success=False,
+            error_message="disabled",
+        )),
     )
 
 
@@ -58,7 +73,12 @@ class SearchNewsFreshnessTestCase(unittest.TestCase):
             return_value=response
             or _response([_result("default", datetime.now().date().isoformat())])
         )
-        service._providers[0].search = mock_search
+        service._providers = [
+            SimpleNamespace(is_available=True, name="P1", search=mock_search)
+        ]
+        service._yahoo_finance_rss_provider = _disabled_rss_provider("YahooFinanceRSS")
+        service._google_news_rss_provider = _disabled_rss_provider("GoogleNewsRSS")
+        service._bing_news_rss_provider = _disabled_rss_provider("BingNewsRSS")
         return service, mock_search
 
     def test_effective_window_uses_profile_and_news_max_age(self) -> None:
@@ -151,6 +171,211 @@ class SearchNewsFreshnessTestCase(unittest.TestCase):
         self.assertEqual([r.title for r in resp.results], ["fresh"])
         p1.search.assert_called_once()
         p2.search.assert_called_once()
+
+    def test_search_stock_news_us_query_uses_ticker_for_localized_name(self) -> None:
+        """US news search should not use localized names in English-provider queries."""
+        service, mock_search = self._create_service_with_mock_provider(
+            news_max_age_days=3,
+            news_strategy_profile="short",
+        )
+        service._providers = [
+            SimpleNamespace(is_available=True, name="P1", search=mock_search)
+        ]
+        service._yahoo_finance_rss_provider = SimpleNamespace(
+            name="YahooFinanceRSS",
+            search_symbol=MagicMock(return_value=SearchResponse(
+                query="AAPL stock latest news",
+                results=[],
+                provider="YahooFinanceRSS",
+                success=False,
+                error_message="disabled",
+            )),
+        )
+
+        service.search_stock_news("AAPL", "苹果", max_results=5)
+
+        query = mock_search.call_args[0][0]
+        self.assertEqual(query, "AAPL stock latest news")
+        self.assertNotIn("苹果", query)
+
+    def test_search_comprehensive_intel_us_queries_use_ticker_for_localized_name(self) -> None:
+        """US multi-dimension search should keep localized names out of English queries."""
+        service, mock_search = self._create_service_with_mock_provider(
+            news_max_age_days=3,
+            news_strategy_profile="short",
+        )
+        service._providers = [
+            SimpleNamespace(is_available=True, name="P1", search=mock_search)
+        ]
+        service._yahoo_finance_rss_provider = SimpleNamespace(
+            name="YahooFinanceRSS",
+            search_symbol=MagicMock(return_value=SearchResponse(
+                query="AAPL stock news",
+                results=[],
+                provider="YahooFinanceRSS",
+                success=False,
+                error_message="disabled",
+            )),
+        )
+        fresh = datetime.now().date().isoformat()
+        mock_search.side_effect = [
+            _response([_result("latest_news", fresh)]),
+            _response([_result("market_analysis", fresh)]),
+        ]
+
+        with patch("src.search_service.time.sleep"):
+            service.search_comprehensive_intel(
+                stock_code="AAPL",
+                stock_name="苹果",
+                max_searches=2,
+            )
+
+        queries = [call_args[0][0] for call_args in mock_search.call_args_list]
+        self.assertEqual(
+            queries,
+            [
+                "AAPL stock news -market -index -Warren Buffett -Fed -rate",
+                "AAPL analyst rating target price report",
+            ],
+        )
+        for query in queries:
+            self.assertNotIn("苹果", query)
+
+    def test_search_stock_news_uses_yahoo_rss_before_paid_us_providers(self) -> None:
+        """US latest-news search should use API-key-free Yahoo RSS when it has results."""
+        service, mock_search = self._create_service_with_mock_provider(
+            news_max_age_days=3,
+            news_strategy_profile="short",
+        )
+        service._providers = [
+            SimpleNamespace(is_available=True, name="P1", search=mock_search)
+        ]
+        fresh = datetime.now().date().isoformat()
+        rss_response = SearchResponse(
+            query="AAPL stock latest news",
+            results=[_result("Apple RSS headline", fresh)],
+            provider="YahooFinanceRSS",
+            success=True,
+        )
+        rss_provider = SimpleNamespace(
+            name="YahooFinanceRSS",
+            search_symbol=MagicMock(return_value=rss_response),
+        )
+        service._yahoo_finance_rss_provider = rss_provider
+
+        resp = service.search_stock_news("AAPL", "苹果", max_results=5)
+
+        self.assertEqual(resp.provider, "YahooFinanceRSS")
+        self.assertEqual([item.title for item in resp.results], ["Apple RSS headline"])
+        rss_provider.search_symbol.assert_called_once()
+        mock_search.assert_not_called()
+
+    def test_search_stock_news_uses_google_rss_when_yahoo_rss_fails(self) -> None:
+        """Google News RSS should back up Yahoo RSS before paid providers are used."""
+        service, mock_search = self._create_service_with_mock_provider(
+            news_max_age_days=3,
+            news_strategy_profile="short",
+        )
+        service._providers = [
+            SimpleNamespace(is_available=True, name="P1", search=mock_search)
+        ]
+        service._yahoo_finance_rss_provider = _disabled_rss_provider("YahooFinanceRSS")
+        fresh = datetime.now().date().isoformat()
+        google_response = SearchResponse(
+            query="AAPL stock latest news",
+            results=[_result("Apple Google headline", fresh)],
+            provider="GoogleNewsRSS",
+            success=True,
+        )
+        google_provider = SimpleNamespace(
+            name="GoogleNewsRSS",
+            search_symbol=MagicMock(return_value=google_response),
+        )
+        service._google_news_rss_provider = google_provider
+
+        resp = service.search_stock_news("AAPL", "苹果", max_results=5)
+
+        self.assertEqual(resp.provider, "GoogleNewsRSS")
+        self.assertEqual([item.title for item in resp.results], ["Apple Google headline"])
+        google_provider.search_symbol.assert_called_once()
+        mock_search.assert_not_called()
+
+    def test_search_stock_news_uses_bing_rss_when_yahoo_and_google_fail(self) -> None:
+        """Bing News RSS should back up the first two RSS providers before paid search."""
+        service, mock_search = self._create_service_with_mock_provider(
+            news_max_age_days=3,
+            news_strategy_profile="short",
+        )
+        service._providers = [
+            SimpleNamespace(is_available=True, name="P1", search=mock_search)
+        ]
+        service._yahoo_finance_rss_provider = _disabled_rss_provider("YahooFinanceRSS")
+        service._google_news_rss_provider = _disabled_rss_provider("GoogleNewsRSS")
+        fresh = datetime.now().date().isoformat()
+        bing_response = SearchResponse(
+            query="AAPL stock latest news",
+            results=[_result("Apple Bing headline", fresh)],
+            provider="BingNewsRSS",
+            success=True,
+        )
+        bing_provider = SimpleNamespace(
+            name="BingNewsRSS",
+            search_symbol=MagicMock(return_value=bing_response),
+        )
+        service._bing_news_rss_provider = bing_provider
+
+        resp = service.search_stock_news("AAPL", "苹果", max_results=5)
+
+        self.assertEqual(resp.provider, "BingNewsRSS")
+        self.assertEqual([item.title for item in resp.results], ["Apple Bing headline"])
+        bing_provider.search_symbol.assert_called_once()
+        mock_search.assert_not_called()
+
+    def test_service_available_when_only_rss_providers_available(self) -> None:
+        """Pipeline availability gates should allow API-key-free RSS providers."""
+        service = SearchService(
+            searxng_public_instances_enabled=False,
+            news_max_age_days=3,
+            news_strategy_profile="short",
+        )
+        service._providers = []
+        service._yahoo_finance_rss_provider = SimpleNamespace(is_available=True)
+        service._google_news_rss_provider = SimpleNamespace(is_available=False)
+        service._bing_news_rss_provider = SimpleNamespace(is_available=False)
+
+        self.assertTrue(service.is_available)
+
+    def test_search_comprehensive_intel_us_latest_news_uses_yahoo_rss(self) -> None:
+        """US comprehensive intel should fill latest_news from Yahoo RSS before rotating providers."""
+        service, mock_search = self._create_service_with_mock_provider(
+            news_max_age_days=3,
+            news_strategy_profile="short",
+        )
+        service._providers = [
+            SimpleNamespace(is_available=True, name="P1", search=mock_search)
+        ]
+        fresh = datetime.now().date().isoformat()
+        rss_response = SearchResponse(
+            query="AAPL stock news -market -index -Warren Buffett -Fed -rate",
+            results=[_result("Apple latest RSS", fresh)],
+            provider="YahooFinanceRSS",
+            success=True,
+        )
+        service._yahoo_finance_rss_provider = SimpleNamespace(
+            name="YahooFinanceRSS",
+            search_symbol=MagicMock(return_value=rss_response),
+        )
+        mock_search.return_value = _response([_result("market analysis", fresh)])
+
+        with patch("src.search_service.time.sleep"):
+            intel = service.search_comprehensive_intel("AAPL", "苹果", max_searches=2)
+
+        self.assertEqual(
+            [item.title for item in intel["latest_news"].results],
+            ["Apple latest RSS"],
+        )
+        self.assertEqual(mock_search.call_count, 1)
+        self.assertEqual(mock_search.call_args[0][0], "AAPL analyst rating target price report")
 
     def test_search_comprehensive_intel_splits_strict_and_non_strict_filters(self) -> None:
         """Latest news stays strict while market analysis keeps undated results."""
@@ -257,6 +482,58 @@ class SearchNewsFreshnessTestCase(unittest.TestCase):
         resolved = service._effective_news_window_days()
         self.assertEqual(resolved, 3)
         self.assertEqual(service.news_window_days, 99)
+
+
+class YahooFinanceRSSProviderTestCase(unittest.TestCase):
+    """Tests for the US RSS latest-news fallback provider."""
+
+    def test_search_symbol_parses_rss_items(self) -> None:
+        rss = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss><channel>
+          <item>
+            <title>Apple unveils product roadmap</title>
+            <link>https://finance.yahoo.com/news/apple-roadmap.html</link>
+            <description><![CDATA[Apple shared <b>specific</b> timing details.]]></description>
+            <pubDate>Fri, 24 Apr 2026 12:30:00 GMT</pubDate>
+          </item>
+        </channel></rss>
+        """
+        fake_response = SimpleNamespace(
+            text=rss,
+            raise_for_status=MagicMock(),
+        )
+
+        with patch("src.search_service.requests.get", return_value=fake_response) as mock_get:
+            provider = YahooFinanceRSSProvider()
+            response = provider.search_symbol("AAPL", "AAPL stock latest news", max_results=5)
+
+        self.assertTrue(response.success)
+        self.assertEqual(response.provider, "YahooFinanceRSS")
+        self.assertEqual(response.results[0].title, "Apple unveils product roadmap")
+        self.assertEqual(response.results[0].snippet, "Apple shared specific timing details.")
+        self.assertEqual(response.results[0].published_date, "2026-04-24")
+        mock_get.assert_called_once()
+
+    def test_parse_feed_date_normalizes_rfc_timezone_to_local_date(self) -> None:
+        """RSS pubDate should preserve timezone semantics before freshness filtering."""
+        old_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "Asia/Shanghai"
+            if hasattr(time, "tzset"):
+                time.tzset()
+
+            parsed = YahooFinanceRSSProvider._parse_feed_date(
+                "Fri, 24 Apr 2026 23:30:00 GMT"
+            )
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            if hasattr(time, "tzset"):
+                time.tzset()
+
+        self.assertEqual(parsed, "2026-04-25")
 
     def test_unix_timestamp_normalizes_to_local_date(self) -> None:
         """Unix timestamp should be converted to local date before window filtering."""

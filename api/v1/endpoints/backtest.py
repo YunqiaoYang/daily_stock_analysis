@@ -110,13 +110,26 @@ def _build_backtest_task_title(code: Optional[str]) -> str:
 def get_backtest_results(
     code: Optional[str] = Query(None, description="股票代码筛选"),
     eval_window_days: Optional[int] = Query(None, ge=1, le=120, description="评估窗口过滤"),
+    eval_status: Optional[str] = Query(None, description="评估状态过滤：completed/insufficient_data/error"),
+    outcome: Optional[str] = Query(None, description="结果过滤：win/loss/neutral"),
+    skill_id: Optional[str] = Query(None, description="Skill ID 过滤"),
+    days: Optional[int] = Query(None, ge=1, le=3650, description="仅返回最近 N 天评估结果"),
     page: int = Query(1, ge=1, description="页码"),
     limit: int = Query(20, ge=1, le=200, description="每页数量"),
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> BacktestResultsResponse:
     try:
         service = BacktestService(db_manager)
-        data = service.get_recent_evaluations(code=code, eval_window_days=eval_window_days, limit=limit, page=page)
+        data = service.get_recent_evaluations(
+            code=code,
+            eval_window_days=eval_window_days,
+            eval_status=eval_status,
+            outcome=outcome,
+            skill_id=skill_id,
+            days=days,
+            limit=limit,
+            page=page,
+        )
         items = [BacktestResultItem(**item) for item in data.get("items", [])]
         return BacktestResultsResponse(
             total=int(data.get("total", 0)),
@@ -129,6 +142,40 @@ def get_backtest_results(
         raise HTTPException(
             status_code=500,
             detail={"error": "internal_error", "message": f"查询回测结果失败: {str(exc)}"},
+        )
+
+
+@router.get(
+    "/performance/skills/{skill_id}",
+    response_model=PerformanceMetrics,
+    responses={
+        200: {"description": "Skill 回测表现"},
+        404: {"description": "无回测汇总", "model": ErrorResponse},
+        500: {"description": "服务器错误", "model": ErrorResponse},
+    },
+    summary="获取 Skill 回测表现",
+)
+def get_skill_performance(
+    skill_id: str,
+    eval_window_days: Optional[int] = Query(None, ge=1, le=120, description="评估窗口过滤"),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> PerformanceMetrics:
+    try:
+        service = BacktestService(db_manager)
+        summary = service.get_skill_summary(skill_id, eval_window_days=eval_window_days)
+        if summary is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": "not_found", "message": f"未找到 {skill_id} 的 Skill 回测汇总"},
+            )
+        return PerformanceMetrics(**summary)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"查询 Skill 表现失败: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail={"error": "internal_error", "message": f"查询 Skill 表现失败: {str(exc)}"},
         )
 
 

@@ -222,9 +222,9 @@ instructions: |
 
 ## 回测功能
 
-- 配置项：`BACKTEST_ENABLED`, `BACKTEST_EVAL_WINDOW_DAYS`, `BACKTEST_MIN_AGE_DAYS`
+- 配置项：`BACKTEST_ENABLED`, `BACKTEST_AUTO_RUN`, `BACKTEST_EVAL_WINDOW_DAYS`, `BACKTEST_MIN_AGE_DAYS`
 - 评估历史分析准确率
-- 统计：方向胜率、止损触发率、止盈触发率
+- 统计：方向胜率、止损触发率、止盈触发率；支持按股票、状态、结果和 Skill 归因筛选
 
 ---
 

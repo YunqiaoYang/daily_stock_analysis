@@ -38,6 +38,9 @@ class BacktestResultLike(Protocol):
     first_hit: Optional[str]
     first_hit_trading_days: Optional[int]
     operation_advice: Optional[str]
+    eval_reason: Optional[str]
+    data_fill_status: Optional[str]
+    evaluation_mode: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -142,6 +145,7 @@ class BacktestEngine:
                 "position_recommendation": cls.infer_position_recommendation(operation_advice),
                 "direction_expected": cls.infer_direction_expected(operation_advice),
                 "eval_status": "error",
+                "eval_reason": "invalid_start_price",
             }
 
         eval_days = int(config.eval_window_days)
@@ -155,6 +159,7 @@ class BacktestEngine:
                 "position_recommendation": cls.infer_position_recommendation(operation_advice),
                 "direction_expected": cls.infer_direction_expected(operation_advice),
                 "eval_status": "insufficient_data",
+                "eval_reason": "forward_bars_insufficient",
                 "eval_window_days": eval_days,
             }
 
@@ -210,6 +215,7 @@ class BacktestEngine:
             "eval_window_days": eval_days,
             "engine_version": config.engine_version,
             "eval_status": "completed",
+            "eval_reason": "completed",
             "operation_advice": operation_advice,
             "position_recommendation": position,
             "start_price": start_price,
@@ -249,6 +255,7 @@ class BacktestEngine:
         total = len(results_list)
         completed = [r for r in results_list if (r.eval_status or "") == "completed"]
         insufficient_count = sum(1 for r in results_list if (r.eval_status or "") == "insufficient_data")
+        error_count = sum(1 for r in results_list if (r.eval_status or "") == "error")
 
         long_count = sum(1 for r in completed if (r.position_recommendation or "") == "long")
         cash_count = sum(1 for r in completed if (r.position_recommendation or "") == "cash")
@@ -321,6 +328,11 @@ class BacktestEngine:
 
         advice_breakdown = cls._compute_advice_breakdown(completed)
         diagnostics = cls._compute_diagnostics(results_list)
+        coverage = {
+            "completed_rate_pct": round(len(completed) / total * 100, 2) if total else None,
+            "insufficient_rate_pct": round(insufficient_count / total * 100, 2) if total else None,
+            "error_rate_pct": round(error_count / total * 100, 2) if total else None,
+        }
 
         return {
             "scope": scope,
@@ -330,6 +342,7 @@ class BacktestEngine:
             "total_evaluations": total,
             "completed_count": len(completed),
             "insufficient_count": insufficient_count,
+            "error_count": error_count,
             "long_count": long_count,
             "cash_count": cash_count,
             "win_count": win_count,
@@ -346,6 +359,7 @@ class BacktestEngine:
             "avg_days_to_first_hit": avg_days_to_first_hit,
             "advice_breakdown": advice_breakdown,
             "diagnostics": diagnostics,
+            "coverage": coverage,
         }
 
     @staticmethod
@@ -544,12 +558,24 @@ class BacktestEngine:
     def _compute_diagnostics(results: List[BacktestResultLike]) -> Dict[str, Any]:
         status_counts: Dict[str, int] = {}
         first_hit_counts: Dict[str, int] = {}
+        reason_counts: Dict[str, int] = {}
+        data_fill_counts: Dict[str, int] = {}
+        evaluation_mode_counts: Dict[str, int] = {}
         for row in results:
             status = (row.eval_status or "").strip() or "(unknown)"
             status_counts[status] = status_counts.get(status, 0) + 1
             first_hit = (row.first_hit or "").strip() or "(none)"
             first_hit_counts[first_hit] = first_hit_counts.get(first_hit, 0) + 1
+            reason = (getattr(row, "eval_reason", None) or "").strip() or "(none)"
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+            data_fill_status = (getattr(row, "data_fill_status", None) or "").strip() or "(none)"
+            data_fill_counts[data_fill_status] = data_fill_counts.get(data_fill_status, 0) + 1
+            evaluation_mode = (getattr(row, "evaluation_mode", None) or "").strip() or "(none)"
+            evaluation_mode_counts[evaluation_mode] = evaluation_mode_counts.get(evaluation_mode, 0) + 1
         return {
             "eval_status": status_counts,
             "first_hit": first_hit_counts,
+            "eval_reason": reason_counts,
+            "data_fill_status": data_fill_counts,
+            "evaluation_mode": evaluation_mode_counts,
         }

@@ -15,6 +15,7 @@ import types
 import unittest
 import sys
 import os
+import pandas as pd
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, PropertyMock
@@ -407,6 +408,16 @@ class TestAgentResultConversion(unittest.TestCase):
         self.assertEqual(result.sentiment_score, 80)
         self.assertEqual(result.trend_prediction, "看多")
         self.assertEqual(result.decision_type, "hold")
+        self.assertEqual(result.analysis_summary, "Testing")
+        self.assertEqual(result.key_points, "Strong")
+        self.assertEqual(result.risk_warning, "High valuation")
+        self.assertEqual(result.buy_reason, "Leader")
+        self.assertEqual(result.trend_analysis, "Upward")
+        self.assertEqual(result.technical_analysis, "Bullish MACD")
+        self.assertEqual(result.fundamental_analysis, "Strong revenue")
+        self.assertEqual(result.short_term_outlook, "Bullish")
+        self.assertEqual(result.medium_term_outlook, "Stable")
+        self.assertIn("Strong", result.raw_response or "")
         self.assertIn("agent:gemini", result.data_sources)
         self.assertIsNotNone(result.dashboard)
 
@@ -745,6 +756,170 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
             pipeline.db.save_news_intel.assert_called_once()
             saved_kwargs = pipeline.db.save_news_intel.call_args.kwargs
             self.assertEqual(saved_kwargs["name"], "科创芯片ETF")
+
+
+class TestUSDataEnrichment(unittest.TestCase):
+    """US-specific data enrichment helpers."""
+
+    def test_build_us_volume_profile_chip_fallback(self):
+        from src.core.pipeline import StockAnalysisPipeline
+
+        df = pd.DataFrame({
+            "close": [90.0, 95.0, 100.0, 105.0, 110.0],
+            "volume": [10_000, 20_000, 40_000, 20_000, 10_000],
+        })
+        realtime = SimpleNamespace(price=104.0)
+
+        chip = StockAnalysisPipeline._build_us_volume_profile_chip_fallback("AAPL", df, realtime)
+
+        self.assertIsNotNone(chip)
+        self.assertEqual(chip["source"], "us_volume_profile")
+        self.assertAlmostEqual(chip["profit_ratio"], 0.7)
+        self.assertEqual(chip["avg_cost"], 100.0)
+        self.assertIn("90%成交量成本区", chip["concentration_display"])
+
+    def test_attach_news_evidence_to_result_sets_latest_news_and_items(self):
+        from src.core.pipeline import StockAnalysisPipeline
+        from src.analyzer import AnalysisResult
+
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple Inc.",
+            sentiment_score=60,
+            trend_prediction="震荡",
+            operation_advice="持有",
+            dashboard={"intelligence": {}},
+        )
+        news_items = [{
+            "title": "Apple announces new AI chips",
+            "snippet": "Apple disclosed concrete product details.",
+            "source": "Example News",
+            "published_date": "2026-04-24",
+            "url": "https://example.com/aapl-ai",
+        }]
+
+        StockAnalysisPipeline._attach_news_evidence_to_result(result, news_items)
+
+        intel = result.dashboard["intelligence"]
+        self.assertEqual(len(intel["news_items"]), 1)
+        self.assertIn("Apple announces new AI chips", intel["latest_news"])
+
+    def test_attach_news_evidence_replaces_placeholder_latest_news(self):
+        from src.core.pipeline import StockAnalysisPipeline
+        from src.analyzer import AnalysisResult
+
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple Inc.",
+            sentiment_score=60,
+            trend_prediction="震荡",
+            operation_advice="持有",
+            dashboard={"intelligence": {"latest_news": "N/A"}},
+        )
+        news_items = [{
+            "title": "Apple announces new AI chips",
+            "snippet": "Apple disclosed concrete product details.",
+            "source": "Example News",
+            "published_date": "2026-04-24",
+            "url": "https://example.com/aapl-ai",
+        }]
+
+        StockAnalysisPipeline._attach_news_evidence_to_result(result, news_items)
+
+        intel = result.dashboard["intelligence"]
+        self.assertNotEqual(intel["latest_news"], "N/A")
+        self.assertIn("Apple announces new AI chips", intel["latest_news"])
+
+    def test_enhance_context_preserves_dict_chip_health(self):
+        from src.core.pipeline import StockAnalysisPipeline
+
+        pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+        pipeline.config = SimpleNamespace(report_language="zh")
+        pipeline.search_service = SimpleNamespace(news_window_days=3)
+
+        enhanced = pipeline._enhance_context(
+            {"code": "AAPL"},
+            realtime_quote=None,
+            chip_data={
+                "profit_ratio": 0.79,
+                "avg_cost": 261.85,
+                "concentration": 0.1,
+                "chip_health": "警惕",
+            },
+            trend_result=None,
+            stock_name="Apple",
+            fundamental_context={},
+        )
+
+        self.assertEqual(enhanced["chip"]["chip_health"], "警惕")
+        self.assertEqual(enhanced["chip"]["chip_status"], "警惕")
+
+    def test_recent_cached_history_allows_network_fail_open(self):
+        from datetime import date, timedelta
+        from src.core.pipeline import StockAnalysisPipeline
+
+        pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+        pipeline.db = MagicMock()
+        pipeline.db.get_latest_data.return_value = [
+            SimpleNamespace(date=date.today() - timedelta(days=1))
+            for _ in range(20)
+        ]
+
+        self.assertTrue(pipeline._has_recent_cached_history("AAPL"))
+
+    def test_fill_volume_analysis_sanitizes_agent_none_turnover(self):
+        from src.analyzer import AnalysisResult, fill_volume_analysis_if_needed
+
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple",
+            sentiment_score=68,
+            trend_prediction="看多",
+            operation_advice="持有",
+            dashboard={
+                "data_perspective": {
+                    "volume_analysis": {
+                        "volume_ratio": "None",
+                        "turnover_rate": "None",
+                        "volume_status": "缩量上涨",
+                    }
+                }
+            },
+        )
+        trend = SimpleNamespace(volume_ratio_10d=0.5, volume_status=SimpleNamespace(value="缩量上涨"))
+
+        fill_volume_analysis_if_needed(result, trend_result=trend, realtime_quote=None)
+
+        volume = result.dashboard["data_perspective"]["volume_analysis"]
+        self.assertEqual(volume["volume_ratio"], 0.5)
+        self.assertEqual(volume["turnover_rate"], "N/A")
+
+    def test_fill_volume_analysis_does_not_keep_llm_turnover_without_source(self):
+        from src.analyzer import AnalysisResult, fill_volume_analysis_if_needed
+
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple",
+            sentiment_score=68,
+            trend_prediction="看多",
+            operation_advice="持有",
+            dashboard={
+                "data_perspective": {
+                    "volume_analysis": {
+                        "volume_ratio": 0.5,
+                        "turnover_rate": 0.82,
+                        "volume_status": "缩量上涨",
+                    }
+                }
+            },
+        )
+        realtime = SimpleNamespace(turnover_rate=None, volume_ratio=None)
+        trend = SimpleNamespace(volume_ratio_10d=0.5, volume_status=SimpleNamespace(value="缩量上涨"))
+
+        fill_volume_analysis_if_needed(result, trend_result=trend, realtime_quote=realtime)
+
+        volume = result.dashboard["data_perspective"]["volume_analysis"]
+        self.assertEqual(volume["turnover_rate"], "N/A")
 
 
 # ============================================================

@@ -460,6 +460,7 @@ Do not request more data or call tools.
                 call_type="agent_fast_dashboard_multi",
             )
         orch_result = self._execute_pipeline(ctx, parse_dashboard=True)
+        self._export_skill_attribution_snapshot(context, ctx)
 
         return AgentResult(
             success=orch_result.success,
@@ -1101,6 +1102,45 @@ Do not request more data or call tools.
 
         return ctx
 
+    def _export_skill_attribution_snapshot(
+        self,
+        context: Optional[Dict[str, Any]],
+        ctx: AgentContext,
+    ) -> None:
+        """Write lightweight skill attribution back to the caller-owned snapshot."""
+        if not isinstance(context, dict):
+            return
+
+        requested_skills = [
+            str(skill_id).strip()
+            for skill_id in (ctx.meta.get("skills_requested") or [])
+            if str(skill_id).strip() and str(skill_id).strip().lower() != "all"
+        ]
+        if requested_skills:
+            context.setdefault("skills", requested_skills)
+            context.setdefault("primary_skill_id", requested_skills[0])
+
+        consensus = ctx.get_data("skill_consensus")
+        if consensus is not None:
+            context["skill_consensus"] = consensus
+
+        skill_agent_names = set(getattr(self, "_skill_agent_names", set()) or set())
+        opinions = []
+        for opinion in ctx.opinions:
+            if opinion.agent_name not in skill_agent_names:
+                continue
+            opinions.append(
+                {
+                    "skill_id": opinion.agent_name,
+                    "signal": opinion.signal,
+                    "confidence": opinion.confidence,
+                    "reasoning": opinion.reasoning,
+                    "key_levels": opinion.key_levels,
+                }
+            )
+        if opinions:
+            context["skill_opinions"] = opinions
+
     @staticmethod
     def _fallback_summary(ctx: AgentContext) -> str:
         """Build a plaintext summary when dashboard JSON is unavailable."""
@@ -1340,6 +1380,18 @@ Do not request more data or call tools.
         if latest_news and not intelligence.get("latest_news"):
             intelligence["latest_news"] = latest_news
 
+        decision_process = self._build_decision_process(
+            ctx=ctx,
+            battle=battle,
+            intelligence=intelligence,
+            sniper=sniper,
+            key_levels=key_levels,
+            decision_type=decision_type,
+            analysis_summary=analysis_summary,
+        )
+        if decision_process:
+            battle["decision_process"] = decision_process
+
         if not core.get("one_sentence"):
             core["one_sentence"] = _truncate_text(analysis_summary, 60)
         if not core.get("time_sensitivity"):
@@ -1500,9 +1552,18 @@ Do not request more data or call tools.
                     "support_level": key_levels.get("support") or key_levels.get("immediate_support") or "N/A",
                     "resistance_level": key_levels.get("resistance") or key_levels.get("current_resistance") or "N/A",
                 }
+            volume_ratio = (realtime or {}).get("volume_ratio")
+            if volume_ratio is None and is_us_style:
+                volume_ratio = (
+                    trend_dict.get("volume_ratio_10d")
+                    or trend_dict.get("volume_ratio")
+                    or tech_raw.get("volume_ratio_10d")
+                    or tech_raw.get("volume_ratio")
+                )
+            turnover_rate = (realtime or {}).get("turnover_rate")
             data_perspective["volume_analysis"] = {
-                "volume_ratio": (realtime or {}).get("volume_ratio", "N/A"),
-                "turnover_rate": (realtime or {}).get("turnover_rate", "N/A"),
+                "volume_ratio": volume_ratio if volume_ratio is not None else "N/A",
+                "turnover_rate": turnover_rate if turnover_rate is not None else "N/A",
                 "volume_status": trend_dict.get("volume_status") or tech_raw.get("volume_status", "N/A"),
                 "volume_meaning": tech_raw.get("reasoning", "") if tech_raw else "",
             }
@@ -1512,9 +1573,9 @@ Do not request more data or call tools.
             if concentration is None:
                 concentration = chip.get("concentration")
             data_perspective["chip_structure"] = {
-                "profit_ratio": chip.get("profit_ratio", "N/A"),
-                "avg_cost": chip.get("avg_cost", "N/A"),
-                "concentration": concentration if concentration is not None else "N/A",
+                "profit_ratio": chip.get("profit_ratio_display") or chip.get("profit_ratio", "N/A"),
+                "avg_cost": chip.get("avg_cost_display") or chip.get("avg_cost", "N/A"),
+                "concentration": chip.get("concentration_display") or (concentration if concentration is not None else "N/A"),
                 "chip_health": chip.get("chip_health", "一般"),
             }
 
@@ -1572,6 +1633,126 @@ Do not request more data or call tools.
         intel_raw = intel.raw_data if intel and isinstance(intel.raw_data, dict) else {}
         absorb(intel_raw.get("positive_catalysts"))
         return catalysts[:8]
+
+    def _build_decision_process(
+        self,
+        *,
+        ctx: AgentContext,
+        battle: Dict[str, Any],
+        intelligence: Dict[str, Any],
+        sniper: Dict[str, Any],
+        key_levels: Dict[str, Any],
+        decision_type: str,
+        analysis_summary: str,
+    ) -> List[str]:
+        """Build a concise, report-safe decision trace from agent evidence."""
+
+        existing = _clean_text_list(battle.get("decision_process"))
+        if existing:
+            return existing[:6]
+
+        report_language = normalize_report_language(ctx.meta.get("report_language", "zh"))
+        technical = self._latest_opinion(ctx, {"technical", "intraday"})
+        intel = self._latest_opinion(ctx, {"intel"})
+        risk = self._latest_opinion(ctx, {"risk"})
+
+        steps: List[str] = []
+
+        if report_language == "en":
+            if technical is not None:
+                level_parts = []
+                for label, key in (
+                    ("support", "support"),
+                    ("resistance", "resistance"),
+                    ("stop", "stop_loss"),
+                ):
+                    value = key_levels.get(key)
+                    if value not in (None, "", "N/A"):
+                        level_parts.append(f"{label} {value}")
+                suffix = f" ({'; '.join(level_parts)})" if level_parts else ""
+                steps.append(f"Technical: {_truncate_text(technical.reasoning, 180)}{suffix}")
+
+            news_parts = []
+            if intel is not None and intel.reasoning:
+                news_parts.append(_truncate_text(intel.reasoning, 180))
+            catalysts = _clean_text_list(intelligence.get("positive_catalysts")) or []
+            alerts = _clean_text_list(intelligence.get("risk_alerts")) or []
+            if catalysts:
+                news_parts.append("catalysts: " + "; ".join(catalysts[:2]))
+            if alerts:
+                news_parts.append("risks: " + "; ".join(alerts[:2]))
+            if news_parts:
+                steps.append("News: " + " | ".join(news_parts[:4]))
+
+            if risk is not None and risk.reasoning:
+                steps.append("Risk: " + _truncate_text(risk.reasoning, 180))
+
+            point_parts = []
+            for label, key in (
+                ("entry", "ideal_buy"),
+                ("secondary", "secondary_buy"),
+                ("stop", "stop_loss"),
+                ("target", "take_profit"),
+            ):
+                value = sniper.get(key)
+                if value not in (None, "", "N/A", "待补充"):
+                    point_parts.append(f"{label} {value}")
+            if point_parts:
+                steps.append("Plan: " + "; ".join(point_parts))
+
+            if analysis_summary:
+                steps.append(f"Synthesis: {analysis_summary} Final signal: {decision_type}.")
+        else:
+            if technical is not None:
+                level_parts = []
+                for label, key in (
+                    ("支撑", "support"),
+                    ("压力", "resistance"),
+                    ("止损", "stop_loss"),
+                ):
+                    value = key_levels.get(key)
+                    if value not in (None, "", "N/A"):
+                        level_parts.append(f"{label} {value}")
+                suffix = f"（{'; '.join(level_parts)}）" if level_parts else ""
+                steps.append(f"技术面：{_truncate_text(technical.reasoning, 180)}{suffix}")
+
+            news_parts = []
+            if intel is not None and intel.reasoning:
+                news_parts.append(_truncate_text(intel.reasoning, 180))
+            catalysts = _clean_text_list(intelligence.get("positive_catalysts")) or []
+            alerts = _clean_text_list(intelligence.get("risk_alerts")) or []
+            if catalysts:
+                news_parts.append("利好：" + "；".join(catalysts[:2]))
+            if alerts:
+                news_parts.append("风险：" + "；".join(alerts[:2]))
+            if news_parts:
+                steps.append("消息面：" + " | ".join(news_parts[:4]))
+
+            if risk is not None and risk.reasoning:
+                steps.append("风控面：" + _truncate_text(risk.reasoning, 180))
+
+            point_parts = []
+            for label, key in (
+                ("买点", "ideal_buy"),
+                ("次优买点", "secondary_buy"),
+                ("止损", "stop_loss"),
+                ("止盈", "take_profit"),
+            ):
+                value = sniper.get(key)
+                if value not in (None, "", "N/A", "待补充"):
+                    point_parts.append(f"{label} {value}")
+            if point_parts:
+                steps.append("点位计划：" + "；".join(point_parts))
+
+            if analysis_summary:
+                steps.append(f"综合决策：{analysis_summary} 最终信号为 {decision_type}。")
+
+        deduped: List[str] = []
+        for step in steps:
+            text = str(step).strip()
+            if text and text not in deduped:
+                deduped.append(text)
+        return deduped[:6]
 
     @staticmethod
     def _latest_opinion(ctx: AgentContext, names: set[str]) -> Optional[Any]:
@@ -1965,6 +2146,29 @@ def _first_non_empty_text(*values: Any) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
+
+
+def _clean_text_list(value: Any) -> List[str]:
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if not isinstance(value, list):
+        return []
+    cleaned: List[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            text = str(
+                item.get("description")
+                or item.get("text")
+                or item.get("reason")
+                or item.get("title")
+                or ""
+            ).strip()
+        else:
+            text = str(item).strip()
+        if text and text not in cleaned:
+            cleaned.append(text)
+    return cleaned
 
 
 def _truncate_text(text: Any, limit: int) -> str:

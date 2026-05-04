@@ -83,6 +83,9 @@ Your synthesis must go beyond reformatting agent outputs. Specifically:
    - "Consider position sizing" is NOT actionable
    - "Use 5% position with 3% stop below the support level" IS actionable
    - State specific price levels, not vague ranges
+   - Include a `dashboard.battle_plan.decision_process` list showing how
+     technical evidence, news/sentiment, risk checks, and final levels were
+     combined
 
 4. **Time-horizon alignment**: Do all agents agree on time horizon?
    - If Technical says "short-term bullish" but Intel says "long-term caution", reconcile

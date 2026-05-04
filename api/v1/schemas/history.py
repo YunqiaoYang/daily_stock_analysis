@@ -187,6 +187,7 @@ class ReportStrategy(BaseModel):
     take_profit: Optional[str] = Field(None, description="止盈价")
     take_profit_reason: Optional[str] = Field(None, description="止盈位理由")
     decision_reason: Optional[str] = Field(None, description="整体决策理由")
+    decision_process: Optional[List[str]] = Field(None, description="技术面、消息面和风险综合决策过程")
     position_strategy: Optional[ReportPositionStrategy] = Field(None, description="仓位与执行策略")
     action_checklist: Optional[List[str]] = Field(None, description="操作前检查清单")
 

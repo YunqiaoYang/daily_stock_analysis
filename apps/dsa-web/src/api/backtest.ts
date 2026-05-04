@@ -37,14 +37,22 @@ export const backtestApi = {
   getResults: async (params: {
     code?: string;
     evalWindowDays?: number;
+    evalStatus?: string;
+    outcome?: string;
+    skillId?: string;
+    days?: number;
     page?: number;
     limit?: number;
   } = {}): Promise<BacktestResultsResponse> => {
-    const { code, evalWindowDays, page = 1, limit = 20 } = params;
+    const { code, evalWindowDays, evalStatus, outcome, skillId, days, page = 1, limit = 20 } = params;
 
     const queryParams: Record<string, string | number> = { page, limit };
     if (code) queryParams.code = code;
     if (evalWindowDays) queryParams.eval_window_days = evalWindowDays;
+    if (evalStatus) queryParams.eval_status = evalStatus;
+    if (outcome) queryParams.outcome = outcome;
+    if (skillId) queryParams.skill_id = skillId;
+    if (days) queryParams.days = days;
 
     const response = await apiClient.get<Record<string, unknown>>(
       '/api/v1/backtest/results',
@@ -90,6 +98,27 @@ export const backtestApi = {
       if (evalWindowDays) params.eval_window_days = evalWindowDays;
       const response = await apiClient.get<Record<string, unknown>>(
         `/api/v1/backtest/performance/${encodeURIComponent(code)}`,
+        { params },
+      );
+      return toCamelCase<PerformanceMetrics>(response.data);
+    } catch (err: unknown) {
+      if (err && typeof err === 'object' && 'response' in err) {
+        const axiosErr = err as { response?: { status?: number } };
+        if (axiosErr.response?.status === 404) return null;
+      }
+      throw err;
+    }
+  },
+
+  /**
+   * Get per-skill performance metrics
+   */
+  getSkillPerformance: async (skillId: string, evalWindowDays?: number): Promise<PerformanceMetrics | null> => {
+    try {
+      const params: Record<string, number> = {};
+      if (evalWindowDays) params.eval_window_days = evalWindowDays;
+      const response = await apiClient.get<Record<string, unknown>>(
+        `/api/v1/backtest/performance/skills/${encodeURIComponent(skillId)}`,
         { params },
       );
       return toCamelCase<PerformanceMetrics>(response.data);

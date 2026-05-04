@@ -34,6 +34,14 @@ export interface BacktestResultItem {
   evaluatedAt?: string;
   operationAdvice?: string;
   positionRecommendation?: string;
+  analysisMode?: string;
+  primarySkillId?: string;
+  skillIds: string[];
+  skillSnapshot: Record<string, unknown>;
+  evalReason?: string;
+  dataFillStatus?: string;
+  evaluationMode?: string;
+  diagnostics: Record<string, unknown>;
   startPrice?: number;
   endClose?: number;
   maxHigh?: number;
@@ -67,6 +75,8 @@ export interface BacktestResultsResponse {
 export interface PerformanceMetrics {
   scope: string;
   code?: string;
+  skillId?: string;
+  analysisMode?: string;
   evalWindowDays: number;
   engineVersion: string;
   computedAt?: string;
@@ -93,4 +103,5 @@ export interface PerformanceMetrics {
 
   adviceBreakdown: Record<string, unknown>;
   diagnostics: Record<string, unknown>;
+  coverage: Record<string, unknown>;
 }

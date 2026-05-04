@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock, PropertyMock
+
+import pandas as pd
 
 from data_provider.yfinance_fetcher import YfinanceFetcher
 from data_provider.realtime_types import RealtimeSource
@@ -56,6 +59,35 @@ class TestStooqFallback(unittest.TestCase):
         self.assertAlmostEqual(quote.change_pct, 3.04, places=2)
         self.assertAlmostEqual(quote.amplitude, 3.02, places=2)
 
+    @patch('data_provider.yfinance_fetcher.urlopen')
+    def test_stooq_estimates_turnover_and_volume_ratio_when_metadata_available(self, mock_urlopen):
+        mock_realtime_payload = (
+            "Symbol,Date,Time,Open,High,Low,Close,Volume\n"
+            "AAPL.US,2026-03-10,22:00:00,180.50,185.20,179.80,184.45,50000000\n"
+        )
+        mock_history_payload = (
+            "Date,Open,High,Low,Close,Volume\n"
+            "2026-03-09,178.00,181.00,177.00,179.00,48000000\n"
+            "2026-03-10,180.50,185.20,179.80,184.45,50000000\n"
+        )
+        mock_realtime_response = MagicMock()
+        mock_realtime_response.read.return_value = mock_realtime_payload.encode('utf-8')
+        mock_realtime_response.__enter__.return_value = mock_realtime_response
+        mock_history_response = MagicMock()
+        mock_history_response.read.return_value = mock_history_payload.encode('utf-8')
+        mock_history_response.__enter__.return_value = mock_history_response
+        mock_urlopen.side_effect = [mock_realtime_response, mock_history_response]
+
+        quote = self.fetcher._get_us_stock_quote_from_stooq(
+            "AAPL",
+            metadata={"floatShares": 1_000_000_000, "averageVolume10days": 25_000_000},
+        )
+
+        self.assertIsNotNone(quote)
+        self.assertEqual(quote.turnover_rate, 5.0)
+        self.assertEqual(quote.volume_ratio, 2.0)
+        self.assertAlmostEqual(quote.amount, 9_222_500_000.0, places=2)
+
     @unittest.skipUnless(HAS_YFINANCE, "yfinance is required for this test")
     @patch('yfinance.Ticker')
     def test_fetcher_integration_with_fallback(self, mock_ticker_class):
@@ -77,6 +109,62 @@ class TestStooqFallback(unittest.TestCase):
             self.assertIsNotNone(quote)
             self.assertEqual(quote.price, 900.0)
             mock_stooq.assert_called_once_with("NVDA")
+
+    @unittest.skipUnless(HAS_YFINANCE, "yfinance is required for this test")
+    @patch('yfinance.Ticker')
+    def test_yfinance_estimates_us_turnover_and_volume_ratio(self, mock_ticker_class):
+        mock_ticker = MagicMock()
+        type(mock_ticker).fast_info = PropertyMock(
+            return_value=SimpleNamespace(
+                lastPrice=100.0,
+                previousClose=98.0,
+                open=99.0,
+                dayHigh=101.0,
+                dayLow=97.0,
+                lastVolume=50_000_000,
+                marketCap=100_000_000_000,
+            )
+        )
+        type(mock_ticker).info = PropertyMock(
+            return_value={
+                "shortName": "Apple Inc.",
+                "floatShares": 1_000_000_000,
+                "averageVolume10days": 25_000_000,
+            }
+        )
+        mock_ticker_class.return_value = mock_ticker
+
+        quote = self.fetcher.get_realtime_quote("AAPL")
+
+        self.assertIsNotNone(quote)
+        self.assertEqual(quote.turnover_rate, 5.0)
+        self.assertEqual(quote.volume_ratio, 2.0)
+        self.assertEqual(quote.amount, 5_000_000_000.0)
+
+    @unittest.skipUnless(HAS_YFINANCE, "yfinance is required for this test")
+    @patch('data_provider.yfinance_fetcher.urlopen')
+    @patch('yfinance.download')
+    def test_us_daily_data_falls_back_to_stooq_when_yfinance_empty(self, mock_download, mock_urlopen):
+        mock_download.return_value = pd.DataFrame()
+        mock_payload = (
+            "temporary upstream notice\n"
+            "another non-csv line\n"
+            "Date,Open,High,Low,Close,Volume\n"
+            "2026-03-09,178.00,181.00,177.00,179.00,48000000\n"
+            "2026-03-10,180.50,185.20,179.80,184.45,50000000\n"
+            "footer,ignored\n"
+        )
+        mock_response = MagicMock()
+        mock_response.read.return_value = mock_payload.encode('utf-8')
+        mock_response.__enter__.return_value = mock_response
+        mock_urlopen.return_value = mock_response
+
+        df = self.fetcher.get_daily_data("AAPL", start_date="2026-03-09", end_date="2026-03-11")
+
+        self.assertEqual(len(df), 2)
+        self.assertEqual(df.iloc[-1]["code"], "AAPL")
+        self.assertAlmostEqual(df.iloc[-1]["close"], 184.45)
+        self.assertIn("volume_ratio", df.columns)
 
 
 if __name__ == '__main__':

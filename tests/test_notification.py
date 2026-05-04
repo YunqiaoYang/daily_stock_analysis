@@ -220,6 +220,39 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         self.assertIn("贵州茅台", out)
 
     @mock.patch("src.notification.get_config")
+    def test_generate_single_stock_report_includes_latest_news_and_evidence(self, mock_get_config: mock.MagicMock):
+        mock_get_config.return_value = _make_config()
+        service = NotificationService()
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple Inc.",
+            sentiment_score=62,
+            trend_prediction="震荡",
+            operation_advice="持有",
+            analysis_summary="等待突破",
+            dashboard={
+                "intelligence": {
+                    "latest_news": "2026-04-24 Apple 发布新产品细节",
+                    "news_items": [
+                        {
+                            "title": "Apple announces AI roadmap",
+                            "snippet": "The company gave concrete product and timing details.",
+                            "source": "Example News",
+                            "published_date": "2026-04-24",
+                            "url": "https://example.com/aapl",
+                        }
+                    ],
+                }
+            },
+        )
+
+        out = service.generate_single_stock_report(result)
+
+        self.assertIn("2026-04-24 Apple 发布新产品细节", out)
+        self.assertIn("Apple announces AI roadmap", out)
+        self.assertIn("Example News", out)
+
+    @mock.patch("src.notification.get_config")
     def test_generate_single_stock_report_includes_strategy_reasons(self, mock_get_config: mock.MagicMock):
         mock_get_config.return_value = _make_config(report_renderer_enabled=False)
         service = NotificationService()
@@ -368,6 +401,38 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
 
         self.assertIn("- 所属市场: 美股", out)
         self.assertNotIn("- 所属市场: A股", out)
+
+    @mock.patch("src.notification.get_config")
+    def test_generate_dashboard_report_sanitizes_none_turnover_rate(
+        self, mock_get_config: mock.MagicMock
+    ):
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple",
+            sentiment_score=68,
+            trend_prediction="看多",
+            operation_advice="持有",
+            analysis_summary="等待回踩。",
+            report_language="zh",
+            dashboard={
+                "core_conclusion": {"one_sentence": "等待回踩。"},
+                "data_perspective": {
+                    "volume_analysis": {
+                        "volume_ratio": 0.5,
+                        "turnover_rate": "None",
+                        "volume_status": "缩量上涨",
+                    }
+                },
+            },
+        )
+
+        out = service.generate_dashboard_report([result], report_date="2026-04-25")
+
+        self.assertIn("量比 0.5", out)
+        self.assertIn("换手率 N/A", out)
+        self.assertNotIn("None%", out)
 
     @mock.patch("src.notification.get_config")
     def test_generate_single_stock_report_localizes_english_fallback(self, mock_get_config: mock.MagicMock):

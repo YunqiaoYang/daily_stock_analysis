@@ -40,6 +40,8 @@ from sqlalchemy import (
     delete,
     desc,
     func,
+    inspect,
+    text,
 )
 from sqlalchemy.orm import (
     declarative_base,
@@ -233,6 +235,10 @@ class AnalysisHistory(Base):
     raw_result = Column(Text)
     news_content = Column(Text)
     context_snapshot = Column(Text)
+    analysis_mode = Column(String(24))
+    primary_skill_id = Column(String(64), index=True)
+    skill_ids_json = Column(Text)
+    skill_snapshot_json = Column(Text)
 
     # 狙击点位（用于回测）
     ideal_buy = Column(Float)
@@ -261,6 +267,10 @@ class AnalysisHistory(Base):
             'raw_result': self.raw_result,
             'news_content': self.news_content,
             'context_snapshot': self.context_snapshot,
+            'analysis_mode': self.analysis_mode,
+            'primary_skill_id': self.primary_skill_id,
+            'skill_ids_json': self.skill_ids_json,
+            'skill_snapshot_json': self.skill_snapshot_json,
             'ideal_buy': self.ideal_buy,
             'secondary_buy': self.secondary_buy,
             'stop_loss': self.stop_loss,
@@ -298,6 +308,16 @@ class BacktestResult(Base):
     # 建议快照（避免未来分析字段变化导致回测不可解释）
     operation_advice = Column(String(20))
     position_recommendation = Column(String(8))  # long/cash
+    analysis_mode = Column(String(24))
+    primary_skill_id = Column(String(64), index=True)
+    skill_ids_json = Column(Text)
+    skill_snapshot_json = Column(Text)
+
+    # 诊断字段
+    eval_reason = Column(String(64))
+    data_fill_status = Column(String(24))
+    evaluation_mode = Column(String(32))
+    diagnostics_json = Column(Text)
 
     # 价格与收益
     start_price = Column(Float)
@@ -338,14 +358,14 @@ class BacktestResult(Base):
 
 
 class BacktestSummary(Base):
-    """回测汇总指标（按股票或全局）。"""
+    """回测汇总指标（按全局、股票或 Skill）。"""
 
     __tablename__ = 'backtest_summaries'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
-    scope = Column(String(16), nullable=False, index=True)  # overall/stock
-    code = Column(String(16), index=True)
+    scope = Column(String(16), nullable=False, index=True)  # overall/stock/skill
+    code = Column(String(64), index=True)
 
     eval_window_days = Column(Integer, nullable=False, default=10)
     engine_version = Column(String(16), nullable=False, default='v1')
@@ -712,12 +732,55 @@ class DatabaseManager:
         
         # 创建所有表
         Base.metadata.create_all(self._engine)
+        self._ensure_additive_schema()
 
         self._initialized = True
         logger.info(f"数据库初始化完成: {db_url}")
 
         # 注册退出钩子，确保程序退出时关闭数据库连接
         atexit.register(DatabaseManager._cleanup_engine, self._engine)
+
+    def _ensure_additive_schema(self) -> None:
+        """Add nullable columns introduced after initial table creation.
+
+        SQLAlchemy's ``create_all`` does not alter existing SQLite databases.
+        Keep this narrowly scoped to additive, nullable columns so existing
+        user data stays intact and old rows remain un-attributed.
+        """
+        additive_columns = {
+            "analysis_history": {
+                "analysis_mode": "VARCHAR(24)",
+                "primary_skill_id": "VARCHAR(64)",
+                "skill_ids_json": "TEXT",
+                "skill_snapshot_json": "TEXT",
+            },
+            "backtest_results": {
+                "analysis_mode": "VARCHAR(24)",
+                "primary_skill_id": "VARCHAR(64)",
+                "skill_ids_json": "TEXT",
+                "skill_snapshot_json": "TEXT",
+                "eval_reason": "VARCHAR(64)",
+                "data_fill_status": "VARCHAR(24)",
+                "evaluation_mode": "VARCHAR(32)",
+                "diagnostics_json": "TEXT",
+            },
+        }
+
+        try:
+            inspector = inspect(self._engine)
+            existing_tables = set(inspector.get_table_names())
+            with self._engine.begin() as conn:
+                for table_name, columns in additive_columns.items():
+                    if table_name not in existing_tables:
+                        continue
+                    existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
+                    for column_name, ddl_type in columns.items():
+                        if column_name in existing_columns:
+                            continue
+                        conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {ddl_type}"))
+                        existing_columns.add(column_name)
+        except Exception as exc:
+            logger.warning(f"数据库兼容字段补齐失败: {exc}")
     
     @classmethod
     def get_instance(cls) -> 'DatabaseManager':
@@ -1203,6 +1266,7 @@ class DatabaseManager:
         context_text = None
         if save_snapshot and context_snapshot is not None:
             context_text = self._safe_json_dumps(context_snapshot)
+        attribution = self._extract_analysis_attribution(result, context_snapshot)
 
         record = AnalysisHistory(
             query_id=query_id,
@@ -1216,6 +1280,10 @@ class DatabaseManager:
             raw_result=self._safe_json_dumps(raw_result),
             news_content=news_content,
             context_snapshot=context_text,
+            analysis_mode=attribution.get("analysis_mode"),
+            primary_skill_id=attribution.get("primary_skill_id"),
+            skill_ids_json=attribution.get("skill_ids_json"),
+            skill_snapshot_json=attribution.get("skill_snapshot_json"),
             ideal_buy=sniper_points.get("ideal_buy"),
             secondary_buy=sniper_points.get("secondary_buy"),
             stop_loss=sniper_points.get("stop_loss"),
@@ -1232,6 +1300,123 @@ class DatabaseManager:
                 session.rollback()
                 logger.error(f"保存分析历史失败: {e}")
                 return 0
+
+    def _extract_analysis_attribution(
+        self,
+        result: Any,
+        context_snapshot: Optional[Dict[str, Any]],
+    ) -> Dict[str, Optional[str]]:
+        """Extract agent/skill attribution from an analysis result snapshot."""
+        context = context_snapshot if isinstance(context_snapshot, dict) else {}
+
+        analysis_mode = self._first_non_empty_text(
+            context.get("analysis_mode"),
+            getattr(result, "analysis_mode", None),
+        )
+
+        skill_ids = self._normalize_skill_ids(
+            self._first_non_empty_value(
+                context.get("skill_ids"),
+                context.get("skills"),
+                context.get("agent_skills"),
+                context.get("strategy_ids"),
+                context.get("strategies"),
+                getattr(result, "skill_ids", None),
+                getattr(result, "skills", None),
+            )
+        )
+
+        primary_skill_id = self._first_non_empty_text(
+            context.get("primary_skill_id"),
+            getattr(result, "primary_skill_id", None),
+            skill_ids[0] if skill_ids else None,
+        )
+
+        if not analysis_mode:
+            data_sources = str(getattr(result, "data_sources", "") or "")
+            if skill_ids or data_sources.startswith("agent:"):
+                analysis_mode = "agent"
+
+        skill_snapshot = self._build_skill_snapshot(context=context, result=result, skill_ids=skill_ids)
+
+        return {
+            "analysis_mode": analysis_mode,
+            "primary_skill_id": primary_skill_id,
+            "skill_ids_json": self._safe_json_dumps(skill_ids) if skill_ids else None,
+            "skill_snapshot_json": self._safe_json_dumps(skill_snapshot) if skill_snapshot else None,
+        }
+
+    @staticmethod
+    def _first_non_empty_value(*values: Any) -> Any:
+        for value in values:
+            if value is None:
+                continue
+            if isinstance(value, str) and not value.strip():
+                continue
+            if isinstance(value, (list, tuple, set)) and not value:
+                continue
+            return value
+        return None
+
+    @staticmethod
+    def _first_non_empty_text(*values: Any) -> Optional[str]:
+        value = DatabaseManager._first_non_empty_value(*values)
+        if value is None:
+            return None
+        text_value = str(value).strip()
+        return text_value or None
+
+    @staticmethod
+    def _normalize_skill_ids(value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except Exception:
+                parsed = [part.strip() for part in value.split(",")]
+        elif isinstance(value, (list, tuple, set)):
+            parsed = list(value)
+        else:
+            parsed = [value]
+
+        skill_ids: List[str] = []
+        for item in parsed:
+            if item is None:
+                continue
+            text_value = str(item).strip()
+            if not text_value or text_value.lower() == "all":
+                continue
+            if text_value not in skill_ids:
+                skill_ids.append(text_value)
+        return skill_ids
+
+    @staticmethod
+    def _build_skill_snapshot(
+        *,
+        context: Dict[str, Any],
+        result: Any,
+        skill_ids: List[str],
+    ) -> Dict[str, Any]:
+        snapshot: Dict[str, Any] = {}
+        if skill_ids:
+            snapshot["skill_ids"] = skill_ids
+
+        for source_key, target_key in (
+            ("skill_consensus", "skill_consensus"),
+            ("strategy_consensus", "skill_consensus"),
+            ("skill_opinions", "skill_opinions"),
+            ("strategy_opinions", "skill_opinions"),
+        ):
+            value = context.get(source_key)
+            if value is not None and target_key not in snapshot:
+                snapshot[target_key] = value
+
+        result_snapshot = getattr(result, "skill_snapshot", None)
+        if isinstance(result_snapshot, dict):
+            snapshot.update({k: v for k, v in result_snapshot.items() if v is not None})
+
+        return snapshot
 
     def get_analysis_history(
         self,

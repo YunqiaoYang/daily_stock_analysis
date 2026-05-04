@@ -137,7 +137,20 @@ def _is_value_placeholder(v: Any) -> bool:
     if isinstance(v, (int, float)) and v == 0:
         return True
     s = str(v).strip().lower()
-    return s in ("", "n/a", "na", "数据缺失", "未知", "data unavailable", "unknown", "tbd")
+    return s in (
+        "",
+        "-",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "数据缺失",
+        "未知",
+        "待补充",
+        "data unavailable",
+        "unknown",
+        "tbd",
+    )
 
 
 def _safe_float(v: Any, default: float = 0.0) -> float:
@@ -340,6 +353,82 @@ def fill_price_position_if_needed(
             logger.info("[price_position] Filled placeholder fields from computed data")
     except Exception as e:
         logger.warning("[price_position] Fill failed, skipping: %s", e)
+
+
+_VOLUME_KEYS = ("volume_ratio", "turnover_rate", "volume_status", "volume_meaning")
+
+
+def _object_to_dict(value: Any) -> Dict[str, Any]:
+    if not value:
+        return {}
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "to_dict"):
+        try:
+            return value.to_dict()
+        except Exception:
+            pass
+    if hasattr(value, "__dict__"):
+        return value.__dict__
+    return {}
+
+
+def _enum_or_value(value: Any) -> Any:
+    return getattr(value, "value", value)
+
+
+def fill_volume_analysis_if_needed(
+    result: "AnalysisResult",
+    trend_result: Any = None,
+    realtime_quote: Any = None,
+) -> None:
+    """Fill/sanitize volume_analysis fields from computed trend and realtime data."""
+    if not result:
+        return
+    try:
+        if not result.dashboard:
+            result.dashboard = {}
+        dash = result.dashboard
+        dp = dash.get("data_perspective") or {}
+        dash["data_perspective"] = dp
+        volume = dp.get("volume_analysis") or {}
+
+        trend = _object_to_dict(trend_result)
+        realtime = _object_to_dict(realtime_quote)
+        computed = {
+            "volume_ratio": (
+                realtime.get("volume_ratio")
+                or trend.get("volume_ratio_10d")
+                or trend.get("volume_ratio")
+            ),
+            "turnover_rate": realtime.get("turnover_rate"),
+            "volume_status": _enum_or_value(
+                trend.get("volume_status") or realtime.get("volume_status")
+            ),
+            "volume_meaning": trend.get("volume_meaning") or trend.get("reasoning"),
+        }
+        source_has_turnover = not _is_value_placeholder(realtime.get("turnover_rate"))
+
+        filled = False
+        merged = dict(volume)
+        if "turnover_rate" in merged and not source_has_turnover:
+            merged["turnover_rate"] = "N/A"
+            filled = True
+        for key in _VOLUME_KEYS:
+            if _is_value_placeholder(merged.get(key)):
+                candidate = computed.get(key)
+                if not _is_value_placeholder(candidate):
+                    merged[key] = candidate
+                    filled = True
+                elif key in {"volume_ratio", "turnover_rate"}:
+                    merged[key] = "N/A"
+                    filled = True
+
+        if filled or merged != volume:
+            dp["volume_analysis"] = merged
+            logger.info("[volume_analysis] Filled/sanitized fields from computed data")
+    except Exception as e:
+        logger.warning("[volume_analysis] Fill failed, skipping: %s", e)
 
 
 def fill_enhanced_indicators_if_needed(
@@ -642,7 +731,10 @@ class AnalysisResult:
             'decision_type': self.decision_type,
             'confidence_level': self.confidence_level,
             'report_language': self.report_language,
-            'dashboard': round_numeric_payload(self.dashboard),  # 决策仪表盘数据
+            'dashboard': round_numeric_payload(
+                self.dashboard,
+                coerce_numeric_strings=True,
+            ),  # 决策仪表盘数据
             'trend_analysis': self.trend_analysis,
             'short_term_outlook': self.short_term_outlook,
             'medium_term_outlook': self.medium_term_outlook,
@@ -660,12 +752,21 @@ class AnalysisResult:
             'key_points': self.key_points,
             'risk_warning': self.risk_warning,
             'buy_reason': self.buy_reason,
-            'market_snapshot': round_numeric_payload(self.market_snapshot),
+            'market_snapshot': round_numeric_payload(
+                self.market_snapshot,
+                coerce_numeric_strings=True,
+            ),
             'search_performed': self.search_performed,
             'success': self.success,
             'error_message': self.error_message,
-            'current_price': round_numeric_payload(self.current_price),
-            'change_pct': round_numeric_payload(self.change_pct),
+            'current_price': round_numeric_payload(
+                self.current_price,
+                coerce_numeric_strings=True,
+            ),
+            'change_pct': round_numeric_payload(
+                self.change_pct,
+                coerce_numeric_strings=True,
+            ),
             'model_used': self.model_used,
             'trade_review': self.trade_review,
         }
@@ -864,6 +965,12 @@ class GeminiAnalyzer:
                 "entry_plan": "分批建仓策略描述",
                 "risk_control": "风控策略描述"
             },
+            "decision_reason": "综合技术面、消息面和风险后的最终决策理由",
+            "decision_process": [
+                "技术面：说明趋势、支撑压力、量能和点位来源",
+                "消息面：说明新闻/舆情/催化/风险如何影响信号",
+                "综合决策：说明为什么采用当前买入/卖出/止损/止盈计划"
+            ],
             "action_checklist": [
                 "✅/⚠️/❌ 检查项1：多头排列",
                 "✅/⚠️/❌ 检查项2：乖离率合理（强势趋势可放宽）",
@@ -1065,6 +1172,12 @@ class GeminiAnalyzer:
                 "entry_plan": "分批建仓策略描述",
                 "risk_control": "风控策略描述"
             },
+            "decision_reason": "综合技术面、消息面和风险后的最终决策理由",
+            "decision_process": [
+                "技术面：说明当前结构是否满足技能触发条件",
+                "消息面：说明新闻/舆情/催化/风险如何影响信号",
+                "综合决策：说明为什么采用当前入场、止损和目标计划"
+            ],
             "action_checklist": [
                 "✅/⚠️/❌ 检查项1：当前结构是否满足激活技能条件",
                 "✅/⚠️/❌ 检查项2：入场位置与风险回报是否合理",
@@ -1264,7 +1377,7 @@ class GeminiAnalyzer:
 """
 
     @staticmethod
-    def _truncate_news_context(news_context: Optional[str], max_chars: int = 1800) -> Optional[str]:
+    def _truncate_news_context(news_context: Optional[str], max_chars: int = 3500) -> Optional[str]:
         if not news_context:
             return news_context
         normalized = news_context.strip()
@@ -1330,6 +1443,7 @@ class GeminiAnalyzer:
 - 空仓者与持仓者建议必须分开写
 - `latest_news`、`risk_alerts`、`positive_catalysts` 仅保留近3日且带 `YYYY-MM-DD` 日期的信息
 - `decision_type` 只能是 `buy`、`hold`、`sell`
+- `dashboard.battle_plan.decision_process` 必须列出技术面、消息面/新闻和风险如何共同决定买点、止损、止盈
 - 所有人类可读文本必须使用中文
 - 数据缺失时明确写“数据缺失，无法判断”
 """
@@ -1421,6 +1535,12 @@ class GeminiAnalyzer:
                 "entry_plan": "说明是突破追随还是回踩吸纳",
                 "risk_control": "必须优先引用 EMA21、VWAP、ATR 失效条件"
             },
+            "decision_reason": "综合美股动量技术面、近3日消息面和风险后的最终决策理由",
+            "decision_process": [
+                "技术面：说明 EMA/VWAP/ATR/量能如何确定突破买点、回踩买点、止损和目标",
+                "消息面：说明近3日新闻、财报、催化或风险如何影响信号",
+                "综合决策：说明为什么采用当前突破/回踩/止损/止盈计划"
+            ],
             "action_checklist": [
                 "✅/⚠️/❌ 检查项1：是否满足 Price>EMA8>EMA21 或至少站稳 EMA21",
                 "✅/⚠️/❌ 检查项2：是否位于 VWAP 上方且位置不过度偏离",
@@ -3142,74 +3262,3 @@ class GeminiAnalyzer:
             success=True,
             report_language=report_language,
         )
-    
-    def batch_analyze(
-        self, 
-        contexts: List[Dict[str, Any]],
-        delay_between: float = 2.0
-    ) -> List[AnalysisResult]:
-        """
-        批量分析多只股票
-        
-        注意：为避免 API 速率限制，每次分析之间会有延迟
-        
-        Args:
-            contexts: 上下文数据列表
-            delay_between: 每次分析之间的延迟（秒）
-            
-        Returns:
-            AnalysisResult 列表
-        """
-        results = []
-        
-        for i, context in enumerate(contexts):
-            if i > 0:
-                logger.debug(f"等待 {delay_between} 秒后继续...")
-                time.sleep(delay_between)
-            
-            result = self.analyze(context)
-            results.append(result)
-        
-        return results
-
-
-# 便捷函数
-def get_analyzer() -> GeminiAnalyzer:
-    """获取 LLM 分析器实例"""
-    return GeminiAnalyzer()
-
-
-if __name__ == "__main__":
-    # 测试代码
-    logging.basicConfig(level=logging.DEBUG)
-    
-    # 模拟上下文数据
-    test_context = {
-        'code': '600519',
-        'date': '2026-01-09',
-        'today': {
-            'open': 1800.0,
-            'high': 1850.0,
-            'low': 1780.0,
-            'close': 1820.0,
-            'volume': 10000000,
-            'amount': 18200000000,
-            'pct_chg': 1.5,
-            'ma5': 1810.0,
-            'ma10': 1800.0,
-            'ma20': 1790.0,
-            'volume_ratio': 1.2,
-        },
-        'ma_status': '多头排列 📈',
-        'volume_change_ratio': 1.3,
-        'price_change_ratio': 1.5,
-    }
-    
-    analyzer = GeminiAnalyzer()
-    
-    if analyzer.is_available():
-        print("=== AI 分析测试 ===")
-        result = analyzer.analyze(test_context)
-        print(f"分析结果: {result.to_dict()}")
-    else:
-        print("Gemini API 未配置，跳过测试")

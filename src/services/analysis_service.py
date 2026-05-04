@@ -163,6 +163,8 @@ class AnalysisService:
             {
                 "dashboard": getattr(result, "dashboard", None),
                 "buy_reason": getattr(result, "buy_reason", None),
+                "report_language": report_language,
+                "current_price": getattr(result, "current_price", None),
             }
         )
 
@@ -174,8 +176,14 @@ class AnalysisService:
                 "stock_name": stock_name,
                 "report_type": report_type,
                 "report_language": report_language,
-                "current_price": round_numeric_payload(result.current_price),
-                "change_pct": round_numeric_payload(result.change_pct),
+                "current_price": round_numeric_payload(
+                    result.current_price,
+                    coerce_numeric_strings=True,
+                ),
+                "change_pct": round_numeric_payload(
+                    result.change_pct,
+                    coerce_numeric_strings=True,
+                ),
                 "model_used": getattr(result, "model_used", None),
             },
             "summary": {
@@ -195,6 +203,7 @@ class AnalysisService:
                 "take_profit": strategy.get("take_profit") or sniper_points.get("take_profit"),
                 "take_profit_reason": strategy.get("take_profit_reason"),
                 "decision_reason": strategy.get("decision_reason"),
+                "decision_process": strategy.get("decision_process"),
                 "position_strategy": strategy.get("position_strategy"),
                 "action_checklist": strategy.get("action_checklist"),
             },

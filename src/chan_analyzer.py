@@ -790,25 +790,3 @@ class ChanTheoryAnalyzer:
         else:
             return "in_hub"
 
-
-def analyze_with_config(
-    df: pd.DataFrame,
-    code: str,
-    config: StockTypeConfig,
-) -> ChanTheoryResult:
-    """
-    使用指定配置进行缠论分析的便捷函数
-
-    Args:
-        df: K线数据
-        code: 股票代码
-        config: 股票类型配置
-
-    Returns:
-        ChanTheoryResult 缠论分析结果
-    """
-    analyzer = ChanTheoryAnalyzer(
-        min_pen_size=config.min_pen_size,
-        fractal_confirm_bars=config.fractal_confirm_bars,
-    )
-    return analyzer.analyze(df, code, config)

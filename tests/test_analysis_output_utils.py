@@ -30,6 +30,19 @@ class AnalysisOutputUtilsTestCase(unittest.TestCase):
         self.assertEqual(rounded["items"][1], "2.555")
         self.assertEqual(rounded["items"][2]["atr"], 0.46)
 
+    def test_round_numeric_payload_can_round_numeric_strings_when_requested(self) -> None:
+        payload = {
+            "price": "123.4567",
+            "stock_code": "600519",
+            "nested": {"support_level": "98.7654"},
+        }
+
+        rounded = round_numeric_payload(payload, coerce_numeric_strings=True)
+
+        self.assertEqual(rounded["price"], 123.46)
+        self.assertEqual(rounded["stock_code"], "600519")
+        self.assertEqual(rounded["nested"]["support_level"], 98.77)
+
     def test_extract_strategy_payload_splits_point_reasons_and_decision_reason(self) -> None:
         payload = {
             "dashboard": {
@@ -83,6 +96,63 @@ class AnalysisOutputUtilsTestCase(unittest.TestCase):
         self.assertEqual(strategy["ideal_buy_reason"], "EMA8 附近承接")
         self.assertEqual(strategy["stop_loss_reason"], "跌破 EMA21")
         self.assertEqual(strategy["decision_reason"], "等待回踩确认，不追高。")
+
+    def test_extract_strategy_payload_preserves_decision_process(self) -> None:
+        payload = {
+            "dashboard": {
+                "battle_plan": {
+                    "decision_process": [
+                        "技术面：价格站上 EMA21，支撑位 180。",
+                        "消息面：2026-04-25 新品催化，但 2026-04-26 监管风险仍需观察。",
+                        "综合：暂不追高，等待回踩确认。",
+                    ],
+                }
+            }
+        }
+
+        strategy = extract_strategy_payload(payload)
+
+        self.assertEqual(
+            strategy["decision_process"],
+            [
+                "技术面：价格站上 EMA21，支撑位 180。",
+                "消息面：2026-04-25 新品催化，但 2026-04-26 监管风险仍需观察。",
+                "综合：暂不追高，等待回踩确认。",
+            ],
+        )
+
+    def test_extract_strategy_payload_falls_back_to_price_position(self) -> None:
+        payload = {
+            "report_language": "zh",
+            "dashboard": {
+                "data_perspective": {
+                    "price_position": {
+                        "current_price": "123.4567",
+                        "support_level": "120.234",
+                        "resistance_level": "130.987",
+                    }
+                },
+                "battle_plan": {
+                    "sniper_points": {
+                        "ideal_buy": "N/A",
+                        "secondary_buy": "",
+                        "stop_loss": "待补充",
+                        "take_profit": None,
+                    }
+                },
+            },
+            "buy_reason": "等待回踩确认后再执行。",
+        }
+
+        strategy = extract_strategy_payload(payload)
+
+        self.assertEqual(strategy["ideal_buy"], "120.23")
+        self.assertEqual(strategy["secondary_buy"], "123.46")
+        self.assertEqual(strategy["stop_loss"], "120.23")
+        self.assertEqual(strategy["take_profit"], "130.99")
+        self.assertIn("关键支撑位", strategy["ideal_buy_reason"])
+        self.assertIn("当前价", strategy["secondary_buy_reason"])
+        self.assertIn("120.23", strategy["position_strategy"]["risk_control"])
 
 
 if __name__ == "__main__":

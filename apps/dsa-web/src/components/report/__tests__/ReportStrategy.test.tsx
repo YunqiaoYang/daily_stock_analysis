@@ -16,6 +16,10 @@ describe('ReportStrategy', () => {
           takeProfit: '188.60',
           takeProfitReason: '前高压力位附近分批止盈',
           decisionReason: '量价配合改善，优先等回踩而不是追高。',
+          decisionProcess: [
+            '技术面：EMA8 上方承接，止损参考 EMA21。',
+            '消息面：新品催化偏正面，但财报前控制仓位。',
+          ],
           positionStrategy: {
             suggestedPosition: '建议仓位：3成',
             entryPlan: '回踩 EMA8 分批买入。',
@@ -35,6 +39,8 @@ describe('ReportStrategy', () => {
     expect(screen.getByText('跌破 EMA21 结构失效')).toBeInTheDocument();
     expect(screen.getByText('前高压力位附近分批止盈')).toBeInTheDocument();
     expect(screen.getByText('量价配合改善，优先等回踩而不是追高。')).toBeInTheDocument();
+    expect(screen.getByText('技术面：EMA8 上方承接，止损参考 EMA21。')).toBeInTheDocument();
+    expect(screen.getByText('消息面：新品催化偏正面，但财报前控制仓位。')).toBeInTheDocument();
     expect(screen.getByText('建议仓位：3成')).toBeInTheDocument();
     expect(screen.getByText('回踩 EMA8 分批买入。')).toBeInTheDocument();
     expect(screen.getByText('跌破 EMA21 严格止损。')).toBeInTheDocument();

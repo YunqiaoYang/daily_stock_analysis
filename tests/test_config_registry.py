@@ -78,5 +78,30 @@ class TestSensitiveFieldsUsePasswordControl(unittest.TestCase):
                          f"Sensitive fields with non-password ui_control: {violations}")
 
 
+class TestBacktestFieldsRegistered(unittest.TestCase):
+    """Backtest config keys must expose the manual feature switch separately from auto-run."""
+
+    def test_backtest_auto_run_is_registered_as_separate_switch(self):
+        enabled = get_field_definition("BACKTEST_ENABLED")
+        auto_run = get_field_definition("BACKTEST_AUTO_RUN")
+
+        self.assertEqual(enabled["category"], "backtest")
+        self.assertEqual(auto_run["category"], "backtest")
+        self.assertEqual(auto_run["data_type"], "boolean")
+        self.assertEqual(auto_run["ui_control"], "switch")
+        self.assertEqual(auto_run["default_value"], "false")
+        self.assertLess(enabled["display_order"], auto_run["display_order"])
+
+    def test_schema_response_includes_backtest_auto_run(self):
+        schema = build_schema_response()
+        backtest_cat = next(
+            (c for c in schema["categories"] if c["category"] == "backtest"),
+            None,
+        )
+        self.assertIsNotNone(backtest_cat, "backtest category missing")
+        field_keys = {f["key"] for f in backtest_cat["fields"]}
+        self.assertIn("BACKTEST_AUTO_RUN", field_keys)
+
+
 if __name__ == "__main__":
     unittest.main()

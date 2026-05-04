@@ -20,6 +20,7 @@ from datetime import datetime
 from io import StringIO
 from threading import Thread
 from typing import Optional, List, Dict, Any
+from urllib.parse import urlencode
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -251,9 +252,119 @@ class YfinanceFetcher(BaseFetcher):
             return df
 
         except Exception as e:
+            if is_us_stock_code(stock_code):
+                fallback_df = self._fetch_stooq_daily_data(stock_code, start_date, end_date)
+                if fallback_df is not None and not fallback_df.empty:
+                    logger.info(
+                        "[Stooq] %s 日线兜底成功: rows=%s",
+                        stock_code,
+                        len(fallback_df),
+                    )
+                    return fallback_df
             if isinstance(e, DataFetchError):
                 raise
             raise DataFetchError(f"Yahoo Finance 获取数据失败: {e}") from e
+
+    def _fetch_stooq_daily_data(
+        self,
+        stock_code: str,
+        start_date: str,
+        end_date: str,
+    ) -> Optional[pd.DataFrame]:
+        """Fetch US daily OHLCV from Stooq as a Yahoo/yfinance fallback."""
+        symbol = stock_code.strip().upper()
+        if not is_us_stock_code(symbol):
+            return None
+
+        try:
+            d1 = datetime.strptime(start_date, "%Y-%m-%d").strftime("%Y%m%d")
+            d2 = datetime.strptime(end_date, "%Y-%m-%d").strftime("%Y%m%d")
+        except ValueError:
+            d1 = start_date.replace("-", "")
+            d2 = end_date.replace("-", "")
+
+        params = urlencode({"s": f"{symbol.lower()}.us", "d1": d1, "d2": d2, "i": "d"})
+        request = Request(
+            f"https://stooq.com/q/d/l/?{params}",
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; DSA/1.0; +https://github.com/ZhuLinsen/daily_stock_analysis)",
+                "Accept": "text/plain,text/csv,*/*",
+            },
+        )
+
+        try:
+            with urlopen(request, timeout=self.stooq_timeout_seconds) as response:
+                payload = response.read().decode("utf-8", "ignore").strip()
+        except (HTTPError, URLError, TimeoutError) as exc:
+            logger.warning(f"[Stooq] 获取美股 {symbol} 日线兜底失败: {exc}")
+            return None
+
+        if not payload or payload.upper().startswith("NO DATA"):
+            logger.warning(f"[Stooq] 无法获取 {symbol} 的日线数据")
+            return None
+
+        df = self._parse_stooq_daily_payload(payload, symbol)
+        required = {"Date", "Open", "High", "Low", "Close", "Volume"}
+        if df is None or df.empty or not required.issubset(set(df.columns)):
+            logger.warning(f"[Stooq] 美股 {symbol} 日线兜底字段不完整")
+            return None
+
+        return df
+
+    @staticmethod
+    def _parse_stooq_daily_payload(payload: str, symbol: str) -> Optional[pd.DataFrame]:
+        """Parse Stooq daily CSV, tolerating prelude/footer lines."""
+        lines = [line.strip() for line in str(payload or "").splitlines() if line.strip()]
+        if not lines:
+            return None
+
+        required = {"date", "open", "high", "low", "close", "volume"}
+        header_index = None
+        header: List[str] = []
+        for idx, line in enumerate(lines):
+            row = next(csv.reader([line]))
+            normalized = [cell.strip() for cell in row]
+            lowered = {cell.lower() for cell in normalized}
+            if required.issubset(lowered):
+                header_index = idx
+                header = normalized
+                break
+
+        if header_index is None:
+            logger.debug("[Stooq] %s 日线响应未找到 CSV 表头: %s", symbol, lines[0][:120])
+            return None
+
+        header_map = {name.strip().lower(): pos for pos, name in enumerate(header)}
+        rows: List[Dict[str, Any]] = []
+        for raw_line in lines[header_index + 1:]:
+            try:
+                row = next(csv.reader([raw_line]))
+            except Exception:
+                continue
+            if len(row) < len(header):
+                continue
+            record: Dict[str, Any] = {}
+            valid = True
+            for canonical in ("Date", "Open", "High", "Low", "Close", "Volume"):
+                pos = header_map.get(canonical.lower())
+                if pos is None or pos >= len(row):
+                    valid = False
+                    break
+                record[canonical] = str(row[pos]).strip()
+            if not valid:
+                continue
+            try:
+                datetime.strptime(record["Date"], "%Y-%m-%d")
+                for key in ("Open", "High", "Low", "Close", "Volume"):
+                    parsed = float(record[key])
+                    record[key] = int(parsed) if key == "Volume" else parsed
+            except (TypeError, ValueError):
+                continue
+            rows.append(record)
+
+        if not rows:
+            return None
+        return pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close", "Volume"])
 
     def _normalize_data(self, df: pd.DataFrame, stock_code: str) -> pd.DataFrame:
         """
@@ -436,7 +547,75 @@ class YfinanceFetcher(BaseFetcher):
         """
         return is_us_stock_code(stock_code)
 
-    def _get_us_stock_quote_from_stooq(self, stock_code: str) -> Optional[UnifiedRealtimeQuote]:
+    @staticmethod
+    def _estimate_turnover_rate(volume: Any, shares: Any) -> Optional[float]:
+        """Estimate turnover rate as volume / float-or-outstanding shares."""
+        try:
+            volume_value = float(volume)
+            shares_value = float(shares)
+        except (TypeError, ValueError):
+            return None
+        if volume_value <= 0 or shares_value <= 0:
+            return None
+        return round(volume_value / shares_value * 100, 2)
+
+    @staticmethod
+    def _pick_share_count(metadata: Dict[str, Any], market_cap: Any, price: Any) -> Optional[float]:
+        """Pick the best available US share-count denominator for turnover."""
+        for key in ("floatShares", "sharesOutstanding", "impliedSharesOutstanding", "shares"):
+            value = metadata.get(key)
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                continue
+            if parsed > 0:
+                return parsed
+
+        try:
+            market_cap_value = float(market_cap)
+            price_value = float(price)
+        except (TypeError, ValueError):
+            return None
+        if market_cap_value > 0 and price_value > 0:
+            return market_cap_value / price_value
+        return None
+
+    @staticmethod
+    def _pick_average_volume(metadata: Dict[str, Any]) -> Optional[float]:
+        """Pick an average-volume denominator for US relative volume."""
+        for key in (
+            "averageVolume10days",
+            "averageVolume10Day",
+            "tenDayAverageVolume",
+            "averageVolume",
+            "threeMonthAverageVolume",
+        ):
+            value = metadata.get(key)
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                continue
+            if parsed > 0:
+                return parsed
+        return None
+
+    @staticmethod
+    def _estimate_volume_ratio(volume: Any, average_volume: Any) -> Optional[float]:
+        """Estimate relative volume from current volume and average volume."""
+        try:
+            volume_value = float(volume)
+            average_value = float(average_volume)
+        except (TypeError, ValueError):
+            return None
+        if volume_value <= 0 or average_value <= 0:
+            return None
+        return round(volume_value / average_value, 2)
+
+    def _get_us_stock_quote_from_stooq(
+        self,
+        stock_code: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[UnifiedRealtimeQuote]:
         """
         使用 Stooq 为美股实时行情提供免密钥兜底。
 
@@ -560,6 +739,13 @@ class YfinanceFetcher(BaseFetcher):
                 change_pct = (change_amount / prev_close) * 100
                 amplitude = ((high - low) / prev_close) * 100
 
+            metadata = metadata or {}
+            shares = self._pick_share_count(metadata, metadata.get("marketCap"), price)
+            turnover_rate = self._estimate_turnover_rate(volume, shares)
+            average_volume = self._pick_average_volume(metadata)
+            volume_ratio = self._estimate_volume_ratio(volume, average_volume)
+            amount = price * volume if price is not None and volume is not None else None
+
             quote = UnifiedRealtimeQuote(
                 code=symbol,
                 name=STOCK_NAME_MAP.get(symbol, ''),
@@ -568,9 +754,9 @@ class YfinanceFetcher(BaseFetcher):
                 change_pct=round(change_pct, 2) if change_pct is not None else None,
                 change_amount=round(change_amount, 4) if change_amount is not None else None,
                 volume=volume,
-                amount=None,
-                volume_ratio=None,
-                turnover_rate=None,
+                amount=amount,
+                volume_ratio=volume_ratio,
+                turnover_rate=turnover_rate,
                 amplitude=round(amplitude, 2) if amplitude is not None else None,
                 open_price=open_price,
                 high=high,
@@ -715,6 +901,8 @@ class YfinanceFetcher(BaseFetcher):
 
             ticker = yf.Ticker(symbol)
 
+            metadata: Dict[str, Any] = {}
+
             # 尝试获取 fast_info（更快，但字段较少）
             try:
                 info = self._run_with_timeout(
@@ -732,6 +920,17 @@ class YfinanceFetcher(BaseFetcher):
                 low = getattr(info, 'dayLow', None) or getattr(info, 'day_low', None)
                 volume = getattr(info, 'lastVolume', None) or getattr(info, 'last_volume', None)
                 market_cap = getattr(info, 'marketCap', None) or getattr(info, 'market_cap', None)
+                shares = getattr(info, 'shares', None)
+                if shares:
+                    metadata["shares"] = shares
+                average_volume = (
+                    getattr(info, "tenDayAverageVolume", None)
+                    or getattr(info, "ten_day_average_volume", None)
+                    or getattr(info, "threeMonthAverageVolume", None)
+                    or getattr(info, "three_month_average_volume", None)
+                )
+                if average_volume:
+                    metadata["tenDayAverageVolume"] = average_volume
 
             except Exception:
                 # 回退到 history 方法获取最新数据
@@ -768,17 +967,24 @@ class YfinanceFetcher(BaseFetcher):
             if high is not None and low is not None and prev_close is not None and prev_close > 0:
                 amplitude = ((high - low) / prev_close) * 100
 
-            # 获取股票名称
+            # 获取股票名称和股本元数据
             try:
                 ticker_info = self._run_with_timeout(
                     lambda: ticker.info,
                     self._metadata_timeout_seconds(),
                     f"{symbol}-info",
                 ) or {}
+                metadata.update(ticker_info)
                 info_name = ticker_info.get('shortName', '') or ticker_info.get('longName', '') or ''
                 name = info_name if is_meaningful_stock_name(info_name, symbol) else STOCK_NAME_MAP.get(symbol, '')
             except Exception:
                 name = STOCK_NAME_MAP.get(symbol, '')
+
+            shares = self._pick_share_count(metadata, market_cap, price)
+            turnover_rate = self._estimate_turnover_rate(volume, shares)
+            average_volume = self._pick_average_volume(metadata)
+            volume_ratio = self._estimate_volume_ratio(volume, average_volume)
+            amount = price * volume if price is not None and volume is not None else None
 
             quote = UnifiedRealtimeQuote(
                 code=symbol,
@@ -788,9 +994,9 @@ class YfinanceFetcher(BaseFetcher):
                 change_pct=round(change_pct, 2) if change_pct is not None else None,
                 change_amount=round(change_amount, 4) if change_amount is not None else None,
                 volume=volume,
-                amount=None,  # yfinance 不直接提供成交额
-                volume_ratio=None,
-                turnover_rate=None,
+                amount=amount,
+                volume_ratio=volume_ratio,
+                turnover_rate=turnover_rate,
                 amplitude=round(amplitude, 2) if amplitude is not None else None,
                 open_price=open_price,
                 high=high,

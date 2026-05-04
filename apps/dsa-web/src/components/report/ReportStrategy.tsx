@@ -103,6 +103,7 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
       value: strategy.positionStrategy?.riskControl,
     },
   ].filter((item) => Boolean(item.value));
+  const decisionProcess = (strategy.decisionProcess || []).filter(Boolean);
   const actionChecklist = (strategy.actionChecklist || []).filter(Boolean);
 
   return (
@@ -130,6 +131,21 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
               </div>
             ))}
           </div>
+        </div>
+      ) : null}
+      {decisionProcess.length > 0 ? (
+        <div className="mt-3 rounded-lg border border-white/10 bg-black/10 p-4">
+          <div className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-[var(--text-muted-text)]">
+            {text.decisionProcess}
+          </div>
+          <ol className="space-y-2 text-sm leading-6 text-[var(--text-primary)]">
+            {decisionProcess.map((item, index) => (
+              <li key={`${index}-${item}`} className="flex gap-2">
+                <span className="font-mono text-[var(--text-muted-text)]">{index + 1}.</span>
+                <span>{item}</span>
+              </li>
+            ))}
+          </ol>
         </div>
       ) : null}
       {positionStrategyItems.length > 0 ? (

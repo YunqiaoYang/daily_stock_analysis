@@ -80,6 +80,7 @@ class BacktestService:
         for index, analysis in enumerate(candidates, start=1):
             processed += 1
             touched_codes.add(analysis.code)
+            data_fill_status = "not_needed"
 
             try:
                 analysis_date = self._resolve_analysis_date(analysis)
@@ -94,12 +95,18 @@ class BacktestService:
                             eval_status="error",
                             evaluated_at=datetime.now(),
                             operation_advice=analysis.operation_advice,
+                            eval_reason="missing_analysis_date",
+                            data_fill_status="not_attempted",
+                            evaluation_mode="signal_close",
+                            diagnostics_json=self._json_dumps({"reason": "missing_analysis_date"}),
+                            **self._analysis_attribution_fields(analysis),
                         )
                     )
                     continue
                 start_daily = self.stock_repo.get_start_daily(code=analysis.code, analysis_date=analysis_date)
 
                 if start_daily is None or start_daily.close is None:
+                    data_fill_status = "attempted"
                     self._try_fill_daily_data(code=analysis.code, analysis_date=analysis_date, eval_window_days=eval_window_days)
                     start_daily = self.stock_repo.get_start_daily(code=analysis.code, analysis_date=analysis_date)
 
@@ -115,6 +122,16 @@ class BacktestService:
                             eval_status="insufficient_data",
                             evaluated_at=datetime.now(),
                             operation_advice=analysis.operation_advice,
+                            eval_reason="missing_start_price",
+                            data_fill_status=data_fill_status,
+                            evaluation_mode="signal_close",
+                            diagnostics_json=self._json_dumps(
+                                {
+                                    "reason": "missing_start_price",
+                                    "analysis_date": analysis_date.isoformat(),
+                                }
+                            ),
+                            **self._analysis_attribution_fields(analysis),
                         )
                     )
                     continue
@@ -126,6 +143,7 @@ class BacktestService:
                 )
 
                 if len(forward_bars) < int(eval_window_days):
+                    data_fill_status = "attempted"
                     self._try_fill_daily_data(code=analysis.code, analysis_date=start_daily.date, eval_window_days=eval_window_days)
                     forward_bars = self.stock_repo.get_forward_bars(
                         code=analysis.code,
@@ -162,6 +180,18 @@ class BacktestService:
                         evaluated_at=datetime.now(),
                         operation_advice=evaluation.get("operation_advice"),
                         position_recommendation=evaluation.get("position_recommendation"),
+                        eval_reason=str(evaluation.get("eval_reason") or status or "error"),
+                        data_fill_status=data_fill_status,
+                        evaluation_mode="signal_close",
+                        diagnostics_json=self._json_dumps(
+                            {
+                                "reason": evaluation.get("eval_reason") or status,
+                                "forward_bars": len(forward_bars),
+                                "required_forward_bars": int(eval_window_days),
+                                "start_daily_date": start_daily.date.isoformat() if start_daily.date else None,
+                            }
+                        ),
+                        **self._analysis_attribution_fields(analysis),
                         start_price=evaluation.get("start_price"),
                         end_close=evaluation.get("end_close"),
                         max_high=evaluation.get("max_high"),
@@ -197,6 +227,16 @@ class BacktestService:
                         eval_status="error",
                         evaluated_at=datetime.now(),
                         operation_advice=analysis.operation_advice,
+                        eval_reason="exception",
+                        data_fill_status=data_fill_status,
+                        evaluation_mode="signal_close",
+                        diagnostics_json=self._json_dumps(
+                            {
+                                "reason": "exception",
+                                "error_type": exc.__class__.__name__,
+                            }
+                        ),
+                        **self._analysis_attribution_fields(analysis),
                     )
                 )
 
@@ -228,9 +268,29 @@ class BacktestService:
             "errors": errors,
         }
 
-    def get_recent_evaluations(self, *, code: Optional[str], eval_window_days: Optional[int] = None, limit: int = 50, page: int = 1) -> Dict[str, Any]:
+    def get_recent_evaluations(
+        self,
+        *,
+        code: Optional[str],
+        eval_window_days: Optional[int] = None,
+        eval_status: Optional[str] = None,
+        outcome: Optional[str] = None,
+        skill_id: Optional[str] = None,
+        days: Optional[int] = None,
+        limit: int = 50,
+        page: int = 1,
+    ) -> Dict[str, Any]:
         offset = max(page - 1, 0) * limit
-        rows, total = self.repo.get_results_paginated(code=code, eval_window_days=eval_window_days, days=None, offset=offset, limit=limit)
+        rows, total = self.repo.get_results_paginated(
+            code=code,
+            eval_window_days=eval_window_days,
+            eval_status=eval_status,
+            outcome=outcome,
+            skill_id=skill_id,
+            days=days,
+            offset=offset,
+            limit=limit,
+        )
         items = [self._result_to_dict(r) for r in rows]
         return {"total": total, "page": page, "limit": limit, "items": items}
 
@@ -261,14 +321,13 @@ class BacktestService:
         )
 
     def get_skill_summary(self, skill_id: str, *, eval_window_days: Optional[int] = None) -> Optional[Dict[str, Any]]:
-        """Return skill-like summary metrics for Agent memory consumers.
-
-        The current backtest storage layer only persists overall / per-stock rollups.
-        Re-using the overall rollup here would fabricate skill-specific performance
-        and mislead auto-weighting. Until real skill-tagged summaries exist, return
-        ``None`` so downstream callers fall back to neutral weighting.
-        """
-        return None
+        """Return real skill-scoped summary metrics for Agent memory consumers."""
+        if not skill_id:
+            return None
+        summary = self.get_summary(scope="skill", code=skill_id, eval_window_days=eval_window_days)
+        if summary is None or int(summary.get("completed_count") or 0) <= 0:
+            return None
+        return self._normalize_learning_summary(summary)
 
     def get_strategy_summary(self, strategy_id: str, *, eval_window_days: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Compatibility wrapper for legacy strategy-based callers."""
@@ -328,6 +387,22 @@ class BacktestService:
             overall_summary = self._build_summary_model(overall_data)
             self.repo.upsert_summary(overall_summary)
 
+            skill_rows: Dict[str, List[BacktestResult]] = {}
+            for row in overall_rows:
+                for skill_id in self._extract_skill_ids(row):
+                    skill_rows.setdefault(skill_id, []).append(row)
+
+            for skill_id, rows in sorted(skill_rows.items()):
+                data = BacktestEngine.compute_summary(
+                    results=rows,
+                    scope="skill",
+                    code=skill_id,
+                    eval_window_days=eval_window_days,
+                    engine_version=engine_version,
+                )
+                summary = self._build_summary_model(data)
+                self.repo.upsert_summary(summary)
+
             for code in touched_codes:
                 rows = session.execute(
                     select(BacktestResult).where(
@@ -378,6 +453,74 @@ class BacktestService:
         )
 
     @staticmethod
+    def _analysis_attribution_fields(analysis: Any) -> Dict[str, Any]:
+        return {
+            "analysis_mode": getattr(analysis, "analysis_mode", None),
+            "primary_skill_id": getattr(analysis, "primary_skill_id", None),
+            "skill_ids_json": getattr(analysis, "skill_ids_json", None),
+            "skill_snapshot_json": getattr(analysis, "skill_snapshot_json", None),
+        }
+
+    @staticmethod
+    def _extract_skill_ids(row: BacktestResult) -> List[str]:
+        skill_ids = BacktestService._parse_json_list(row.skill_ids_json)
+        primary = (row.primary_skill_id or "").strip()
+        if primary and primary not in skill_ids:
+            skill_ids.insert(0, primary)
+        return skill_ids
+
+    @staticmethod
+    def _parse_json_list(value: Optional[str]) -> List[str]:
+        if not value:
+            return []
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        result: List[str] = []
+        for item in parsed:
+            text_value = str(item).strip()
+            if text_value and text_value not in result:
+                result.append(text_value)
+        return result
+
+    @staticmethod
+    def _parse_json_object(value: Optional[str]) -> Dict[str, Any]:
+        if not value:
+            return {}
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    @staticmethod
+    def _json_dumps(value: Dict[str, Any]) -> str:
+        return json.dumps(value, ensure_ascii=False, default=str)
+
+    @staticmethod
+    def _build_coverage(
+        *,
+        total: int,
+        completed: int,
+        insufficient: int,
+        diagnostics: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        total = int(total or 0)
+        completed = int(completed or 0)
+        insufficient = int(insufficient or 0)
+        status_counts = diagnostics.get("eval_status") if isinstance(diagnostics, dict) else {}
+        error_count = int(status_counts.get("error", 0)) if isinstance(status_counts, dict) else 0
+        return {
+            "completed_rate_pct": round(completed / total * 100, 2) if total else None,
+            "insufficient_rate_pct": round(insufficient / total * 100, 2) if total else None,
+            "error_rate_pct": round(error_count / total * 100, 2) if total else None,
+            "error_count": error_count,
+        }
+
+    @staticmethod
     def _result_to_dict(row: BacktestResult) -> Dict[str, Any]:
         return {
             "analysis_history_id": row.analysis_history_id,
@@ -389,6 +532,14 @@ class BacktestService:
             "evaluated_at": row.evaluated_at.isoformat() if row.evaluated_at else None,
             "operation_advice": row.operation_advice,
             "position_recommendation": row.position_recommendation,
+            "analysis_mode": row.analysis_mode,
+            "primary_skill_id": row.primary_skill_id,
+            "skill_ids": BacktestService._parse_json_list(row.skill_ids_json),
+            "skill_snapshot": BacktestService._parse_json_object(row.skill_snapshot_json),
+            "eval_reason": row.eval_reason,
+            "data_fill_status": row.data_fill_status,
+            "evaluation_mode": row.evaluation_mode,
+            "diagnostics": BacktestService._parse_json_object(row.diagnostics_json),
             "start_price": row.start_price,
             "end_close": row.end_close,
             "max_high": row.max_high,
@@ -412,9 +563,17 @@ class BacktestService:
 
     @staticmethod
     def _summary_to_dict(row: BacktestSummary) -> Dict[str, Any]:
+        diagnostics = json.loads(row.diagnostics_json) if row.diagnostics_json else {}
+        coverage = BacktestService._build_coverage(
+            total=row.total_evaluations,
+            completed=row.completed_count,
+            insufficient=row.insufficient_count,
+            diagnostics=diagnostics,
+        )
         return {
             "scope": row.scope,
-            "code": None if row.code == OVERALL_SENTINEL_CODE else row.code,
+            "code": None if row.code == OVERALL_SENTINEL_CODE or row.scope == "skill" else row.code,
+            "skill_id": row.code if row.scope == "skill" else None,
             "eval_window_days": row.eval_window_days,
             "engine_version": row.engine_version,
             "computed_at": row.computed_at.isoformat() if row.computed_at else None,
@@ -436,7 +595,8 @@ class BacktestService:
             "ambiguous_rate": row.ambiguous_rate,
             "avg_days_to_first_hit": row.avg_days_to_first_hit,
             "advice_breakdown": json.loads(row.advice_breakdown_json) if row.advice_breakdown_json else {},
-            "diagnostics": json.loads(row.diagnostics_json) if row.diagnostics_json else {},
+            "diagnostics": diagnostics,
+            "coverage": coverage,
         }
 
     @staticmethod

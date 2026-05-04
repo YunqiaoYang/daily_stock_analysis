@@ -144,6 +144,8 @@ class BattlePlan(ReportBlockModel):
 
     sniper_points: Optional[Union[SniperPoints, USSniperPoints]] = None
     position_strategy: Optional[PositionStrategy] = None
+    decision_reason: Optional[str] = None
+    decision_process: Optional[List[str]] = None
     action_checklist: Optional[List[str]] = None
 
 

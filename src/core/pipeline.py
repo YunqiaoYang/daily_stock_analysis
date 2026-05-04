@@ -27,7 +27,15 @@ from src.storage import get_db
 from data_provider import DataFetcherManager
 from data_provider.base import normalize_stock_code
 from data_provider.realtime_types import ChipDistribution
-from src.analyzer import GeminiAnalyzer, AnalysisResult, fill_chip_structure_if_needed, fill_price_position_if_needed, fill_enhanced_indicators_if_needed, fill_chan_theory_if_needed
+from src.analyzer import (
+    GeminiAnalyzer,
+    AnalysisResult,
+    fill_chip_structure_if_needed,
+    fill_price_position_if_needed,
+    fill_volume_analysis_if_needed,
+    fill_enhanced_indicators_if_needed,
+    fill_chan_theory_if_needed,
+)
 from src.data.stock_mapping import STOCK_NAME_MAP
 from src.notification import NotificationService, NotificationChannel
 from src.report_language import (
@@ -248,8 +256,32 @@ class StockAnalysisPipeline:
 
         except Exception as e:
             error_msg = f"获取/保存数据失败: {str(e)}"
+            if self._has_recent_cached_history(code):
+                logger.warning(f"{stock_name}({code}) {error_msg}，使用近期本地历史数据继续分析")
+                return True, None
             logger.error(f"{stock_name}({code}) {error_msg}")
             return False, error_msg
+
+    def _has_recent_cached_history(self, code: str, min_rows: int = 20, max_age_days: int = 7) -> bool:
+        """Allow analysis to continue when network refresh fails but local history is recent."""
+        try:
+            recent_data = self.db.get_latest_data(code, days=min_rows)
+        except Exception as exc:
+            logger.debug("[%s] 读取本地历史兜底失败: %s", code, exc)
+            return False
+
+        if len(recent_data) < min_rows:
+            return False
+        latest_date = getattr(recent_data[0], "date", None)
+        if latest_date is None:
+            return False
+        if isinstance(latest_date, datetime):
+            latest_date = latest_date.date()
+        if not isinstance(latest_date, date):
+            return False
+
+        age_days = (date.today() - latest_date).days
+        return 0 <= age_days <= max_age_days
 
     @staticmethod
     def _position_code_candidates(code: str) -> set[str]:
@@ -333,6 +365,74 @@ class StockAnalysisPipeline:
             'chip_health': chip_health,
         }
 
+    @staticmethod
+    def _build_us_volume_profile_chip_fallback(
+        code: str,
+        history_df: Optional[pd.DataFrame],
+        realtime_quote: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Build a US-stock cost-zone proxy from recent OHLCV.
+
+        US data providers do not expose A-share style chip distribution. This
+        uses volume-at-close distribution as a deterministic cost reference.
+        """
+        if not is_us_stock_code(code) or history_df is None or history_df.empty:
+            return None
+        if "close" not in history_df.columns or "volume" not in history_df.columns:
+            return None
+
+        df = history_df[["close", "volume"]].copy()
+        df["close"] = pd.to_numeric(df["close"], errors="coerce")
+        df["volume"] = pd.to_numeric(df["volume"], errors="coerce")
+        df = df.dropna(subset=["close", "volume"])
+        df = df[(df["close"] > 0) & (df["volume"] > 0)].tail(120)
+        if df.empty:
+            return None
+
+        total_volume = float(df["volume"].sum())
+        if total_volume <= 0:
+            return None
+
+        current_price = getattr(realtime_quote, "price", None) if realtime_quote else None
+        try:
+            current = float(current_price) if current_price is not None else float(df["close"].iloc[-1])
+        except (TypeError, ValueError):
+            current = float(df["close"].iloc[-1])
+        if current <= 0:
+            return None
+
+        avg_cost = float((df["close"] * df["volume"]).sum() / total_volume)
+        profit_ratio = float(df.loc[df["close"] <= current, "volume"].sum() / total_volume)
+
+        ordered = df.sort_values("close").reset_index(drop=True)
+        cumulative = ordered["volume"].cumsum() / total_volume
+
+        def weighted_price_at(q: float) -> float:
+            idx = cumulative.searchsorted(q, side="left")
+            idx = min(max(int(idx), 0), len(ordered) - 1)
+            return float(ordered.iloc[idx]["close"])
+
+        cost_05 = weighted_price_at(0.05)
+        cost_95 = weighted_price_at(0.95)
+        concentration = (cost_95 - cost_05) / current if current > 0 else 0.0
+        if profit_ratio >= 0.9 or concentration >= 0.25:
+            chip_health = "警惕"
+        elif concentration < 0.15 and 0.3 <= profit_ratio < 0.9:
+            chip_health = "健康"
+        else:
+            chip_health = "一般"
+
+        return {
+            "source": "us_volume_profile",
+            "profit_ratio": profit_ratio,
+            "profit_ratio_display": f"约{profit_ratio:.1%}成交量成本低于现价",
+            "avg_cost": round(avg_cost, 2),
+            "concentration_90": concentration,
+            "concentration_display": f"90%成交量成本区 {cost_05:.2f}-{cost_95:.2f}",
+            "chip_health": chip_health,
+        }
+
     def _get_cached_stock_name(self, code: str) -> Optional[str]:
         normalized_code = str(code or "").strip()
         if not normalized_code:
@@ -371,6 +471,91 @@ class StockAnalysisPipeline:
         if market in {"hk", "us"}:
             return 3
         return 4
+
+    @staticmethod
+    def _extract_news_evidence_items(intel_results: Any, max_items: int = 6) -> List[Dict[str, Any]]:
+        """Convert structured search responses into report-ready news evidence."""
+        if not isinstance(intel_results, dict):
+            return []
+
+        items: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        dimension_order = ["latest_news", "risk_check", "earnings", "market_analysis", "industry"]
+        ordered_keys = dimension_order + [key for key in intel_results.keys() if key not in dimension_order]
+
+        for dim_name in ordered_keys:
+            response = intel_results.get(dim_name)
+            if not response or not getattr(response, "success", False):
+                continue
+            for result in getattr(response, "results", []) or []:
+                title = str(getattr(result, "title", "") or "").strip()
+                snippet = str(getattr(result, "snippet", "") or "").strip()
+                url = str(getattr(result, "url", "") or "").strip()
+                if not title and not snippet:
+                    continue
+                dedupe_key = url or title
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                items.append({
+                    "dimension": dim_name,
+                    "title": title,
+                    "snippet": snippet,
+                    "url": url,
+                    "source": str(getattr(result, "source", "") or "").strip(),
+                    "published_date": getattr(result, "published_date", None),
+                })
+                if len(items) >= max_items:
+                    return items
+        return items
+
+    @classmethod
+    def _attach_news_evidence_to_result(cls, result: Optional[AnalysisResult], news_items: List[Dict[str, Any]]) -> None:
+        """Attach raw search evidence to the dashboard so reports can show concrete news."""
+        if not result or not news_items:
+            return
+        if not result.dashboard:
+            result.dashboard = {}
+        intel = result.dashboard.get("intelligence") or {}
+        result.dashboard["intelligence"] = intel
+
+        existing_items = intel.get("news_items")
+        merged_items: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in (existing_items if isinstance(existing_items, list) else []) + news_items:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("url") or item.get("title") or "").strip()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            merged_items.append(item)
+        if merged_items:
+            intel["news_items"] = merged_items[:6]
+
+        latest_news = intel.get("latest_news")
+        latest_news_placeholder = (
+            latest_news is None
+            or str(latest_news).strip().lower() in {
+                "",
+                "-",
+                "n/a",
+                "na",
+                "none",
+                "null",
+                "未知",
+                "待补充",
+                "暂无",
+                "暂无最新消息",
+                "暂无最新新闻",
+            }
+        )
+        if latest_news_placeholder:
+            first = news_items[0]
+            date_part = f"{first.get('published_date')} " if first.get("published_date") else ""
+            snippet = str(first.get("snippet") or "").strip()
+            suffix = f"：{snippet[:120]}" if snippet else ""
+            intel["latest_news"] = f"{date_part}{first.get('title', '')}{suffix}".strip()
     
     def analyze_stock(self, code: str, report_type: ReportType, query_id: str) -> Optional[AnalysisResult]:
         """
@@ -495,35 +680,45 @@ class StockAnalysisPipeline:
 
             # Step 3: 趋势分析（基于交易理念）— 在 Agent 分支之前执行，供两条路径共用
             trend_result: Optional[TrendAnalysisResult] = None
+            historical_bars = []
+            history_df: Optional[pd.DataFrame] = None
             try:
                 end_date = date.today()
                 start_date = end_date - timedelta(days=89)  # ~60 trading days for MA60
                 historical_bars = self.db.get_data_range(code, start_date, end_date)
                 if historical_bars:
-                    df = pd.DataFrame([bar.to_dict() for bar in historical_bars])
-                    df = df.sort_values('date', ascending=True).reset_index(drop=True)
+                    history_df = pd.DataFrame([bar.to_dict() for bar in historical_bars])
+                    history_df = history_df.sort_values('date', ascending=True).reset_index(drop=True)
                     # Issue #234: Augment with realtime for intraday MA calculation
                     if self.config.enable_realtime_quote and realtime_quote:
-                        df = self._augment_historical_with_realtime(df, realtime_quote, code)
+                        history_df = self._augment_historical_with_realtime(history_df, realtime_quote, code)
                     if is_us_stock_code(code):
-                        trend_result = self.us_momentum_analyzer.analyze(df, code)
+                        trend_result = self.us_momentum_analyzer.analyze(history_df, code)
                         logger.info(
                             f"{stock_name}({code}) 美股动量分析: {trend_result.trend_status.value}, "
                             f"信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}"
                         )
                     else:
-                        trend_result = self.trend_analyzer.analyze(df, code)
+                        trend_result = self.trend_analyzer.analyze(history_df, code)
                         logger.info(f"{stock_name}({code}) 趋势分析: {trend_result.trend_status.value}, "
                                   f"买入信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}")
             except Exception as e:
                 logger.warning(f"{stock_name}({code}) 趋势分析失败: {e}", exc_info=True)
+
+            us_chip_fallback = None
+            if not chip_data and is_us_stock_code(code):
+                us_chip_fallback = self._build_us_volume_profile_chip_fallback(
+                    code,
+                    history_df,
+                    realtime_quote,
+                )
 
             # Step 3.5: 缠论分析（可选，基于市场结构识别中枢和背驰）
             chan_result: Optional[ChanTheoryResult] = None
             if self.enable_chan_theory and historical_bars:
                 try:
                     chan_result = self.chan_analyzer.analyze(
-                        df, code, stock_config
+                        history_df, code, stock_config
                     )
                     logger.info(
                         f"{stock_name}({code}) 缠论分析: "
@@ -543,7 +738,7 @@ class StockAnalysisPipeline:
                     query_id,
                     stock_name,
                     realtime_quote,
-                    chip_data,
+                    chip_data or us_chip_fallback,
                     fundamental_context,
                     trend_result,
                     chan_result,
@@ -553,6 +748,8 @@ class StockAnalysisPipeline:
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
             news_context = None
             news_from_cache = False
+            intel_results: Dict[str, Any] = {}
+            news_evidence_items: List[Dict[str, Any]] = []
             if self.enable_news_cache:
                 try:
                     cached_news = self.db.format_cached_news_context(code, hours=self.news_cache_hours)
@@ -584,6 +781,7 @@ class StockAnalysisPipeline:
                     logger.warning(f"{stock_name}({code}) 情报搜索已跳过: {search_error}")
                 elif intel_results:
                     news_context = self.search_service.format_intel_report(intel_results, stock_name)
+                    news_evidence_items = self._extract_news_evidence_items(intel_results)
                     total_results = sum(
                         len(r.results) for r in intel_results.values() if r.success
                     )
@@ -637,11 +835,13 @@ class StockAnalysisPipeline:
                     'yesterday': {}
                 }
             
+            fallback_chip_data = chip_data or us_chip_fallback or self._build_futu_chip_fallback(code)
+
             # Step 6: 增强上下文数据（添加实时行情、筹码、趋势分析结果、股票名称）
             enhanced_context = self._enhance_context(
                 context, 
                 realtime_quote, 
-                chip_data,
+                fallback_chip_data,
                 trend_result,
                 stock_name,  # 传入股票名称
                 fundamental_context,
@@ -660,9 +860,9 @@ class StockAnalysisPipeline:
                 realtime_data = enhanced_context.get('realtime', {})
                 result.current_price = realtime_data.get('price')
                 result.change_pct = realtime_data.get('change_pct')
+                self._attach_news_evidence_to_result(result, news_evidence_items)
 
             # Step 7.6: chip_structure fallback (Issue #589)
-            fallback_chip_data = chip_data or self._build_futu_chip_fallback(code)
             if result and fallback_chip_data:
                 fill_chip_structure_if_needed(result, fallback_chip_data)
 
@@ -670,13 +870,18 @@ class StockAnalysisPipeline:
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
 
-            # Step 7.8: enhanced_indicators fallback (KDJ, Bollinger, ATR, broker_queue, weekly, sector)
+            # Step 7.8: volume_analysis fallback/sanitizer
+            if result:
+                fill_volume_analysis_if_needed(result, trend_result, realtime_quote)
+
+            # Step 7.9: enhanced_indicators fallback (KDJ, Bollinger, ATR, broker_queue, weekly, sector)
             if result:
                 fill_enhanced_indicators_if_needed(result, trend_result)
 
-            # Step 7.9: chan_theory fallback (缠论分析结果)
+            # Step 7.10: chan_theory fallback (缠论分析结果)
             if result:
                 fill_chan_theory_if_needed(result, chan_result, stock_profile)
+                self._normalize_result_numeric_payload(result)
 
             # Step 8: 保存分析历史记录
             if result:
@@ -685,7 +890,7 @@ class StockAnalysisPipeline:
                         enhanced_context=enhanced_context,
                         news_content=news_context,
                         realtime_quote=realtime_quote,
-                        chip_data=chip_data
+                        chip_data=fallback_chip_data
                     )
                     self.db.save_analysis_history(
                         result=result,
@@ -756,6 +961,8 @@ class StockAnalysisPipeline:
         if realtime_quote:
             # 使用 getattr 安全获取字段，缺失字段返回 None 或默认值
             volume_ratio = getattr(realtime_quote, 'volume_ratio', None)
+            if volume_ratio is None and isinstance(trend_result, USMomentumResult):
+                volume_ratio = trend_result.volume_ratio_10d
             enhanced['realtime'] = {
                 'name': getattr(realtime_quote, 'name', ''),
                 'price': getattr(realtime_quote, 'price', None),
@@ -776,13 +983,26 @@ class StockAnalysisPipeline:
         # 添加筹码分布
         if chip_data:
             current_price = getattr(realtime_quote, 'price', 0) if realtime_quote else 0
-            enhanced['chip'] = {
-                'profit_ratio': chip_data.profit_ratio,
-                'avg_cost': chip_data.avg_cost,
-                'concentration_90': chip_data.concentration_90,
-                'concentration_70': chip_data.concentration_70,
-                'chip_status': chip_data.get_chip_status(current_price or 0),
-            }
+            if hasattr(chip_data, "profit_ratio"):
+                enhanced['chip'] = {
+                    'profit_ratio': chip_data.profit_ratio,
+                    'avg_cost': chip_data.avg_cost,
+                    'concentration_90': chip_data.concentration_90,
+                    'concentration_70': chip_data.concentration_70,
+                    'chip_status': chip_data.get_chip_status(current_price or 0),
+                }
+            elif isinstance(chip_data, dict):
+                chip_health = chip_data.get('chip_health') or chip_data.get('chip_status')
+                enhanced['chip'] = {
+                    'profit_ratio': chip_data.get('profit_ratio'),
+                    'profit_ratio_display': chip_data.get('profit_ratio_display'),
+                    'avg_cost': chip_data.get('avg_cost') or chip_data.get('avg_cost_display'),
+                    'concentration_90': chip_data.get('concentration_90') or chip_data.get('concentration'),
+                    'concentration_display': chip_data.get('concentration_display'),
+                    'chip_health': chip_health,
+                    'chip_status': chip_health,
+                    'source': chip_data.get('source'),
+                }
         
         # 添加趋势分析结果
         if isinstance(trend_result, USMomentumResult):
@@ -858,7 +1078,7 @@ class StockAnalysisPipeline:
             if trend_result.weekly_trend_confirmed is not None:
                 weekly_info = {
                     'confirmed': trend_result.weekly_trend_confirmed,
-                    'status': trend_result.weekly_trend_signal or '',
+                    'status': getattr(trend_result, 'weekly_trend_signal', '') or '',
                     'trend': trend_result.weekly_trend_status.value if trend_result.weekly_trend_status else 'CONSOLIDATION',
                     'strength': trend_result.weekly_trend_strength,
                 }
@@ -1012,7 +1232,7 @@ class StockAnalysisPipeline:
             )
         )
 
-        return round_numeric_payload(enhanced)
+        return round_numeric_payload(enhanced, coerce_numeric_strings=True)
 
     def _attach_belong_boards_to_fundamental_context(
         self,
@@ -1072,7 +1292,7 @@ class StockAnalysisPipeline:
         query_id: str,
         stock_name: str,
         realtime_quote: Any,
-        chip_data: Optional[ChipDistribution],
+        chip_data: Any,
         fundamental_context: Optional[Dict[str, Any]] = None,
         trend_result: Optional[TrendAnalysisResult] = None,
         chan_result: Optional[ChanTheoryResult] = None,
@@ -1094,8 +1314,17 @@ class StockAnalysisPipeline:
                 "stock_name": stock_name,
                 "report_type": report_type.value,
                 "report_language": report_language,
+                "analysis_mode": "agent",
                 "fundamental_context": fundamental_context,
             }
+            configured_skills = [
+                str(skill_id).strip()
+                for skill_id in (getattr(self.config, 'agent_skills', None) or [])
+                if str(skill_id).strip() and str(skill_id).strip().lower() != "all"
+            ]
+            if configured_skills:
+                initial_context["skills"] = configured_skills
+                initial_context["primary_skill_id"] = configured_skills[0]
             
             if realtime_quote:
                 initial_context["realtime_quote"] = self._safe_to_dict(realtime_quote)
@@ -1158,6 +1387,11 @@ class StockAnalysisPipeline:
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
 
+            # volume_analysis fallback/sanitizer: avoid LLM-emitted None/N/A when
+            # computed volume ratio exists in US momentum analysis.
+            if result:
+                fill_volume_analysis_if_needed(result, trend_result, realtime_quote)
+
             # enhanced_indicators fallback (same as non-agent path Step 7.8)
             if result:
                 fill_enhanced_indicators_if_needed(result, trend_result)
@@ -1165,6 +1399,7 @@ class StockAnalysisPipeline:
             # chan_theory fallback (same as non-agent path Step 7.9)
             if result:
                 fill_chan_theory_if_needed(result, chan_result, stock_profile)
+                self._normalize_result_numeric_payload(result)
 
             resolved_stock_name = result.name if result and result.name else stock_name
 
@@ -1178,6 +1413,10 @@ class StockAnalysisPipeline:
                         max_results=5
                     )
                     if news_response.success and news_response.results:
+                        self._attach_news_evidence_to_result(
+                            result,
+                            self._extract_news_evidence_items({"latest_news": news_response}),
+                        )
                         query_context = self._build_query_context(query_id=query_id)
                         self.db.save_news_intel(
                             code=code,
@@ -1474,13 +1713,16 @@ class StockAnalysisPipeline:
         enhanced_context: Dict[str, Any],
         news_content: Optional[str],
         realtime_quote: Any,
-        chip_data: Optional[ChipDistribution]
+        chip_data: Any
     ) -> Dict[str, Any]:
         """
         构建分析上下文快照
         """
         return {
-            "enhanced_context": round_numeric_payload(enhanced_context),
+            "enhanced_context": round_numeric_payload(
+                enhanced_context,
+                coerce_numeric_strings=True,
+            ),
             "news_content": news_content,
             "realtime_quote_raw": self._safe_to_dict(realtime_quote),
             "chip_distribution_raw": self._safe_to_dict(chip_data),
@@ -1495,15 +1737,43 @@ class StockAnalysisPipeline:
             return None
         if hasattr(value, "to_dict"):
             try:
-                return round_numeric_payload(value.to_dict())
+                return round_numeric_payload(
+                    value.to_dict(),
+                    coerce_numeric_strings=True,
+                )
             except Exception:
                 return None
+        if isinstance(value, dict):
+            return round_numeric_payload(value, coerce_numeric_strings=True)
         if hasattr(value, "__dict__"):
             try:
-                return round_numeric_payload(dict(value.__dict__))
+                return round_numeric_payload(
+                    dict(value.__dict__),
+                    coerce_numeric_strings=True,
+                )
             except Exception:
                 return None
         return None
+
+    @staticmethod
+    def _normalize_result_numeric_payload(result: AnalysisResult) -> None:
+        """Round runtime analysis payloads before persistence, reports, and API reuse."""
+        result.dashboard = round_numeric_payload(
+            result.dashboard,
+            coerce_numeric_strings=True,
+        )
+        result.market_snapshot = round_numeric_payload(
+            getattr(result, "market_snapshot", None),
+            coerce_numeric_strings=True,
+        )
+        result.current_price = round_numeric_payload(
+            getattr(result, "current_price", None),
+            coerce_numeric_strings=True,
+        )
+        result.change_pct = round_numeric_payload(
+            getattr(result, "change_pct", None),
+            coerce_numeric_strings=True,
+        )
 
     def _resolve_query_source(self, query_source: Optional[str]) -> str:
         """
@@ -1764,8 +2034,12 @@ class StockAnalysisPipeline:
         
         # dry-run 模式下，数据获取成功即视为成功
         if dry_run:
-            # 检查哪些股票的数据今天已存在
-            success_count = sum(1 for code in stock_codes if self.db.has_today_data(code))
+            # 检查哪些股票的数据今天已存在；网络刷新失败但近期本地历史足够时也视为可用
+            success_count = sum(
+                1
+                for code in stock_codes
+                if self.db.has_today_data(code) or self._has_recent_cached_history(code)
+            )
             fail_count = len(stock_codes) - success_count
         else:
             success_count = len(results)
