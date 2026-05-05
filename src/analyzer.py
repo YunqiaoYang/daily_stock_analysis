@@ -769,6 +769,30 @@ def fill_enhanced_indicators_if_needed(
                     "rsi_24": tr.get("rsi_24"),
                     "rsi_status": tr.get("rsi_signal") or tr.get("rsi_status", ""),
                 }
+            # ADX
+            if tr.get("adx_value") is not None and tr.get("adx_value") != 0:
+                ei["adx"] = {
+                    "value": tr.get("adx_value"),
+                    "regime": tr.get("adx_regime") or "",
+                    "signal": tr.get("adx_signal") or "",
+                    "di_plus": tr.get("di_plus"),
+                    "di_minus": tr.get("di_minus"),
+                }
+            # OBV
+            if tr.get("obv_signal"):
+                ei["obv"] = {
+                    "divergence": tr.get("obv_divergence") or "",
+                    "signal": tr.get("obv_signal") or "",
+                }
+            # Ichimoku (US only)
+            if tr.get("ichimoku_signal"):
+                ei["ichimoku"] = {
+                    "tenkan": tr.get("ichimoku_tenkan"),
+                    "kijun": tr.get("ichimoku_kijun"),
+                    "cloud_top": tr.get("ichimoku_cloud_top"),
+                    "cloud_bottom": tr.get("ichimoku_cloud_bottom"),
+                    "signal": tr.get("ichimoku_signal") or "",
+                }
 
         if ei:
             dp["enhanced_indicators"] = ei
@@ -1123,10 +1147,13 @@ class GeminiAnalyzer:
 - 当前价格与均线的位置关系如何？是否形成多头或空头排列？
 - 均线之间的间距是在扩大还是在收缩？这说明什么？
 - 趋势的强度和角度如何？是否处于加速还是减速阶段？
+- **ADX 趋势强度硬约束**：ADX < 20 为震荡市，严禁给出趋势跟随式操作建议（如"顺势持有""趋势确认加仓"等）；此时只能采用区间交易或有明确技术边界的事件驱动策略
 
 ### 2. 动量指标解读
 - MACD：DIF与DEA的关系如何？柱状图是在收缩还是扩张？这表明动能在积累还是衰减？
 - RSI：当前处于超买、超卖还是中性区域？是否有背离信号？
+- KDJ：是否出现金叉、死叉或钝化？
+- OBV：量价是否出现背离（价格新高但OBV未确认→顶背离；价格新低但OBV未确认→底背离）？
 - 多个动量指标是否相互印证？
 
 ### 3. 量价协同分析
@@ -1333,11 +1360,13 @@ class GeminiAnalyzer:
 - 当前价格与均线的位置关系如何？是否形成多头或空头排列？
 - 均线之间的间距是在扩大还是在收缩？这说明什么？
 - 趋势的强度和角度如何？是否处于加速还是减速阶段？
+- **ADX 硬约束**：ADX < 20 时禁止给出趋势跟随式操作建议，只能区间交易或事件驱动策略
 
 ### 2. 动量指标解读
 - MACD：DIF与DEA的关系如何？柱状图是在收缩还是扩张？这表明动能在积累还是衰减？
 - RSI：当前处于超买、超卖还是中性区域？是否有背离信号？
 - KDJ：是否出现金叉、死叉或钝化？
+- OBV：是否有量价背离信号？
 - 多个动量指标是否相互印证？
 
 ### 3. 量价协同分析
@@ -2711,6 +2740,10 @@ class GeminiAnalyzer:
 | VWAP | {trend_snapshot.get('vwap', no_data_text)} | 机构日内成本线 |
 | RSI(14) | {trend_snapshot.get('rsi_14', no_data_text)} | 动量温度计 |
 | ATR(14) | {trend_snapshot.get('atr_14', no_data_text)} | 波动与止损参考 |
+| ADX | {trend_snapshot.get('adx_value', no_data_text)} | 趋势强度（<20震荡，>25趋势） |
+| +DI/-DI | {trend_snapshot.get('di_plus', no_data_text)} / {trend_snapshot.get('di_minus', no_data_text)} | 多空方向 |
+| OBV背离 | {trend_snapshot.get('obv_divergence', 'none')} | 量价背离信号 |
+| Ichimoku | {trend_snapshot.get('ichimoku_signal', 'neutral')} | 一目均衡综合信号 |
 | 趋势结构 | {trend_snapshot.get('ma_alignment', context.get('ma_status', unknown_text))} | 突破/回踩/失效判断基线 |
 """
         else:
@@ -2875,6 +2908,10 @@ class GeminiAnalyzer:
 | 量能状态 | {trend.get('volume_status', unknown_text)} | {trend.get('volume_trend', '')} |
 | 系统信号 | {trend.get('buy_signal', unknown_text)} | |
 | 系统评分 | {trend.get('signal_score', 0)}/100 | |
+| ADX | {trend.get('adx_value', no_data_text)} | 趋势强度（<20 ranging, >25 trending） |
+| +DI/-DI | {trend.get('di_plus', no_data_text)} / {trend.get('di_minus', no_data_text)} | 多空方向 |
+| OBV | {trend.get('obv_signal') or trend.get('obv_divergence', 'no divergence')} | 量价背离 |
+| Ichimoku | {trend.get('ichimoku_signal', 'neutral')} | 一目均衡综合信号 |
 
 #### 系统分析理由
 **支持因素**：
@@ -2942,6 +2979,9 @@ class GeminiAnalyzer:
 | 量能状态 | {trend.get('volume_status', unknown_text)} | {trend.get('volume_trend', '')} |
 | 系统信号 | {trend.get('buy_signal', unknown_text)} | |
 | 系统评分 | {trend.get('signal_score', 0)}/100 | |
+| ADX | {trend.get('adx_value', no_data_text)} | 趋势强度（<20震荡，>25趋势） |
+| +DI/-DI | {trend.get('di_plus', no_data_text)} / {trend.get('di_minus', no_data_text)} | 方向 |
+| OBV背离 | {trend.get('obv_signal') or trend.get('obv_divergence', '无明显背离')} | 量价背离 |
 
 #### 系统分析理由
 **支持因素**：

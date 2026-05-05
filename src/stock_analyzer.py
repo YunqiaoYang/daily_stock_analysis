@@ -116,6 +116,20 @@ class BrokerQueueStatus(Enum):
     NEUTRAL = "中性"
 
 
+class ADXRegime(str, Enum):
+    """ADX 趋势强度状态"""
+    TRENDING = "trending"         # ADX >= 25, 趋势明确
+    FORMING = "forming"           # ADX 20-25, 趋势正在形成
+    RANGING = "ranging"           # ADX < 20, 震荡市
+
+
+class OBVDivergence(str, Enum):
+    """OBV 背离状态"""
+    BULLISH = "bullish"           # 底背离，看涨
+    BEARISH = "bearish"           # 顶背离，看跌
+    NONE = "none"                 # 无背离
+
+
 @dataclass
 class TrendAnalysisResult:
     """趋势分析结果"""
@@ -201,6 +215,17 @@ class TrendAnalysisResult:
     sector_name: str = ""            # 所属板块
     relative_strength: str = ""       # 相对强弱描述
 
+    # ADX 趋势强度
+    adx_value: float = 0.0
+    adx_regime: str = ""             # "trending" / "forming" / "ranging"
+    adx_signal: str = ""
+    di_plus: float = 0.0
+    di_minus: float = 0.0
+
+    # OBV 量价背离
+    obv_divergence: str = ""         # "bullish" / "bearish" / "none"
+    obv_signal: str = ""
+
     # 买入信号
     buy_signal: BuySignal = BuySignal.WAIT
     signal_score: int = 0            # 综合评分 0-100
@@ -270,6 +295,15 @@ class TrendAnalysisResult:
             'sector_correlation': self.sector_correlation,
             'sector_name': self.sector_name,
             'relative_strength': self.relative_strength,
+            # ADX
+            'adx_value': self.adx_value,
+            'adx_regime': self.adx_regime,
+            'adx_signal': self.adx_signal,
+            'di_plus': self.di_plus,
+            'di_minus': self.di_minus,
+            # OBV
+            'obv_divergence': self.obv_divergence,
+            'obv_signal': self.obv_signal,
         }
 
 
@@ -320,6 +354,9 @@ class StockTrendAnalyzer:
     BB_PERIOD = 20    # 周期
     BB_STD = 2.0     # 标准差倍数
 
+    # ADX 参数
+    ADX_PERIOD = 14
+
     # ATR 参数
     ATR_PERIOD = 14
 
@@ -341,6 +378,7 @@ class StockTrendAnalyzer:
         self.BB_PERIOD = ind.bb_period
         self.BB_STD = ind.bb_std
         self.ATR_PERIOD = ind.atr_period
+        self.ADX_PERIOD = getattr(ind, 'adx_period', 14)
     
     def analyze(
         self,
@@ -384,6 +422,8 @@ class StockTrendAnalyzer:
         df = self._calculate_kdj(df)
         df = self._calculate_bollinger_bands(df)
         df = self._calculate_atr(df)
+        df = self._calculate_adx(df)
+        df = self._calculate_obv(df)
 
         # 获取最新数据
         latest = df.iloc[-1]
@@ -420,6 +460,12 @@ class StockTrendAnalyzer:
 
         # 9. ATR 波动率分析（计算自适应阈值）
         self._analyze_atr(df, result)
+
+        # 9b. ADX 趋势强度分析
+        self._analyze_adx(df, result)
+
+        # 9c. OBV 量价背离分析
+        self._analyze_obv(df, result)
 
         # 10. 经纪队列分析（机构动向）
         self._analyze_broker_queue(broker_queue_data, result)
@@ -837,6 +883,70 @@ class StockTrendAnalyzer:
 
         return df
 
+    def _calculate_adx(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 ADX (Average Directional Index)
+
+        +DM = max(High - PrevHigh, 0) if High-PrevHigh > PrevLow-Low else 0
+        -DM = max(PrevLow - Low, 0) if PrevLow-Low > High-PrevHigh else 0
+        TR = max(H-L, |H-PrevC|, |L-PrevC|)
+        +DI = smoothed(+DM) / smoothed(TR) * 100
+        -DI = smoothed(-DM) / smoothed(TR) * 100
+        DX = |+DI - -DI| / (+DI + -DI) * 100
+        ADX = smoothed(DX)
+        """
+        period = getattr(self, 'ADX_PERIOD', 14)
+        df = df.copy()
+        high, low, close = df['high'], df['low'], df['close']
+        prev_high = high.shift(1)
+        prev_low = low.shift(1)
+        prev_close = close.shift(1)
+
+        plus_dm = np.where((high - prev_high) > (prev_low - low),
+                           np.maximum(high - prev_high, 0), 0)
+        minus_dm = np.where((prev_low - low) > (high - prev_high),
+                            np.maximum(prev_low - low, 0), 0)
+        tr = np.maximum.reduce([
+            high - low,
+            np.abs(high - prev_close),
+            np.abs(low - prev_close),
+        ])
+
+        # Wilder smoothing: first value is SMA, subsequent use EMA(alpha=1/period)
+        tr_smooth = pd.Series(tr, index=df.index).ewm(alpha=1/period, adjust=False).mean()
+        plus_dm_smooth = pd.Series(plus_dm, index=df.index).ewm(alpha=1/period, adjust=False).mean()
+        minus_dm_smooth = pd.Series(minus_dm, index=df.index).ewm(alpha=1/period, adjust=False).mean()
+
+        df['DI_PLUS'] = np.where(tr_smooth > 0, (plus_dm_smooth / tr_smooth) * 100, 0)
+        df['DI_MINUS'] = np.where(tr_smooth > 0, (minus_dm_smooth / tr_smooth) * 100, 0)
+
+        dx = np.where((df['DI_PLUS'] + df['DI_MINUS']) > 0,
+                      np.abs(df['DI_PLUS'] - df['DI_MINUS']) / (df['DI_PLUS'] + df['DI_MINUS']) * 100, 0)
+        df['ADX'] = pd.Series(dx, index=df.index).ewm(alpha=1/period, adjust=False).mean()
+
+        return df
+
+    def _calculate_obv(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 OBV (On-Balance Volume)
+
+        OBV = prev_OBV + volume (if close > prev_close)
+            = prev_OBV - volume (if close < prev_close)
+            = prev_OBV           (if close == prev_close)
+        """
+        df = df.copy()
+        close_diff = df['close'].diff()
+        obv = np.zeros(len(df))
+        for i in range(1, len(df)):
+            if close_diff.iloc[i] > 0:
+                obv[i] = obv[i-1] + df['volume'].iloc[i]
+            elif close_diff.iloc[i] < 0:
+                obv[i] = obv[i-1] - df['volume'].iloc[i]
+            else:
+                obv[i] = obv[i-1]
+        df['OBV'] = obv
+        return df
+
     def _analyze_kdj(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
         """
         分析 KDJ 指标
@@ -942,6 +1052,86 @@ class StockTrendAnalyzer:
         # 计算自适应阈值
         thresholds = self._calculate_adaptive_thresholds(result.atr_ratio)
         result.adaptive_thresholds = thresholds
+
+    def _analyze_adx(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
+        """
+        分析 ADX 趋势强度
+
+        ADX < 20 → 震荡市，趋势策略谨慎
+        ADX 20-25 → 趋势可能形成
+        ADX > 25 → 趋势明确，+DI > -DI 多头，反之空头
+        """
+        if 'ADX' not in df.columns or len(df) < 14:
+            result.adx_signal = "数据不足"
+            return
+
+        period = getattr(self, 'ADX_PERIOD', 14)
+        latest = df.iloc[-1]
+        result.adx_value = float(latest['ADX'])
+        result.di_plus = float(latest['DI_PLUS'])
+        result.di_minus = float(latest['DI_MINUS'])
+
+        adx = result.adx_value
+        di_plus = result.di_plus
+        di_minus = result.di_minus
+
+        if adx >= 25:
+            result.adx_regime = ADXRegime.TRENDING.value
+            if di_plus > di_minus:
+                result.adx_signal = f"✅ ADX趋势明确({adx:.0f})，+DI({di_plus:.0f}) > -DI({di_minus:.0f})，多头主导"
+            else:
+                result.adx_signal = f"🔴 ADX趋势明确({adx:.0f})，-DI({di_minus:.0f}) > +DI({di_plus:.0f})，空头主导"
+        elif adx >= 20:
+            result.adx_regime = ADXRegime.FORMING.value
+            if di_plus > di_minus:
+                result.adx_signal = f"⚡ ADX趋势形成中({adx:.0f})，+DI略强，关注突破确认"
+            else:
+                result.adx_signal = f"⚡ ADX趋势形成中({adx:.0f})，-DI略强，方向待确认"
+        else:
+            result.adx_regime = ADXRegime.RANGING.value
+            result.adx_signal = f"📊 ADX震荡市({adx:.0f})，趋势策略需谨慎，更适合区间交易"
+
+    def _analyze_obv(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
+        """
+        分析 OBV 量价背离
+
+        价格新高 OBV 未新高 → 顶背离（bearish）
+        价格新低 OBV 未新低 → 底背离（bullish）
+        """
+        if 'OBV' not in df.columns or len(df) < 20:
+            result.obv_signal = "数据不足"
+            return
+
+        lookback = min(20, len(df) - 1)
+        recent = df.iloc[-lookback:]
+        prev = df.iloc[-(lookback * 2):-lookback] if len(df) >= lookback * 2 else df.iloc[:-lookback]
+
+        if len(prev) < 5:
+            result.obv_divergence = OBVDivergence.NONE.value
+            result.obv_signal = "数据不足以判断OBV背离"
+            return
+
+        recent_price_high = float(recent['close'].max())
+        prev_price_high = float(prev['close'].max())
+        recent_obv_high = float(recent['OBV'].max())
+        prev_obv_high = float(prev['OBV'].max())
+
+        recent_price_low = float(recent['close'].min())
+        prev_price_low = float(prev['close'].min())
+        recent_obv_low = float(recent['OBV'].min())
+        prev_obv_low = float(prev['OBV'].min())
+
+        # 顶背离：价格创近期新高但OBV未创近期新高
+        if recent_price_high > prev_price_high and recent_obv_high <= prev_obv_high:
+            result.obv_divergence = OBVDivergence.BEARISH.value
+            result.obv_signal = "⚠️ OBV顶背离——价格创新高但量能未确认，警惕回调"
+        # 底背离：价格创近期新低但OBV未创近期新低
+        elif recent_price_low < prev_price_low and recent_obv_low >= prev_obv_low:
+            result.obv_divergence = OBVDivergence.BULLISH.value
+            result.obv_signal = "⭐ OBV底背离——价格创新低但量能未跟随，关注反弹"
+        else:
+            result.obv_divergence = OBVDivergence.NONE.value
+            result.obv_signal = "OBV无显著背离"
 
     def _calculate_adaptive_thresholds(self, atr_ratio: float) -> Dict[str, int]:
         """
@@ -1267,6 +1457,30 @@ class StockTrendAnalyzer:
             score += 0
             risks.append(f"⚠️ {result.bollinger_signal}")
 
+        # === ADX 趋势强度评分 ===
+        if result.adx_value >= 25:
+            if result.di_plus > result.di_minus:
+                score += 8  # trend confirmed + bullish bias
+                reasons.append(f"✅ ADX={result.adx_value:.0f} 趋势明确，+DI主导")
+            else:
+                score -= 5
+                risks.append(f"🔴 ADX={result.adx_value:.0f} 趋势明确但-DI主导，不宜做多")
+        elif result.adx_value >= 20:
+            score += 3  # trend forming
+            reasons.append(f"⚡ ADX={result.adx_value:.0f} 趋势正在形成")
+        else:
+            # ADX < 20: ranging market, penalize trending-style signals
+            score -= 3
+            risks.append(f"📊 ADX={result.adx_value:.0f} 处于震荡市（<20），趋势跟随策略慎用")
+
+        # === OBV 背离评分 ===
+        if result.obv_divergence == OBVDivergence.BULLISH.value:
+            score += 6
+            reasons.append(f"⭐ {result.obv_signal}")
+        elif result.obv_divergence == OBVDivergence.BEARISH.value:
+            score -= 5
+            risks.append(f"⚠️ {result.obv_signal}")
+
         # === 经纪队列评分 ===
         if result.broker_queue_status == BrokerQueueStatus.INSTITUTIONAL_BUY:
             score += w.broker_queue
@@ -1480,6 +1694,26 @@ class USMomentumResult:
     has_pinbar: bool = False       # 下影线（锤子线）
     has_engulfing: bool = False    # 阳包阴
 
+    # ========== ADX 趋势强度 ==========
+    adx_value: float = 0.0
+    adx_regime: str = ""            # "trending" / "forming" / "ranging"
+    adx_signal: str = ""
+    di_plus: float = 0.0
+    di_minus: float = 0.0
+
+    # ========== OBV 量价背离 ==========
+    obv_divergence: str = ""        # "bullish" / "bearish" / "none"
+    obv_signal: str = ""
+
+    # ========== 一目均衡 (Ichimoku) ==========
+    ichimoku_tenkan: float = 0.0    # 转换线 (9-period)
+    ichimoku_kijun: float = 0.0     # 基准线 (26-period)
+    ichimoku_senkou_a: float = 0.0  # 先行带A (Tenkan+Kijun)/2
+    ichimoku_senkou_b: float = 0.0  # 先行带B (52-period high+low)/2
+    ichimoku_cloud_top: float = 0.0 # 云层上沿
+    ichimoku_cloud_bottom: float = 0.0  # 云层下沿
+    ichimoku_signal: str = ""       # "bullish" / "bearish" / "neutral"
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             'code': self.code,
@@ -1523,6 +1757,23 @@ class USMomentumResult:
             'in_momentum_zone': self.in_momentum_zone,
             'has_pinbar': self.has_pinbar,
             'has_engulfing': self.has_engulfing,
+            # ADX
+            'adx_value': self.adx_value,
+            'adx_regime': self.adx_regime,
+            'adx_signal': self.adx_signal,
+            'di_plus': self.di_plus,
+            'di_minus': self.di_minus,
+            # OBV
+            'obv_divergence': self.obv_divergence,
+            'obv_signal': self.obv_signal,
+            # Ichimoku
+            'ichimoku_tenkan': self.ichimoku_tenkan,
+            'ichimoku_kijun': self.ichimoku_kijun,
+            'ichimoku_senkou_a': self.ichimoku_senkou_a,
+            'ichimoku_senkou_b': self.ichimoku_senkou_b,
+            'ichimoku_cloud_top': self.ichimoku_cloud_top,
+            'ichimoku_cloud_bottom': self.ichimoku_cloud_bottom,
+            'ichimoku_signal': self.ichimoku_signal,
         }
 
 
@@ -1604,6 +1855,9 @@ class USStockMomentumAnalyzer:
         df = self._calculate_vwap(df)
         df = self._calculate_rsi(df)
         df = self._calculate_macd(df)
+        df = self._calculate_adx(df)
+        df = self._calculate_obv(df)
+        df = self._calculate_ichimoku(df)
 
         # 获取最新数据
         latest = df.iloc[-1]
@@ -1641,6 +1895,15 @@ class USStockMomentumAnalyzer:
 
         # 10. RSI 分析（动量区间）
         self._analyze_rsi(df, result)
+
+        # 10b. ADX 趋势强度
+        self._analyze_adx(df, result)
+
+        # 10c. OBV 量价背离
+        self._analyze_obv(df, result)
+
+        # 10d. Ichimoku 一目均衡
+        self._analyze_ichimoku(df, result)
 
         # 11. 生成买入信号（双模式）
         self._generate_signal(result)
@@ -1928,6 +2191,208 @@ class USStockMomentumAnalyzer:
             latest['close'] >= prev['open']):  # 今日收盘 >= 昨日开盘
             result.has_engulfing = True
 
+    def _calculate_adx(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 ADX (Average Directional Index) — Wilder smoothing
+
+        +DI / -DI / ADX for trend strength and directional bias.
+        """
+        period = getattr(self, 'ADX_PERIOD', 14)
+        df = df.copy()
+        high, low, close = df['high'].values, df['low'].values, df['close'].values
+        prev_high = np.roll(high, 1)
+        prev_low = np.roll(low, 1)
+        prev_close = np.roll(close, 1)
+        prev_high[0], prev_low[0], prev_close[0] = high[0], low[0], close[0]
+
+        plus_dm = np.where((high - prev_high) > (prev_low - low),
+                           np.maximum(high - prev_high, 0), 0)
+        minus_dm = np.where((prev_low - low) > (high - prev_high),
+                            np.maximum(prev_low - low, 0), 0)
+        tr = np.maximum.reduce([
+            high - low,
+            np.abs(high - prev_close),
+            np.abs(low - prev_close),
+        ])
+
+        tr_smooth = pd.Series(tr).ewm(alpha=1/period, adjust=False).mean()
+        plus_dm_smooth = pd.Series(plus_dm).ewm(alpha=1/period, adjust=False).mean()
+        minus_dm_smooth = pd.Series(minus_dm).ewm(alpha=1/period, adjust=False).mean()
+
+        df['DI_PLUS'] = np.where(tr_smooth > 0, (plus_dm_smooth / tr_smooth) * 100, 0)
+        df['DI_MINUS'] = np.where(tr_smooth > 0, (minus_dm_smooth / tr_smooth) * 100, 0)
+
+        dx = np.where((df['DI_PLUS'] + df['DI_MINUS']) > 0,
+                      np.abs(df['DI_PLUS'] - df['DI_MINUS']) / (df['DI_PLUS'] + df['DI_MINUS']) * 100, 0)
+        df['ADX'] = pd.Series(dx).ewm(alpha=1/period, adjust=False).mean()
+
+        return df
+
+    def _calculate_obv(self, df: pd.DataFrame) -> pd.DataFrame:
+        """计算 OBV (On-Balance Volume)"""
+        df = df.copy()
+        close_diff = df['close'].diff()
+        obv = np.zeros(len(df))
+        for i in range(1, len(df)):
+            if close_diff.iloc[i] > 0:
+                obv[i] = obv[i-1] + df['volume'].iloc[i]
+            elif close_diff.iloc[i] < 0:
+                obv[i] = obv[i-1] - df['volume'].iloc[i]
+            else:
+                obv[i] = obv[i-1]
+        df['OBV'] = obv
+        return df
+
+    def _calculate_ichimoku(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 Ichimoku Kinko Hyo (一目均衡表)
+
+        転換線 (Tenkan) = (9-period high + 9-period low) / 2
+        基準線 (Kijun) = (26-period high + 26-period low) / 2
+        先行スパンA (Senkou A) = (Tenkan + Kijun) / 2, shifted 26 forward
+        先行スパンB (Senkou B) = (52-period high + 52-period low) / 2, shifted 26 forward
+        遅行スパン (Chikou) = close shifted 26 back
+        """
+        df = df.copy()
+        high, low, close = df['high'], df['low'], df['close']
+
+        df['ICHIMOKU_TENKAN'] = (high.rolling(9).max() + low.rolling(9).min()) / 2
+        df['ICHIMOKU_KIJUN'] = (high.rolling(26).max() + low.rolling(26).min()) / 2
+        df['ICHIMOKU_SENKOU_A'] = ((df['ICHIMOKU_TENKAN'] + df['ICHIMOKU_KIJUN']) / 2).shift(26)
+        df['ICHIMOKU_SENKOU_B'] = ((high.rolling(52).max() + low.rolling(52).min()) / 2).shift(26)
+        df['ICHIMOKU_CHIKOU'] = close.shift(-26)
+
+        return df
+
+    def _analyze_adx(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """分析 ADX 趋势强度"""
+        if 'ADX' not in df.columns or len(df) < 14:
+            result.adx_signal = "数据不足"
+            return
+
+        latest = df.iloc[-1]
+        result.adx_value = float(latest['ADX'])
+        result.di_plus = float(latest['DI_PLUS'])
+        result.di_minus = float(latest['DI_MINUS'])
+
+        adx = result.adx_value
+        di_plus = result.di_plus
+        di_minus = result.di_minus
+
+        if adx >= 25:
+            result.adx_regime = ADXRegime.TRENDING.value
+            if di_plus > di_minus:
+                result.adx_signal = f"✅ ADX trend confirmed ({adx:.0f}), +DI > -DI, bullish momentum"
+            else:
+                result.adx_signal = f"🔴 ADX trend confirmed ({adx:.0f}), -DI > +DI, bearish"
+        elif adx >= 20:
+            result.adx_regime = ADXRegime.FORMING.value
+            result.adx_signal = f"⚡ ADX trend forming ({adx:.0f}), monitor breakout"
+        else:
+            result.adx_regime = ADXRegime.RANGING.value
+            result.adx_signal = f"ADX ranging ({adx:.0f}), trend-following strategies cautious"
+
+    def _analyze_obv(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """分析 OBV 量价背离"""
+        if 'OBV' not in df.columns or len(df) < 20:
+            result.obv_signal = "数据不足"
+            return
+
+        lookback = min(20, len(df) - 1)
+        recent = df.iloc[-lookback:]
+        prev = df.iloc[-(lookback * 2):-lookback] if len(df) >= lookback * 2 else df.iloc[:-lookback]
+
+        if len(prev) < 5:
+            result.obv_divergence = OBVDivergence.NONE.value
+            result.obv_signal = "Insufficient data for OBV divergence"
+            return
+
+        recent_price_high = float(recent['close'].max())
+        prev_price_high = float(prev['close'].max())
+        recent_obv_high = float(recent['OBV'].max())
+        prev_obv_high = float(prev['OBV'].max())
+
+        recent_price_low = float(recent['close'].min())
+        prev_price_low = float(prev['close'].min())
+        recent_obv_low = float(recent['OBV'].min())
+        prev_obv_low = float(prev['OBV'].min())
+
+        if recent_price_high > prev_price_high and recent_obv_high <= prev_obv_high:
+            result.obv_divergence = OBVDivergence.BEARISH.value
+            result.obv_signal = "⚠️ OBV bearish divergence — price higher high but OBV flat, distribution risk"
+        elif recent_price_low < prev_price_low and recent_obv_low >= prev_obv_low:
+            result.obv_divergence = OBVDivergence.BULLISH.value
+            result.obv_signal = "⭐ OBV bullish divergence — price lower low but OBV holding, accumulation signal"
+        else:
+            result.obv_divergence = OBVDivergence.NONE.value
+            result.obv_signal = "OBV showing no significant divergence"
+
+    def _analyze_ichimoku(self, df: pd.DataFrame, result: USMomentumResult) -> None:
+        """
+        分析 Ichimoku 一目均衡
+
+        - Tenkan > Kijun: short-term bullish
+        - Price above cloud (Senkou A/B): medium/long-term bullish
+        - Chikou above price: momentum confirmed
+        """
+        if 'ICHIMOKU_TENKAN' not in df.columns or len(df) < 52:
+            result.ichimoku_signal = "数据不足"
+            return
+
+        latest = df.iloc[-1]
+        price = result.current_price
+
+        result.ichimoku_tenkan = float(latest['ICHIMOKU_TENKAN']) if pd.notna(latest['ICHIMOKU_TENKAN']) else 0.0
+        result.ichimoku_kijun = float(latest['ICHIMOKU_KIJUN']) if pd.notna(latest['ICHIMOKU_KIJUN']) else 0.0
+        result.ichimoku_senkou_a = float(latest['ICHIMOKU_SENKOU_A']) if pd.notna(latest['ICHIMOKU_SENKOU_A']) else 0.0
+        result.ichimoku_senkou_b = float(latest['ICHIMOKU_SENKOU_B']) if pd.notna(latest['ICHIMOKU_SENKOU_B']) else 0.0
+
+        # Cloud
+        cloud_a = result.ichimoku_senkou_a
+        cloud_b = result.ichimoku_senkou_b
+        result.ichimoku_cloud_top = max(cloud_a, cloud_b) if cloud_a and cloud_b else 0.0
+        result.ichimoku_cloud_bottom = min(cloud_a, cloud_b) if cloud_a and cloud_b else 0.0
+
+        # Signal synthesis
+        bullish_signals = 0
+        bearish_signals = 0
+        notes = []
+
+        tenkan = result.ichimoku_tenkan
+        kijun = result.ichimoku_kijun
+
+        if tenkan > kijun and tenkan > 0:
+            bullish_signals += 1
+            notes.append("Tenkan > Kijun (short-term bullish)")
+        elif kijun > tenkan and kijun > 0:
+            bearish_signals += 1
+            notes.append("Tenkan < Kijun (short-term bearish)")
+
+        if result.ichimoku_cloud_top > 0 and result.ichimoku_cloud_bottom > 0:
+            if price > result.ichimoku_cloud_top:
+                bullish_signals += 2
+                notes.append("Price above cloud (strong bullish)")
+            elif price < result.ichimoku_cloud_bottom:
+                bearish_signals += 2
+                notes.append("Price below cloud (strong bearish)")
+            elif price > result.ichimoku_cloud_bottom:
+                bull_bear = "inside cloud" if price < result.ichimoku_cloud_top else "at cloud edge"
+                notes.append(f"Price {bull_bear} (neutral)")
+
+            if cloud_a > cloud_b:
+                bullish_signals += 1
+                notes.append("Cloud bullish (Senkou A > B)")
+            else:
+                bearish_signals += 1
+                notes.append("Cloud bearish (Senkou B > A)")
+
+        if bullish_signals >= 3:
+            result.ichimoku_signal = "bullish"
+        elif bearish_signals >= 3:
+            result.ichimoku_signal = "bearish"
+        else:
+            result.ichimoku_signal = "neutral"
+
     def _analyze_support_resistance(self, df: pd.DataFrame, result: USMomentumResult) -> None:
         """分析 EMA 支撑压力"""
         price = result.current_price
@@ -2182,6 +2647,38 @@ class USStockMomentumAnalyzer:
         if result.has_engulfing and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
             score += 2
 
+        # === ADX 趋势强度评分（10分）===
+        if result.adx_value >= 25:
+            if result.di_plus > result.di_minus:
+                score += 10
+                reasons.append(f"✅ ADX={result.adx_value:.0f} strong trend, +DI leads")
+            else:
+                score -= 6
+                risks.append(f"🔴 ADX={result.adx_value:.0f} trending but -DI leads, avoid longs")
+        elif result.adx_value >= 20:
+            score += 5
+            reasons.append(f"⚡ ADX={result.adx_value:.0f} trend forming")
+        else:
+            score -= 3
+            risks.append(f"📊 ADX={result.adx_value:.0f} ranging (<20), trend strategies risky")
+
+        # === OBV 背离评分（5分）===
+        if result.obv_divergence == OBVDivergence.BULLISH.value:
+            score += 5
+            reasons.append(f"⭐ {result.obv_signal}")
+        elif result.obv_divergence == OBVDivergence.BEARISH.value:
+            score -= 5
+            risks.append(f"⚠️ {result.obv_signal}")
+
+        # === Ichimoku 评分（10分）===
+        if result.ichimoku_signal == "bullish":
+            score += 10
+            reasons.append("✅ Ichimoku bullish — price above cloud, Tenkan > Kijun")
+        elif result.ichimoku_signal == "bearish":
+            score -= 5
+            risks.append("🔴 Ichimoku bearish — weak cloud positioning")
+        # neutral = no score change
+
         # === ATR 风控信息 ===
         if result.atr_14 > 0:
             reasons.append(f"🛡️ ATR止损位: {result.atr_stop_loss:.2f} (2×ATR={result.atr_14*2:.2f})")
@@ -2267,6 +2764,16 @@ class USStockMomentumAnalyzer:
             lines.append(f"📍 K线形态: 阳包阴")
         if result.consolidation_days > 0:
             lines.append(f"📊 盘整天数: {result.consolidation_days}天")
+
+        lines.append("")
+        if result.adx_value > 0:
+            lines.append(f"📈 ADX: {result.adx_value:.0f} ({result.adx_regime}) +DI={result.di_plus:.0f} -DI={result.di_minus:.0f}")
+            lines.append(f"   {result.adx_signal}")
+        if result.obv_divergence and result.obv_divergence != "none":
+            lines.append(f"📊 OBV: {result.obv_signal}")
+        if result.ichimoku_signal:
+            lines.append(f"☁️ Ichimoku: {result.ichimoku_signal} (Tenkan={result.ichimoku_tenkan:.2f} Kijun={result.ichimoku_kijun:.2f})")
+            lines.append(f"   Cloud: {result.ichimoku_cloud_top:.2f} / {result.ichimoku_cloud_bottom:.2f}")
 
         lines.extend([
             f"",

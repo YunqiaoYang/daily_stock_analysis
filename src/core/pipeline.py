@@ -1170,6 +1170,19 @@ class StockAnalysisPipeline:
                 'risk_factors': trend_result.risk_factors,
                 'rsi_14': trend_result.rsi_14,
                 'in_momentum_zone': trend_result.in_momentum_zone,
+                # ADX / OBV / Ichimoku
+                'adx_value': trend_result.adx_value,
+                'adx_regime': trend_result.adx_regime,
+                'adx_signal': trend_result.adx_signal or '',
+                'di_plus': trend_result.di_plus,
+                'di_minus': trend_result.di_minus,
+                'obv_divergence': trend_result.obv_divergence,
+                'obv_signal': trend_result.obv_signal or '',
+                'ichimoku_tenkan': trend_result.ichimoku_tenkan,
+                'ichimoku_kijun': trend_result.ichimoku_kijun,
+                'ichimoku_cloud_top': trend_result.ichimoku_cloud_top,
+                'ichimoku_cloud_bottom': trend_result.ichimoku_cloud_bottom,
+                'ichimoku_signal': trend_result.ichimoku_signal or '',
             }
         elif isinstance(trend_result, TrendAnalysisResult):
             # P0/P1 新增指标数据
@@ -1252,6 +1265,14 @@ class StockAnalysisPipeline:
                 'rsi_12': trend_result.rsi_12,
                 'rsi_24': trend_result.rsi_24,
                 'rsi_status': trend_result.rsi_status.value if trend_result.rsi_status else 'NEUTRAL',
+                # ADX / OBV
+                'adx_value': trend_result.adx_value,
+                'adx_regime': trend_result.adx_regime,
+                'adx_signal': trend_result.adx_signal or '',
+                'di_plus': trend_result.di_plus,
+                'di_minus': trend_result.di_minus,
+                'obv_divergence': trend_result.obv_divergence,
+                'obv_signal': trend_result.obv_signal or '',
                 'rsi_signal': trend_result.rsi_signal or '',
             }
 

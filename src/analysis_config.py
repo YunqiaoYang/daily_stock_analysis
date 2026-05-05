@@ -113,6 +113,12 @@ class IndicatorParams:
     # ATR参数
     atr_period: int = 14
 
+    # ADX参数
+    adx_period: int = 14
+
+    # OBV背离检测回溯窗口
+    obv_divergence_lookback: int = 20
+
 
 @dataclass
 class StockTypeConfig:
