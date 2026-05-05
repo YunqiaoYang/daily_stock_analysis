@@ -256,3 +256,34 @@ Review:
 
 Next:
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务。
+
+## 2026-05-05 - T-010 市场情绪温度计 (M5 P0)
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，实现 M5 P0 市场情绪温度计。
+
+Actions:
+- 新建 `src/services/market_sentiment_service.py`：`MarketSentiment` dataclass（temperature / fear_greed_score / breadth_health / regime / vix / put_call / source_notes）+ `MarketSentimentService` 类，支持 A 股（akshare 涨跌家数+新高新低+50ETF波指）、美股（yfinance VIX+NYSE涨跌+Put/Call）、港股（akshare 恒生波指+涨跌家数），内置 300s 缓存，单数据源失败不拖垮整体。
+- 在 `src/core/runtime_factory.py` 新增 `build_market_sentiment_service()` 工厂函数。
+- 集成到 `src/core/pipeline.py` `StockAnalysisPipeline`：`__init__` 初始化服务，`analyze_stock()` 在 Step 4.6 获取市场情绪并注入 `enhanced_context['market_sentiment']`。
+- 在 `src/analyzer.py` 新增 `_format_market_background()` 方法，在 `_format_prompt()` 中注入市场背景段落；数据不可用时降级为"数据不可用"。
+- 更新 `SYSTEM_PROMPT` 和 `COMPACT_SYSTEM_PROMPT`：新增市场环境适配规则和买点硬约束。
+- 更新 `src/config.py`：新增 `market_sentiment_enabled` 和 `market_sentiment_cache_ttl` 字段。
+- 更新 `strategies/analysis_config.yaml`：新增 `market_sentiment` 配置段。
+- 更新 `.env.example`：新增 `MARKET_SENTIMENT_ENABLED`/`MARKET_SENTIMENT_CACHE_TTL`。
+- 新建 `tests/test_market_sentiment_service.py`：28 个离线单元测试。
+- 将 `docs/TASKS.md` 中 `T-010` 标记为 Done，更新 `docs/CHANGELOG.md`。
+
+Verification:
+- `python -m py_compile` 所有修改文件通过。
+- `python -m unittest tests.test_market_sentiment_service -q` 通过：28 tests OK；yfinance `^AD-NYSE`/`^PCE` 404 正确降级。
+- `python main.py --dry-run --stocks 600519` 启动正常，退出码 0。
+
+Risks / Limits:
+- 网络依赖数据源未在测试中覆盖。
+- yfinance `^AD-NYSE`/`^PCE` 可能不可用，已做降级处理。
+- 系统 prompt 变更需观察 LLM sniper_points 输出是否更精确。
+- 港股情绪数据源相对有限。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务（T-011 P1 经典形态识别）。

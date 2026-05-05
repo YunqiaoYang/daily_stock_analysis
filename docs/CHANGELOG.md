@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] Web LLM 渠道编辑器展示 provider 能力标签、官方来源链接和配置注意事项提示；这些标签仅用于配置参考，不代表运行时能力已验证通过。
 - [新功能] 支持 `ANSPIRE_API_KEYS` 默认接入 Anspire OpenAI-compatible 大模型网关，并在 LLM 渠道编辑器补充 Anspire Open 预设。
 
-- [修复] 买入、止损、止盈点位现在会在报告中展示技术面、消息面和风险综合后的决策过程，并修正 Markdown 报告中长仓止损触发方向被反向判断的问题。
+- [文档] TASKS.md 新增 M5 分析信号增强专项计划（P0 市场情绪温度计 / P1 形态识别买点计算 / P2 ADX+OBV+Ichimoku / P3 LLM Prompt 优化），AGENTS.md 追加对应治理约束，并修正 Markdown 报告中长仓止损触发方向被反向判断的问题。
 - [修复] 历史详情与完整 Markdown 报告现在会在狙击点位缺失时复用 dashboard 价格位置数据补齐买点、止损、止盈、理由和仓位策略，并把传递到后续 API/报告的数据统一收敛到两位小数。
 - [改进] 回测结果新增 Skill 归因、状态/结果/Skill 筛选、数据补全诊断与真实 Skill 汇总；`BACKTEST_ENABLED` 与 `BACKTEST_AUTO_RUN` 的配置语义也拆分为功能开关和每日自动运行开关。
 - [文档] 新增 `docs/data-source-fallback.md`，梳理 A 股、港股、美股数据源优先级、失败降级、超时边界和用户可见提示。
@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [新功能] 多 timeframe 分析 — `StockTrendAnalyzer.analyze()` 新增 `weekly_df` 参数，支持周线趋势确认，只有周线趋势向好时日线买入信号才更可靠。
 - [新功能] KDJ 随机指标 — 新增 KDJ（9,3,3）计算和分析逻辑，支持金叉、死叉、超买、超卖信号判断。
 - [新功能] 布林带（Bollinger Bands）— 新增布林带（20日周期，2倍标准差）计算和分析，支持突破上轨、跌破下轨、收窄突破在即等信号。
+- [新功能] T-010 市场情绪温度计 — 新增 MarketSentimentService，在 LLM 分析前注入结构化市场情绪背景（risk-on/risk-off/neutral），支持 A 股/港股/美股，包含恐惧贪婪评分、市场广度、波动率、Put/Call 比率和 regime 判断；数据源失败时降级不阻断主流程；System Prompt 新增市场环境适配规则和买点硬约束。
 - [新功能] `/portfolio` 新增 Futu OpenD 持仓/现金同步入口与页面级自动同步，可将当前 Futu 账户状态写入现有 portfolio 台账并实时刷新持仓页快照。
 - [修复] 修复 `/portfolio` 的 Futu 同步会覆盖共享 `stock_daily` 行情、同步撞锁未返回 `portfolio_busy`，以及切换账户后仍可能应用过期同步结果的问题。
 - [改进] `/portfolio` 现已补齐 Futu 原始账户摘要、多币种现金同步和账户基准币修改入口；单账户视图顶部台账总额会按该账户基准币显示，不再固定折算到 `CNY`。

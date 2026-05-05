@@ -133,6 +133,28 @@ ultra_short_term:
   skip_decision_agent_threshold: 75  # 评分>=此值时跳过 DecisionAgent
 
 # ============================================================
+# 市场情绪温度计（Market Sentiment Thermometer）
+# ============================================================
+market_sentiment:
+  # 启用市场情绪温度计
+  enabled: true
+
+  # 缓存 TTL（秒），避免频繁调用数据源
+  cache_ttl: 300
+
+  # 恐惧贪婪指数计算权重
+  fear_greed_weights:
+    advance_decline: 0.35      # 涨跌比权重
+    new_high_new_low: 0.25     # 新高新低比权重
+    vix: 0.25                  # VIX/波指权重
+    put_call: 0.15             # Put/Call比率权重
+
+  # 情绪温度阈值
+  temperature_thresholds:
+    risk_on: 60                # >60 risk_on
+    risk_off: 40               # <40 risk_off
+
+# ============================================================
 # LLM 优化配置
 # ============================================================
 llm_optimization:

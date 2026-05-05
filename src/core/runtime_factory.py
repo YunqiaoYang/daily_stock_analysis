@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from src.analyzer import GeminiAnalyzer
     from src.notification import NotificationService
     from src.search_service import SearchService
+    from src.services.market_sentiment_service import MarketSentimentService
     from src.services.social_sentiment_service import SocialSentimentService
 
 
@@ -79,6 +80,17 @@ def build_social_sentiment_service(config: Optional[Config] = None) -> SocialSen
     return SocialSentimentService(
         api_key=getattr(active_config, "social_sentiment_api_key", None),
         api_url=getattr(active_config, "social_sentiment_api_url", None),
+    )
+
+
+def build_market_sentiment_service(config: Optional[Config] = None) -> MarketSentimentService:
+    """Create the optional market sentiment service."""
+    from src.services.market_sentiment_service import MarketSentimentService
+
+    active_config = config or get_config()
+    return MarketSentimentService(
+        enabled=getattr(active_config, "market_sentiment_enabled", True),
+        cache_ttl=getattr(active_config, "market_sentiment_cache_ttl", 300),
     )
 
 

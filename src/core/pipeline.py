@@ -46,6 +46,7 @@ from src.report_language import (
 )
 from src.search_service import SearchService
 from src.services.social_sentiment_service import SocialSentimentService
+from src.services.market_sentiment_service import MarketSentimentService
 from src.enums import ReportType
 from src.market_context import detect_market
 from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult, USStockMomentumAnalyzer, USMomentumResult
@@ -64,6 +65,7 @@ from src.analysis_config import get_stock_config, StockTypeConfig
 from src.core.runtime_factory import (
     build_analyzer,
     build_fetcher_manager,
+    build_market_sentiment_service,
     build_notification_service,
     build_search_service,
     build_social_sentiment_service,
@@ -102,6 +104,7 @@ class StockAnalysisPipeline:
         notifier: Optional[NotificationService] = None,
         search_service: Optional[SearchService] = None,
         social_sentiment_service: Optional[SocialSentimentService] = None,
+        market_sentiment_service: Optional[MarketSentimentService] = None,
     ):
         """
         初始化调度器
@@ -166,6 +169,11 @@ class StockAnalysisPipeline:
         self.social_sentiment_service = social_sentiment_service or build_social_sentiment_service(self.config)
         if self.social_sentiment_service is not None and self.social_sentiment_service.is_available:
             logger.info("Social sentiment service enabled (Reddit/X/Polymarket, US stocks only)")
+
+        # 初始化市场情绪温度计
+        self.market_sentiment_service = market_sentiment_service or build_market_sentiment_service(self.config)
+        if self.market_sentiment_service is not None and self.market_sentiment_service.enabled:
+            logger.info("Market sentiment service enabled (market temperature + breadth + regime)")
 
     def _emit_progress(self, progress: int, message: str) -> None:
         """Best-effort bridge from pipeline stages to task SSE progress."""
@@ -876,6 +884,20 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"{stock_name}({code}) Social sentiment fetch failed: {e}")
 
+            # Step 4.6: 市场情绪温度计
+            market_sentiment = None
+            if self.market_sentiment_service is not None and self.market_sentiment_service.enabled:
+                try:
+                    _mkt = detect_market(code)
+                    market_sentiment = self.market_sentiment_service.get_sentiment(_mkt)
+                    if market_sentiment.is_available:
+                        logger.info(
+                            f"{stock_name}({code}) 市场情绪: {market_sentiment.temperature} "
+                            f"(score={market_sentiment.fear_greed_score}, regime={market_sentiment.regime})"
+                        )
+                except Exception as e:
+                    logger.warning(f"{stock_name}({code}) 市场情绪获取失败: {e}")
+
             # Step 5: 获取分析上下文（技术面数据）
             self._emit_progress(58, f"{stock_name}：正在整理分析上下文")
             context = self.db.get_analysis_context(code)
@@ -909,7 +931,11 @@ class StockAnalysisPipeline:
             if news_from_cache:
                 enhanced_context['news_from_cache'] = True
                 enhanced_context['news_cache_hours'] = self.news_cache_hours
-            
+
+            # Attach market sentiment for prompt injection
+            if market_sentiment is not None:
+                enhanced_context['market_sentiment'] = market_sentiment
+
             # Step 7: 调用 AI 分析（传入增强的上下文和新闻）
             llm_progress_state = {"last_progress": 64}
 

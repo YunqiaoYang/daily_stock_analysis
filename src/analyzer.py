@@ -1309,6 +1309,21 @@ class GeminiAnalyzer:
 {default_skill_policy_section}
 {skills_section}
 
+## 市场环境适配（Market Regime Adaptation）
+
+当用户提供了"市场背景"数据时，必须根据当前市场情绪温度调整分析倾向：
+
+- **risk_on（贪婪）**：市场做多情绪积极，可适当提高操作建议的激进程度，放宽买点容忍度，允许在压力位之上小幅追入
+- **risk_off（恐惧）**：市场避险情绪浓厚，收紧操作建议，提高买点置信度要求，强调止损纪律，优先考虑防御性标的
+- **neutral（中性）**：市场情绪中性，按标准框架分析，不做额外偏向调整
+- **correction（修正）**：关注支撑位反弹机会，不建议追高，注意反弹失败的下行风险
+
+## 买点硬约束
+
+- 每个买点必须关联具体的支撑依据（技术位/均线/前低/筹码密集区），不允许仅凭感觉给出模糊区间
+- 止损位必须有具体的技术逻辑（前低、均线、ATR 倍数），不允许使用整数关口或心理价位
+- 所有点位必须是可执行的精确价位，不接受"XX附近"、"XX左右"等模糊表述
+
 ## 第一阶段：深度分析推理
 
 在进行深度分析时，请先进行推理分析，不要急于给出结论。请从以下维度展开思考：
@@ -1516,6 +1531,13 @@ class GeminiAnalyzer:
     COMPACT_SYSTEM_PROMPT = """你是一位{market_placeholder}投资分析师，负责输出结构化股票分析结果。
 
 {guidelines_placeholder}
+
+## 市场环境适配
+
+- risk_on: 可适当激进，放宽买点容忍度
+- risk_off: 收紧建议，提高置信度要求，强调止损
+- correction: 关注支撑位反弹，不建议追高
+- 买点必须关联具体支撑依据（技术位/均线/前低），不允许模糊区间
 
 ## 硬约束
 
@@ -2656,7 +2678,11 @@ class GeminiAnalyzer:
 | 分析日期 | {context.get('date', unknown_text)} |
 
 ---
+"""
+        # ── 市场情绪背景（来自 MarketSentimentService）──
+        prompt += self._format_market_background(context, report_language)
 
+        prompt += f"""
 ## 📈 技术面数据
 
 ### 今日行情
@@ -3099,7 +3125,88 @@ class GeminiAnalyzer:
 """
         
         return prompt
-    
+
+    def _format_market_background(self, context: Dict[str, Any], report_language: str) -> str:
+        """Build the market sentiment background section injected before technical data."""
+        from src.services.market_sentiment_service import MarketSentiment
+
+        sentiment = context.get('market_sentiment')
+        if sentiment is None:
+            if report_language == "en":
+                return "## Market Background\nData unavailable, use individual stock technicals for independent assessment.\n\n"
+            return "## 市场背景（今日大盘情绪）\n市场情绪数据不可用，请基于个股技术面独立判断。\n\n"
+
+        if not isinstance(sentiment, MarketSentiment) or not sentiment.is_available:
+            if report_language == "en":
+                return "## Market Background\nMarket sentiment data unavailable, use individual stock technicals only.\n\n"
+            return "## 市场背景（今日大盘情绪）\n市场情绪数据不可用，请基于个股技术面独立判断。\n\n"
+
+        is_en = report_language == "en"
+
+        # Temperature display
+        temp_en_map = {"risk_on": "Risk-On (Greed)", "risk_off": "Risk-Off (Fear)", "neutral": "Neutral"}
+        temp_zh_map = {"risk_on": "Risk-On（贪婪）", "risk_off": "Risk-Off（恐惧）", "neutral": "中性"}
+
+        regime_en_map = {
+            "trending_up": "Trending Up", "ranging": "Ranging",
+            "correction": "Correction", "crash": "Crash / High Volatility", None: None,
+        }
+        regime_zh_map = {
+            "trending_up": "上升趋势", "ranging": "震荡盘整",
+            "correction": "修正回调", "crash": "崩盘/高波动", None: None,
+        }
+
+        breadth_en_map = {
+            "expanding": "Expanding (broad participation)",
+            "contracting": "Contracting (narrow participation)", "neutral": "Neutral", None: None,
+        }
+        breadth_zh_map = {
+            "expanding": "扩张（广泛参与）", "contracting": "收缩（少数个股领涨）",
+            "neutral": "中性", None: None,
+        }
+
+        if is_en:
+            lines = [
+                "## Market Background (Sentiment Thermometer)",
+                f"- Temperature: {temp_en_map.get(sentiment.temperature, sentiment.temperature)} ({sentiment.fear_greed_score}/100)",
+            ]
+            if sentiment.breadth_health:
+                lines.append(f"- Market Breadth: {breadth_en_map.get(sentiment.breadth_health, sentiment.breadth_health)}")
+            if sentiment.regime:
+                lines.append(f"- Regime: {regime_en_map.get(sentiment.regime, sentiment.regime)}")
+            if sentiment.vix_or_equivalent:
+                lines.append(f"- VIX / Volatility Index: {sentiment.vix_or_equivalent}")
+            if sentiment.advance_decline_ratio:
+                lines.append(f"- Advance/Decline Ratio: {sentiment.advance_decline_ratio}")
+            if sentiment.new_high_new_low_ratio:
+                lines.append(f"- New High/New Low Ratio: {sentiment.new_high_new_low_ratio}")
+            if sentiment.put_call_ratio:
+                lines.append(f"- Put/Call Ratio: {sentiment.put_call_ratio}")
+            if sentiment.source_notes:
+                lines.append(f"- Data Sources: {', '.join(sentiment.source_notes)}")
+        else:
+            lines = [
+                "## 市场背景（今日大盘情绪）",
+                f"- 情绪温度：{temp_zh_map.get(sentiment.temperature, sentiment.temperature)}（{sentiment.fear_greed_score}/100）",
+            ]
+            if sentiment.breadth_health:
+                lines.append(f"- 市场广度：{breadth_zh_map.get(sentiment.breadth_health, sentiment.breadth_health)}")
+            if sentiment.regime:
+                lines.append(f"- 市场状态：{regime_zh_map.get(sentiment.regime, sentiment.regime)}")
+            if sentiment.vix_or_equivalent:
+                lines.append(f"- VIX/波指：{sentiment.vix_or_equivalent}")
+            if sentiment.advance_decline_ratio:
+                lines.append(f"- 涨跌比：{sentiment.advance_decline_ratio}")
+            if sentiment.new_high_new_low_ratio:
+                lines.append(f"- 新高新低比：{sentiment.new_high_new_low_ratio}")
+            if sentiment.put_call_ratio:
+                lines.append(f"- Put/Call比率：{sentiment.put_call_ratio}")
+            if sentiment.source_notes:
+                lines.append(f"- 数据来源：{', '.join(sentiment.source_notes)}")
+
+        lines.append("")
+        return "\n".join(lines) + "\n"
+
     def _format_volume(self, volume: Optional[float]) -> str:
         """格式化成交量显示"""
         if volume is None:
