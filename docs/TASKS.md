@@ -24,7 +24,7 @@
 | B-003 | Todo | M3 | 记录 Prompt 变更审查规则 | 修改报告 Prompt 时能追踪上游输入、下游消费方和最新完整 Prompt |
 | B-004 | Todo | M4 | 补充本地 artifact 清理规则 | `logs/`、`runs/`、`reports/`、数据库和构建产物的保留与清理规则明确 |
 | T-010 | Done | M5 | P0 市场情绪温度计 — 详见下方 M5 专项 | 分析 prompt 包含结构化市场情绪背景，数据源失败时降级不阻断 |
-| T-011 | Todo | M5 | P1 经典形态识别 & 精确买点计算 — 详见下方 M5 专项 | 算法检测 pivot_price + 买入区间，LLM 在约束下微调 |
+| T-011 | Done | M5 | P1 经典形态识别 & 精确买点计算 — 详见下方 M5 专项 | 算法检测 pivot_price + 买入区间，LLM 在约束下微调 |
 | T-012 | Todo | M5 | P2 技术指标补齐 ADX/OBV/Ichimoku — 详见下方 M5 专项 | 新指标注入 prompt，非 trending 时不给出趋势跟随建议 |
 | T-013 | Todo | M5 | P3 LLM Prompt 结构优化 — 详见下方 M5 专项 | sniper_points 带 buy_point_source，输出反向论证 |
 | T-014 | Todo | M5 | 前端适配市场情绪/形态/反向论证 — 详见下方 M5 专项 | 首页情绪温度计 + 报告页 buy_point_source 标签 + npm run build 通过 |
@@ -130,7 +130,7 @@
 | 属性 | 值 |
 |------|-----|
 | ID | T-011 |
-| State | Todo |
+| State | Done |
 | Milestone | M5 |
 | Task | 新增形态识别算法，在算法层面计算 pivot price 和买入区间 |
 | Depends On | T-010（需要 market_background 的 prompt 位置已建立） |

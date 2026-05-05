@@ -47,6 +47,7 @@ from src.report_language import (
 from src.search_service import SearchService
 from src.services.social_sentiment_service import SocialSentimentService
 from src.services.market_sentiment_service import MarketSentimentService
+from src.services.pattern_detector import PatternDetector
 from src.enums import ReportType
 from src.market_context import detect_market
 from src.stock_analyzer import StockTrendAnalyzer, TrendAnalysisResult, USStockMomentumAnalyzer, USMomentumResult
@@ -105,10 +106,11 @@ class StockAnalysisPipeline:
         search_service: Optional[SearchService] = None,
         social_sentiment_service: Optional[SocialSentimentService] = None,
         market_sentiment_service: Optional[MarketSentimentService] = None,
+        pattern_detector: Optional[PatternDetector] = None,
     ):
         """
         初始化调度器
-        
+
         Args:
             config: 配置对象（可选，默认使用全局配置）
             max_workers: 最大并发线程数（可选，默认从配置读取）
@@ -174,6 +176,10 @@ class StockAnalysisPipeline:
         self.market_sentiment_service = market_sentiment_service or build_market_sentiment_service(self.config)
         if self.market_sentiment_service is not None and self.market_sentiment_service.enabled:
             logger.info("Market sentiment service enabled (market temperature + breadth + regime)")
+
+        # 初始化形态检测器
+        self.pattern_detector = pattern_detector or PatternDetector()
+        logger.info("Pattern detector enabled (cup_with_handle / double_bottom / flat_base)")
 
     def _emit_progress(self, progress: int, message: str) -> None:
         """Best-effort bridge from pipeline stages to task SSE progress."""
@@ -791,6 +797,24 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"{stock_name}({code}) 缠论分析失败: {e}", exc_info=True)
 
+            # Step 3.6: 形态识别（杯柄/双底/平底）
+            patterns: list = []
+            if history_df is not None and self.pattern_detector is not None:
+                try:
+                    patterns = self.pattern_detector.detect(history_df)
+                    if patterns:
+                        logger.info(
+                            f"{stock_name}({code}) 检测到形态: "
+                            + ", ".join(f"{p.pattern_type}({p.confidence:.0%})" for p in patterns)
+                        )
+                    if chip_data:
+                        chip_pattern = PatternDetector.detect_chip_concentration_pattern(history_df, chip_data)
+                        if chip_pattern:
+                            patterns.append(chip_pattern)
+                            logger.info(f"{stock_name}({code}) 检测到筹码集中突破形态")
+                except Exception as e:
+                    logger.warning(f"{stock_name}({code}) 形态检测失败: {e}")
+
             if use_agent:
                 logger.info(f"{stock_name}({code}) 启用 Agent 模式进行分析")
                 self._emit_progress(58, f"{stock_name}：正在切换 Agent 分析链路")
@@ -935,6 +959,10 @@ class StockAnalysisPipeline:
             # Attach market sentiment for prompt injection
             if market_sentiment is not None:
                 enhanced_context['market_sentiment'] = market_sentiment
+
+            # Attach detected patterns for prompt injection
+            if patterns:
+                enhanced_context['detected_patterns'] = patterns
 
             # Step 7: 调用 AI 分析（传入增强的上下文和新闻）
             llm_progress_state = {"last_progress": 64}

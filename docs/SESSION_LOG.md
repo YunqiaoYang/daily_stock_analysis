@@ -287,3 +287,29 @@ Risks / Limits:
 
 Next:
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务（T-011 P1 经典形态识别）。
+
+## 2026-05-05 - T-011 经典形态识别与精确买点 (M5 P1)
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，实现 M5 P1 形态识别与精确买点。
+
+Actions:
+- 新建 `src/services/pattern_detector.py`：`Pattern` dataclass + `PatternDetector` 类，支持杯柄突破、双底反转、平底整理突破三种经典形态的算法检测，输出精确 pivot_price、买入区间、止损位、置信度和成交量确认；A 股支持筹码集中突破形态。
+- 集成到 `src/core/pipeline.py` `StockAnalysisPipeline`：`__init__` 初始化检测器，`analyze_stock()` Step 3.6 在技术分析之后、LLM 分析之前检测形态并注入 `enhanced_context['detected_patterns']`；筹码数据可用时附加筹码集中突破检测。
+- 在 `src/analyzer.py` `_format_prompt()` 形态识别段：检测到形态时输出 pivot_price、买入区间、算法止损、置信度和买点约束规则；未检测到时标注"未检测到经典形态"。
+- 更新 `SYSTEM_PROMPT` / `COMPACT_SYSTEM_PROMPT` / `LEGACY_DEFAULT_SYSTEM_PROMPT`：sniper_points 新增 `buy_point_source` 字段（algorithm/llm/hybrid），买点约束规则纳入 prompt。
+- 新建 `tests/test_pattern_detector.py`：16 个离线单元测试，覆盖模拟 K 线数据的杯柄/双底/平底检测、浅杯/宽底拒绝、突破成交量确认、dataclass 字段、筹码集中形态。
+- 将 `docs/TASKS.md` 中 `T-011` 标记为 Done，更新 `docs/CHANGELOG.md`。
+
+Verification:
+- `python -m py_compile src/services/pattern_detector.py src/core/pipeline.py src/analyzer.py` 通过。
+- `python -m unittest tests.test_pattern_detector tests.test_market_sentiment_service -q` 通过：44 tests OK。
+- 未跑 Web 构建；未修改 Web 前端代码。
+
+Risks / Limits:
+- 形态检测基于简化的日线 K 线数据，未使用分钟级或周线级数据做多周期确认。
+- 杯柄检测对窗口位置敏感，真实 K 线数据可能与模拟数据差异较大。
+- buy_point_source 字段已加入 prompt schema 但前端展示适配留待 T-014。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务（T-012 P2 ADX/OBV/Ichimoku）。

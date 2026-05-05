@@ -1220,7 +1220,8 @@ class GeminiAnalyzer:
                 "ideal_buy": "理想买入点：XX元（在MA5附近）",
                 "secondary_buy": "次优买入点：XX元（在MA10附近）",
                 "stop_loss": "止损位：XX元（跌破MA20或X%）",
-                "take_profit": "目标位：XX元（前高/整数关口）"
+                "take_profit": "目标位：XX元（前高/整数关口）",
+                "buy_point_source": "algorithm/llm/hybrid（买点来源）"
             },
             "position_strategy": {
                 "suggested_position": "建议仓位：X成",
@@ -1442,7 +1443,8 @@ class GeminiAnalyzer:
                 "ideal_buy": "理想入场位：XX元（满足主要技能触发条件）",
                 "secondary_buy": "次优入场位：XX元（更保守或确认后执行）",
                 "stop_loss": "止损位：XX元（失效条件或X%风险）",
-                "take_profit": "目标位：XX元（按阻力位/风险回报比制定）"
+                "take_profit": "目标位：XX元（按阻力位/风险回报比制定）",
+                "buy_point_source": "algorithm/llm/hybrid（买点来源）"
             },
             "position_strategy": {
                 "suggested_position": "建议仓位：X成",
@@ -1812,7 +1814,8 @@ class GeminiAnalyzer:
                 "stop_loss": "止损位：XX（EMA21 失守或 ATR 失效位）",
                 "take_profit": "目标位：XX（前高/整数关口/风险回报比目标）",
                 "ideal_buy": "可选兼容字段，与 breakout_buy 含义一致",
-                "secondary_buy": "可选兼容字段，与 pullback_buy 含义一致"
+                "secondary_buy": "可选兼容字段，与 pullback_buy 含义一致",
+                "buy_point_source": "algorithm/llm/hybrid（买点来源）"
             },
             "position_strategy": {
                 "suggested_position": "建议仓位：X成",
@@ -2721,7 +2724,40 @@ class GeminiAnalyzer:
 | MA20 | {today.get('ma20', 'N/A')} | 中期趋势线 |
 | 均线形态 | {context.get('ma_status', unknown_text)} | 多头/空头/缠绕 |
 """
-        
+
+        # ── 形态识别（来自 PatternDetector）──
+        detected_patterns = context.get('detected_patterns')
+        if detected_patterns:
+            for i, pat in enumerate(detected_patterns):
+                type_zh_map = {
+                    'cup_with_handle': '杯柄突破',
+                    'double_bottom': '双底反转',
+                    'flat_base': '平底整理突破',
+                    'chip_concentration': '筹码集中突破',
+                }
+                ptype = type_zh_map.get(pat.pattern_type, pat.pattern_type)
+                prompt += f"""
+### 形态识别 #{i+1}：{ptype}
+| 属性 | 数值 |
+|------|------|
+| 形态类型 | {ptype} |
+| **突破买点（pivot）** | **{pat.pivot_price} {price_unit}** |
+| 买入区间 | {pat.buy_zone_low} - {pat.buy_zone_high} {price_unit} |
+| 算法止损位 | {pat.stop_loss} {price_unit} |
+| 成交量确认 | {'是（放量突破）' if pat.volume_confirmed else '否（等待确认）'} |
+| 形态置信度 | {pat.confidence:.0%} |
+| 基底阶段 | 第{pat.base_stage}阶段基底 |
+| 形态描述 | {pat.description} |
+"""
+            prompt += """
+**买点约束（硬规则）：** sniper_points 的 ideal_buy 如果在算法 pivot_price ±3% 范围内，必须优先采纳算法买点。如果偏离超过 3%，你必须引用具体技术指标说明理由。
+"""
+        else:
+            prompt += """
+### 形态识别
+当前未检测到经典形态（杯柄/双底/平底），买点判断请基于技术指标独立分析。
+"""
+
         # 添加实时行情数据（量比、换手率等）
         if 'realtime' in context:
             rt = context['realtime']
