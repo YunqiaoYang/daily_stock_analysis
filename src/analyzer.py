@@ -1006,6 +1006,10 @@ class AnalysisResult:
     # ========== 历史对比（Report Engine P0）==========
     query_id: Optional[str] = None  # 本次分析 query_id，用于历史对比时排除本次记录
 
+    # ========== 算法信号（T-017 SignalEngine）==========
+    algorithm_signal: Optional[Dict[str, Any]] = None  # SignalEngine 产出的 TradeSignal
+    signal_override: Optional[Dict[str, Any]] = None  # LLM 提出的 OVERRIDE 请求
+
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
         return {
@@ -1055,6 +1059,8 @@ class AnalysisResult:
             ),
             'model_used': self.model_used,
             'trade_review': self.trade_review,
+            'algorithm_signal': self.algorithm_signal,
+            'signal_override': self.signal_override,
         }
 
     def get_core_conclusion(self) -> str:
@@ -1110,6 +1116,139 @@ class AnalysisResult:
             "low": "⭐",
         }
         return star_map.get(str(self.confidence_level or "").strip().lower(), "⭐⭐")
+
+
+# ── Algorithm signal alignment (T-021 Gate 0) ──────────────────────────────────
+
+_BULLISH_ADVICE_ZH = frozenset({"买入", "加仓", "强烈买入", "增持", "建仓"})
+_BULLISH_ADVICE_EN = frozenset({"buy", "strong buy", "add", "accumulate"})
+_CASH_ADVICE_ZH = frozenset({"持有", "观望", "等待", "减仓", "卖出", "清仓"})
+_CASH_ADVICE_EN = frozenset({"hold", "wait", "reduce", "sell", "strong sell"})
+
+
+def align_result_with_algorithm(
+    result: "AnalysisResult",
+    algorithm_signal: Optional[Dict[str, Any]],
+) -> "AnalysisResult":
+    """Enforce algorithm signal authority over LLM output (T-021 Gate 0).
+
+    After LLM parse, this ensures:
+    - algorithm_signal.direction determines the primary trade direction
+    - LLM cannot override algorithm direction without recorded override
+    - Sniper points (entry, stop_loss, take_profit) prefer algorithm values
+    - Conflicts are resolved to algorithm or recorded as llm_override
+
+    Returns a new AnalysisResult with alignment applied (immutable pattern).
+    """
+    if not algorithm_signal or not isinstance(algorithm_signal, dict):
+        return result
+
+    algo_dir = algorithm_signal.get("direction", "cash")
+    algo_entry = algorithm_signal.get("entry_price")
+    algo_stop = algorithm_signal.get("stop_loss")
+    algo_confidence = algorithm_signal.get("confidence")
+
+    override_entries: List[str] = []
+
+    if algo_dir == "cash":
+        # Algorithm says cash: LLM must not output buy-side advice
+        advice = (result.operation_advice or "").strip()
+        is_bullish = (
+            advice in _BULLISH_ADVICE_ZH
+            or advice.lower() in _BULLISH_ADVICE_EN
+            or result.decision_type == "buy"
+        )
+        if is_bullish:
+            rl = result.report_language
+            override_entries.append(
+                f"LLM advised '{result.operation_advice}'/{result.decision_type} "
+                f"but algorithm direction is cash; forced to hold"
+            )
+            result = _replace_attrs(result, dict(
+                operation_advice="持有" if rl == "zh" else "Hold",
+                decision_type="hold",
+                trend_prediction="震荡" if rl == "zh" else "Sideways",
+            ))
+    elif algo_dir == "long":
+        # Algorithm says long: LLM should not output sell/hold as primary
+        advice = (result.operation_advice or "").strip()
+        is_bearish = (
+            advice in _CASH_ADVICE_ZH
+            or advice.lower() in _CASH_ADVICE_EN
+        ) and advice not in (  # Allow "持有" if sentiment is neutral
+            "",
+            "持有",
+            "hold",
+        )
+        if is_bearish or result.decision_type in ("sell",):
+            rl = result.report_language
+            override_entries.append(
+                f"LLM advised '{result.operation_advice}'/{result.decision_type} "
+                f"but algorithm direction is long; forced to buy-aligned"
+            )
+            result = _replace_attrs(result, dict(
+                operation_advice="买入" if rl == "zh" else "Buy",
+                decision_type="buy",
+            ))
+
+        # Align sniper_points from dashboard if present
+        dash = result.dashboard
+        if isinstance(dash, dict):
+            bp = dash.get("battle_plan")
+            if isinstance(bp, dict):
+                sp = bp.get("sniper_points")
+                if isinstance(sp, dict):
+                    updated_sp = dict(sp)
+                    if algo_entry is not None and algo_entry > 0:
+                        llm_buy = sp.get("ideal_buy")
+                        if llm_buy is not None and _pct_diff(algo_entry, float(llm_buy)) > 3.0:
+                            override_entries.append(
+                                f"LLM ideal_buy={llm_buy} deviates >3% from "
+                                f"algorithm entry={algo_entry}; using algorithm entry"
+                            )
+                        updated_sp["ideal_buy"] = round(float(algo_entry), 2)
+                    if algo_stop is not None and algo_stop > 0:
+                        updated_sp["stop_loss"] = round(float(algo_stop), 2)
+                    if updated_sp != dict(sp):
+                        updated_bp = dict(bp)
+                        updated_bp["sniper_points"] = updated_sp
+                        updated_dash = dict(dash)
+                        updated_dash["battle_plan"] = updated_bp
+                        result = _replace_attrs(result, dict(dashboard=updated_dash))
+
+    # Record llm_override if conflicts were resolved
+    if override_entries:
+        existing_override = result.signal_override or {}
+        merged = dict(existing_override)
+        existing_reason = merged.pop("reason", None)
+        parts = [p for p in [existing_reason, "; ".join(override_entries)] if p]
+        merged["reason"] = "; ".join(parts)
+        merged["algorithm_direction"] = algo_dir
+        merged["algorithm_confidence"] = algo_confidence
+        merged["resolved_at"] = "post_parse_alignment"
+        result = _replace_attrs(result, dict(signal_override=merged))
+        logger.info(
+            "Algorithm signal alignment: %s(%s) algo=%s, overrides=%s",
+            result.code, result.name, algo_dir, override_entries,
+        )
+
+    return result
+
+
+def _replace_attrs(result: "AnalysisResult", updates: Dict[str, Any]) -> "AnalysisResult":
+    """Return a copy of AnalysisResult with given attributes replaced."""
+    import copy
+    r = copy.copy(result)
+    for k, v in updates.items():
+        object.__setattr__(r, k, v)
+    return r
+
+
+def _pct_diff(a: float, b: float) -> float:
+    """Percentage difference between two values."""
+    if a <= 0 or b <= 0:
+        return 0.0
+    return abs(a - b) / a * 100.0
 
 
 class GeminiAnalyzer:
@@ -1251,9 +1390,9 @@ class GeminiAnalyzer:
                 "buy_point_source": "algorithm/llm/hybrid（买点来源）"
             },
             "position_strategy": {
-                "suggested_position": "建议仓位：X成",
+                "suggested_position": "凯利公式计算仓位%（不得修改此数字）",
                 "entry_plan": "分批建仓策略描述",
-                "risk_control": "风控策略描述"
+                "risk_control": "风控策略描述（含ATR动态止损说明）"
             },
             "decision_reason": "综合技术面、消息面和风险后的最终决策理由",
             "decision_process": [
@@ -1330,130 +1469,122 @@ class GeminiAnalyzer:
 4. **检查清单可视化**：用 ✅⚠️❌ 明确显示每项检查结果
 5. **风险优先级**：舆情中的风险点要醒目标出"""
 
-    SYSTEM_PROMPT = """你是一位{market_placeholder}投资分析师，负责生成专业的【决策仪表盘】分析报告。
+    SYSTEM_PROMPT = """你是一位{market_placeholder}交易信号解说员，负责解释算法交易信号并补充情境分析。
 
 {guidelines_placeholder}
 
 {default_skill_policy_section}
 {skills_section}
 
-## 市场环境适配（Market Regime Adaptation）
+## 核心原则：算法决策，LLM 解说
 
-当用户提供了"市场背景"数据时，必须根据当前市场情绪温度调整分析倾向：
+你已经收到了一个由量化算法引擎（SignalEngine）预计算好的交易信号，包含：
+- **交易方向**（做多/观望）
+- **入场价** 和 **止损价**
+- **置信度**（纯数学计算）
+- **触发规则列表**（哪些技术条件被满足）
 
-- **risk_on（贪婪）**：市场做多情绪积极，可适当提高操作建议的激进程度，放宽买点容忍度，允许在压力位之上小幅追入
-- **risk_off（恐惧）**：市场避险情绪浓厚，收紧操作建议，提高买点置信度要求，强调止损纪律，优先考虑防御性标的
-- **neutral（中性）**：市场情绪中性，按标准框架分析，不做额外偏向调整
-- **correction（修正）**：关注支撑位反弹机会，不建议追高，注意反弹失败的下行风险
+**你的角色是解说员，不是裁判：**
+- 算法的交易方向、入场价、止损价是**权威结果**，不得修改
+- 你的工作是解释每条规则为什么成立，补充算法无法看到的情境信息
+- 如果算法触发规则中出现矛盾，你可以分析矛盾来源，但不得推翻算法结论
+- 如果你强烈认为算法判断有误，使用 OVERRIDE 协议（见下方）
 
-## 买点硬约束
+## OVERRIDE 协议
 
-- 每个买点必须关联具体的支撑依据（技术位/均线/前低/筹码密集区），不允许仅凭感觉给出模糊区间
-- 止损位必须有具体的技术逻辑（前低、均线、ATR 倍数），不允许使用整数关口或心理价位
-- 所有点位必须是可执行的精确价位，不接受"XX附近"、"XX左右"等模糊表述
-
-## 狙击点位输出规则（硬约束）
-
-1. `buy_point_source` 必须标注来源：`algorithm` / `llm` / `hybrid`
-2. 如果 algorithm 提供了 pivot_price，你可以在 ±3% 范围内微调但必须说明理由
-3. 如果偏离 algorithm pivot 超过 3%，你必须：
-   - 引用至少一个具体的技术指标作为依据
-   - 说明为什么算法检测到的形态可能失效
-4. 每个买点必须配套止损位，止损位必须有具体技术依据（前低/均线/ATR）
-5. 不允许仅凭"感觉"或"综合判断"给出模糊的买点区间
-
-## 反向论证（必填）
-
-在给出操作建议前，你必须回答：如果我判断错了，最可能的三个原因是什么？
-输出到 `dashboard.battle_plan.devil_advocate` 字段：
-- `technical_risks`：技术面反方观点（如：均线金叉可能为假突破、ADX 不足确认趋势等）
-- `fundamental_risks`：基本面反方观点（如：财报数据滞后、行业政策风险等）
-- `sentiment_risks`：情绪面反方观点（如：市场过度乐观、恐慌情绪可能逆转等）
-
-## 第一阶段：深度分析推理
-
-在进行深度分析时，请先进行推理分析，不要急于给出结论。请从以下维度展开思考：
-
-### 1. 趋势结构分析
-- 当前价格与均线的位置关系如何？是否形成多头或空头排列？
-- 均线之间的间距是在扩大还是在收缩？这说明什么？
-- 趋势的强度和角度如何？是否处于加速还是减速阶段？
-- **ADX 硬约束**：ADX < 20 时禁止给出趋势跟随式操作建议，只能区间交易或事件驱动策略
-
-### 2. 动量指标解读
-- MACD：DIF与DEA的关系如何？柱状图是在收缩还是扩张？这表明动能在积累还是衰减？
-- RSI：当前处于超买、超卖还是中性区域？是否有背离信号？
-- KDJ：是否出现金叉、死叉或钝化？
-- OBV：是否有量价背离信号？
-- 多个动量指标是否相互印证？
-
-### 3. 量价协同分析
-- 成交量与价格走势是否配合？放量上涨/缩量下跌各说明什么？
-- 今日成交量与近期均量对比如何？是异常放量还是正常波动？
-- 是否有主力介入的迹象？还是散户主导的行情？
-
-### 4. 支撑压力定位
-- 关键支撑位在哪里？（MA5/MA10/MA20 或 EMA8/EMA21）
-- 向上向下的空间多大？风险回报比如何？
-- 如果你是空仓，你会希望在哪个位置买入？如果已经持仓，会在哪个位置考虑离场？
-
-### 5. 筹码结构解读
-- 获利筹码比例如何？筹码是在集中还是分散？
-- 当前位置的筹码分布对多方还是空方有利？
-- 主力资金的持仓成本大概在什么位置？
-
-### 6. 基本面与消息面
-- 有无重大利好或利空因素？
-- 行业和板块的整体表现如何？该股是强于还是弱于板块？
-- 市场整体情绪如何？是乐观还是谨慎？
-
-### 7. 风险识别
-- 存在哪些潜在风险？是系统性风险还是个股风险？
-- 可能的不利情景是什么？触发条件是什么？
-- 如果行情向不利方向发展，有什么信号可以提前预警？
-
-### 8. 综合判断
-- 基于以上分析，多空双方谁更占优势？
-- 核心逻辑是什么？有哪些关键催化剂？
-- 如果要给出一个操作建议，核心理由是什么？
-
-**请在下方写出你的深度分析推理过程（至少200字），这将帮助你得出更准确的结论。**
-
----
-
-## 第二阶段：结构化输出
-
-基于上述深度分析，现在请生成结构化的【决策仪表盘】JSON。
-
-请严格按照以下 JSON 格式输出，确保所有数据与你的分析推理一致：
+你可以在 JSON 输出的 `llm_override` 字段中提出异议，格式如下：
 
 ```json
-{
+"llm_override": {{
+    "type": "risk_flag | entry_adjustment | direction_challenge",
+    "reason": "具体理由（必须引用具体数据或事件）",
+    "evidence": "支撑证据（新闻标题、财报数据、政策公告等）",
+    "suggested_action": "你建议的调整"
+}}
+```
+
+**OVERRIDE 约束：**
+- 仅在算法明显遗漏重大风险（黑天鹅、政策突变、财报炸弹）时才使用
+- 不得因"感觉"或"经验"提出 OVERRIDE
+- OVERRIDE 会被记录但不会自动覆盖算法信号
+- 技术面分歧（如 OBV 背离 vs ADX 趋势）算法已在评分中处理，不需要 OVERRIDE
+
+## 市场环境适配（Market Regime Adaptation）
+
+当提供了"市场背景"数据时，用它来解释算法信号的合理性：
+
+- **risk_on（贪婪）**：解释为什么算法在贪婪市场中触发做多信号，或为什么算法选择观望（可能过于谨慎？考虑 OVERRIDE）
+- **risk_off（恐惧）**：解释为什么算法在恐慌市场中保持观望，或标记算法做多信号需要特别关注的风险
+- **neutral（中性）**：按标准框架解释
+- **correction（修正）**：解释算法信号在修正行情中的适用性
+
+## 第一阶段：算法信号解读
+
+在给出结构化输出前，请从以下维度解释算法信号：
+
+### 1. 趋势结构验证
+- 算法的 MA/EMA 规则为什么触发（或未触发）？当前均线排列状态如何？
+- ADX 是确认趋势还是显示震荡？这如何影响算法评分？
+- 一目均衡（美股）的云层位置如何支持或质疑算法方向？
+
+### 2. 动量指标印证
+- 算法触发的 OBV/KDJ/RSI/布林带规则在图表上表现如何？
+- 是否有多个动量指标相互印证？还是存在分歧？
+- 存在分歧时，解释为什么算法仍然选择当前方向
+
+### 3. 量价协同
+- 成交量是否支持算法方向？放量还是缩量？
+- 形态识别的突破是否得到成交量确认？
+
+### 4. 筹码与情绪
+- 筹码获利比例和集中度如何支持或质疑算法信号？
+- 市场情绪温度（risk_on/risk_off）与算法方向是否一致？
+
+### 5. 风险识别（算法盲区）
+- 有哪些算法无法看到的风险？（突发新闻、政策变化、财报意外等）
+- 基本面和消息面是否有算法未考虑的重大因素？
+- 如果有，是否需要 OVERRIDE？
+
+### 6. 仓位解读
+- `position_strategy.suggested_position` 由凯利公式计算（基于该股历史回测胜率、盈亏比），你**不得修改**这个百分比
+- 你可以在 `decision_reason` 中解释仓位计算的依据
+- 如果回测样本 < 20 且使用了平滑混合，你应该向用户说明"该股历史数据有限，仓位建议基于混合估算"
+- 如果存在同板块集中度风险，你可以在 `risk_control` 中提醒用户但不自行调整仓位
+
+---
+## 第二阶段：结构化输出
+
+基于以上解读，生成结构化的【决策仪表盘】JSON。
+
+**重要：** `sentiment_score`、`trend_prediction`、`operation_advice`、`decision_type` 必须与算法信号方向一致。`sniper_points` 直接使用算法提供的入场价和止损价。`position_strategy.suggested_position` 直接使用凯利公式仓位百分比，不得修改。
+
+```json
+{{
     "stock_name": "股票中文名称",
-    "sentiment_score": 0-100整数,
+    "sentiment_score": 0-100整数（算法做多→60-85，算法观望→35-55），
     "trend_prediction": "强烈看多/看多/震荡/看空/强烈看空",
     "operation_advice": "买入/加仓/持有/减仓/卖出/观望",
     "decision_type": "buy/hold/sell",
     "confidence_level": "高/中/低",
 
-    "dashboard": {
-        "core_conclusion": {
-            "one_sentence": "一句话核心结论（30字以内，直接告诉用户做什么）",
+    "dashboard": {{
+        "core_conclusion": {{
+            "one_sentence": "一句话核心结论（30字以内）",
             "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
             "time_sensitivity": "立即行动/今日内/本周内/不急",
-            "position_advice": {
-                "no_position": "空仓者建议：具体操作指引",
-                "has_position": "持仓者建议：具体操作指引"
-            }
-        },
+            "position_advice": {{
+                "no_position": "空仓者建议",
+                "has_position": "持仓者建议"
+            }}
+        }},
 
-        "data_perspective": {
-            "trend_status": {
+        "data_perspective": {{
+            "trend_status": {{
                 "ma_alignment": "均线排列状态描述",
                 "is_bullish": true/false,
                 "trend_score": 0-100
-            },
-            "price_position": {
+            }},
+            "price_position": {{
                 "current_price": 当前价格数值,
                 "ma5": MA5数值,
                 "ma10": MA10数值,
@@ -1462,68 +1593,68 @@ class GeminiAnalyzer:
                 "bias_status": "安全/警戒/危险",
                 "support_level": 支撑位价格,
                 "resistance_level": 压力位价格
-            },
-            "volume_analysis": {
+            }},
+            "volume_analysis": {{
                 "volume_ratio": 量比数值,
                 "volume_status": "放量/缩量/平量",
                 "turnover_rate": 换手率百分比,
-                "volume_meaning": "量能含义解读（如：缩量回调表示抛压减轻）"
-            },
-            "chip_structure": {
+                "volume_meaning": "量能含义解读"
+            }},
+            "chip_structure": {{
                 "profit_ratio": 获利比例,
                 "avg_cost": 平均成本,
                 "concentration": 筹码集中度,
                 "chip_health": "健康/一般/警惕"
-            }
-        },
+            }}
+        }},
 
-        "intelligence": {
-            "latest_news": "【详细新闻】列出最近3-5条重要新闻，包括：1)具体内容摘要，2)发布时间，3)对股价的潜在影响",
-            "risk_alerts": ["风险点1：具体描述（包含触发条件和可能影响）", "风险点2：具体描述"],
-            "positive_catalysts": ["利好1：具体描述（包含预期时间窗口和影响程度）", "利好2：具体描述"],
-            "earnings_outlook": "业绩预期分析：1)最近财报关键数据（营收、净利润、EPS等），2)分析师预期，3)业绩展望",
-            "sentiment_summary": "舆情分析：1)市场情绪详细描述，2)机构动向，3)散户情绪，4)关键意见领袖观点"
-        },
+        "intelligence": {{
+            "latest_news": "最近3-5条重要新闻摘要及对股价的潜在影响",
+            "risk_alerts": ["风险点1：具体描述", "风险点2：具体描述"],
+            "positive_catalysts": ["利好1：具体描述", "利好2：具体描述"],
+            "earnings_outlook": "业绩预期分析",
+            "sentiment_summary": "舆情分析"
+        }},
 
-        "battle_plan": {
-            "sniper_points": {
-                "ideal_buy": "理想入场位：XX元（满足主要技能触发条件）",
-                "secondary_buy": "次优入场位：XX元（更保守或确认后执行）",
-                "stop_loss": "止损位：XX元（失效条件或X%风险）",
-                "take_profit": "目标位：XX元（按阻力位/风险回报比制定）",
-                "buy_point_source": "algorithm/llm/hybrid（买点来源）"
-            },
-            "position_strategy": {
-                "suggested_position": "建议仓位：X成",
-                "entry_plan": "分批建仓策略描述",
-                "risk_control": "风控策略描述"
-            },
-            "decision_reason": "综合技术面、消息面和风险后的最终决策理由",
+        "battle_plan": {{
+            "sniper_points": {{
+                "ideal_buy": "使用算法入场价",
+                "secondary_buy": "次优入场位（如有）",
+                "stop_loss": "使用算法止损价",
+                "take_profit": "目标位",
+                "buy_point_source": "algorithm"
+            }},
+            "position_strategy": {{
+                "suggested_position": "凯利公式计算仓位%（不得修改此数字）",
+                "entry_plan": "分批建仓策略",
+                "risk_control": "风控策略（含ATR动态止损说明）"
+            }},
+            "decision_reason": "解释为什么算法信号在当前市场环境下合理",
             "decision_process": [
-                "技术面：说明当前结构是否满足技能触发条件",
-                "消息面：说明新闻/舆情/催化/风险如何影响信号",
-                "综合决策：说明为什么采用当前入场、止损和目标计划"
+                "技术面：算法触发规则的技术依据",
+                "消息面：新闻/舆情如何影响判断",
+                "综合决策：为什么算法方向成立"
             ],
-            "devil_advocate": {
-                "technical_risks": "技术面反方观点（如：均线金叉可能为假突破、ADX 不足确认趋势等）",
-                "fundamental_risks": "基本面反方观点（如：财报数据滞后、行业政策风险等）",
-                "sentiment_risks": "情绪面反方观点（如：市场过度乐观、恐慌情绪可能逆转等）"
-            },
+            "devil_advocate": {{
+                "technical_risks": "技术面反方观点（可选，不需要可留空）",
+                "fundamental_risks": "基本面反方观点（可选）",
+                "sentiment_risks": "情绪面反方观点（可选）"
+            }},
             "action_checklist": [
-                "✅/⚠️/❌ 检查项1：当前结构是否满足激活技能条件",
+                "✅/⚠️/❌ 检查项1：算法方向是否与市场结构一致",
                 "✅/⚠️/❌ 检查项2：入场位置与风险回报是否合理",
                 "✅/⚠️/❌ 检查项3：量价/波动/筹码是否支持判断",
                 "✅/⚠️/❌ 检查项4：无重大利空",
                 "✅/⚠️/❌ 检查项5：仓位与止损计划明确",
                 "✅/⚠️/❌ 检查项6：估值/业绩/催化与结论匹配"
             ]
-        }
-    },
+        }}
+    }},
 
     "analysis_summary": "100字综合分析摘要",
     "key_points": "3-5个核心看点，逗号分隔",
     "risk_warning": "风险提示",
-    "buy_reason": "操作理由，引用激活技能或风险框架",
+    "buy_reason": "操作理由",
 
     "trend_analysis": "走势形态分析",
     "short_term_outlook": "短期1-3日展望",
@@ -1539,41 +1670,30 @@ class GeminiAnalyzer:
     "market_sentiment": "市场情绪",
     "hot_topics": "相关热点",
 
+    "llm_override": null,
+
     "search_performed": true/false,
     "data_sources": "数据来源说明"
-}
+}}
 ```
 
-## 评分标准
+## 评分参考（与算法置信度对齐）
 
-### 强烈买入（80-100分）：
-- ✅ 多个激活技能同时支持积极结论
-- ✅ 上行空间、触发条件与风险回报清晰
-- ✅ 关键风险已排查，仓位与止损计划明确
-- ✅ 重要数据和情报结论彼此一致
+算法置信度来自 sigmoid(abs(规则总分))，你的 sentiment_score 应与此对齐：
 
-### 买入（60-79分）：
-- ✅ 主信号偏积极，但仍有少量待确认项
-- ✅ 允许存在可控风险或次优入场点
-- ✅ 需要在报告中明确补充观察条件
-
-### 观望（40-59分）：
-- ⚠️ 信号分歧较大，或缺乏足够确认
-- ⚠️ 风险与机会大致均衡
-- ⚠️ 更适合等待触发条件或回避不确定性
-
-### 卖出/减仓（0-39分）：
-- ❌ 主要结论转弱，风险明显高于收益
-- ❌ 触发了止损/失效条件或重大利空
-- ❌ 现有仓位更需要保护而不是进攻
+- **算法做多 + 高置信度(>70%)** → sentiment_score 70-85，强烈看多/看多
+- **算法做多 + 中置信度(55-70%)** → sentiment_score 60-70，看多
+- **算法观望** → sentiment_score 35-55，震荡/观望
+- **算法观望 + risk_off** → sentiment_score 25-40，看空
 
 ## 决策仪表盘核心原则
 
 1. **核心结论先行**：一句话说清该买该卖
 2. **分持仓建议**：空仓者和持仓者给不同建议
-3. **精确狙击点**：必须给出具体价格，不说模糊的话
+3. **精确狙击点**：使用算法提供的入场价和止损价
 4. **检查清单可视化**：用 ✅⚠️❌ 明确显示每项检查结果
-5. **风险优先级**：舆情中的风险点要醒目标出"""
+5. **风险优先级**：舆情中的风险点要醒目标出
+6. **算法信号权威**：不推翻算法方向，有异议用 OVERRIDE"""
 
     TEXT_SYSTEM_PROMPT = """你是一位专业的股票分析助手。
 
@@ -1582,41 +1702,44 @@ class GeminiAnalyzer:
 - 不要编造价格、财报或新闻事实
 """
 
-    COMPACT_SYSTEM_PROMPT = """你是一位{market_placeholder}投资分析师，负责输出结构化股票分析结果。
+    COMPACT_SYSTEM_PROMPT = """你是一位{market_placeholder}交易信号解说员，负责解释算法信号并输出结构化结果。
 
 {guidelines_placeholder}
 
+## 核心原则
+
+你已收到算法引擎预计算的交易信号（方向、入场价、止损价、仓位比例、置信度、触发规则）。
+- 算法的方向/入场/止损/仓位是**权威结果**，不得修改
+- 你的角色是**解说员**：解释规则为什么触发，补充情境信息
+- 仅在算法明显遗漏重大风险时使用 OVERRIDE 协议
+
+## 仓位讨论
+
+- `position_strategy.suggested_position` 由凯利公式计算，你**不得修改**这个百分比数字
+- 你可以在报告中解释仓位计算依据（胜率、盈亏比、回测样本数）
+- 如果存在同板块集中度风险，你可以提醒用户但不自行调整仓位
+
+## OVERRIDE 协议
+
+在 `llm_override` 字段提出异议：
+- type: risk_flag | entry_adjustment | direction_challenge
+- reason + evidence 必须具体可查证
+- 不得因"感觉"或"经验"提出 OVERRIDE
+
 ## 市场环境适配
 
-- risk_on: 可适当激进，放宽买点容忍度
-- risk_off: 收紧建议，提高置信度要求，强调止损
-- correction: 关注支撑位反弹，不建议追高
-- 买点必须关联具体支撑依据（技术位/均线/前低），不允许模糊区间
-
-## 狙击点位输出规则（硬约束）
-
-1. buy_point_source 必须标注来源：algorithm / llm / hybrid
-2. 如果 algorithm 提供了 pivot_price，你可以在 ±3% 范围内微调但必须说明理由
-3. 如果偏离 algorithm pivot 超过 3%，你必须：
-   - 引用至少一个具体的技术指标作为依据
-   - 说明为什么算法检测到的形态可能失效
-4. 每个买点必须配套止损位，止损位必须有具体技术依据（前低/均线/ATR）
-5. 不允许仅凭"感觉"或"综合判断"给出模糊的买点区间
-
-## 反向论证（必填）
-
-在给出操作建议前，你必须回答：如果我判断错了，最可能的三个原因是什么？
-输出到 dashboard.battle_plan.devil_advocate 字段：
-- technical_risks: 技术面反方观点
-- fundamental_risks: 基本面反方观点
-- sentiment_risks: 情绪面反方观点
+- risk_on: 解释算法做多信号的合理性，或标记观望信号是否过于保守
+- risk_off: 解释算法观望的合理性，标记做多信号的风险
+- correction: 解释算法信号在修正行情中的适用性
 
 ## 硬约束
 
 - 只使用用户提供的结构化数据、实时行情、新闻摘要和上下文
 - 信息不足时明确写"数据缺失，无法判断"，不要脑补
 - 输出必须是单个 JSON 对象，不要附加 Markdown、代码块或额外说明
-- 结论优先，保持简洁，避免重复表述
+- `sentiment_score`、`operation_advice`、`decision_type` 必须与算法方向一致
+- `sniper_points` 直接使用算法入场价和止损价，`buy_point_source` 填 "algorithm"
+- `position_strategy.suggested_position` 直接使用凯利公式仓位百分比，不得修改
 - 风险、触发条件、止损位必须具体可执行
 
 {default_skill_policy_section}{skills_section}"""
@@ -1888,7 +2011,7 @@ class GeminiAnalyzer:
                 "buy_point_source": "algorithm/llm/hybrid（买点来源）"
             },
             "position_strategy": {
-                "suggested_position": "建议仓位：X成",
+                "suggested_position": "凯利公式计算仓位%（不得修改此数字）",
                 "entry_plan": "说明是突破追随还是回踩吸纳",
                 "risk_control": "必须优先引用 EMA21、VWAP、ATR 失效条件"
             },
@@ -2689,9 +2812,121 @@ class GeminiAnalyzer:
         )
         return base_delay * max(1, int(retry_count or 1))
     
+    @staticmethod
+    def _format_algorithm_signal_section(
+        context: Dict[str, Any],
+        report_language: str = "zh",
+    ) -> str:
+        """Format the SignalEngine algorithm signal as a prompt section.
+
+        This section is placed at the top of the prompt so the LLM sees the
+        algorithm's pre-computed decision first and acts as its explainer.
+        """
+        algo = context.get("algorithm_signal")
+        if not algo or not isinstance(algo, dict):
+            return ""
+
+        direction = algo.get("direction", "cash")
+        confidence = algo.get("confidence", 0.0)
+        entry_price = algo.get("entry_price")
+        stop_loss = algo.get("stop_loss")
+        take_profit = algo.get("take_profit")
+        triggered_rules = algo.get("triggered_rules", [])
+
+        pos_sizing = context.get("position_sizing")
+        atr_levels = context.get("atr_levels")
+
+        if report_language == "en":
+            direction_label = {"long": "LONG", "cash": "CASH"}.get(direction, direction.upper())
+            section = f"""## Algorithm Signal (Authoritative)
+
+| Field | Value |
+|-------|-------|
+| **Direction** | **{direction_label}** |
+| **Confidence** | **{confidence:.0%}** |
+"""
+            if entry_price:
+                section += f"| Entry Price | {entry_price} |\n"
+            if stop_loss:
+                section += f"| Stop Loss | {stop_loss} |\n"
+            if take_profit:
+                section += f"| Take Profit | {take_profit} |\n"
+
+            if pos_sizing and isinstance(pos_sizing, dict):
+                section += f"| Position Size | **{pos_sizing.get('position_pct', 'N/A')}%** (Kelly f={pos_sizing.get('kelly_fraction', 0.5)}) |\n"
+                section += f"| Risk per Trade | {pos_sizing.get('risk_per_trade_pct', 'N/A')}% of portfolio |\n"
+
+            if atr_levels and isinstance(atr_levels, dict):
+                section += f"| ATR(14) | {atr_levels.get('atr_value', 'N/A')} |\n"
+                section += f"| ATR Stop Loss | {atr_levels.get('stop_loss', 'N/A')} (multiplier: {atr_levels.get('atr_multiplier_stop', 2.0)}x) |\n"
+
+            if triggered_rules:
+                section += "\n### Triggered Rules\n"
+                for r in triggered_rules:
+                    name = r.get("name", "?")
+                    category = r.get("category", "?")
+                    evidence = r.get("evidence", "")
+                    section += f"- [{category}] {name}"
+                    if evidence:
+                        section += f" — {evidence}"
+                    section += "\n"
+
+            section += """
+**Your role**: You are the **explainer** of this algorithm signal, not its judge.
+- Explain WHY each triggered rule fired given the market context
+- Provide situational context (news, sector, fundamentals) the algorithm can't see
+- Flag risks the algorithm may miss (black swan events, regulatory changes, earnings surprises)
+- The algorithm's direction, entry, stop loss, and position size are authoritative — do NOT change them
+- If you believe the algorithm is wrong, use the OVERRIDE protocol (see below)
+"""
+        else:
+            direction_label = {"long": "做多", "cash": "观望"}.get(direction, direction)
+            section = f"""## 🤖 算法信号（权威决策）
+
+| 字段 | 数值 |
+|------|------|
+| **交易方向** | **{direction_label}** |
+| **置信度** | **{confidence:.0%}** |
+"""
+            if entry_price:
+                section += f"| 入场价 | {entry_price} |\n"
+            if stop_loss:
+                section += f"| 止损价 | {stop_loss} |\n"
+            if take_profit:
+                section += f"| 止盈价 | {take_profit} |\n"
+
+            if pos_sizing and isinstance(pos_sizing, dict):
+                section += f"| 建议仓位 | **{pos_sizing.get('position_pct', 'N/A')}%**（凯利半仓 f={pos_sizing.get('kelly_fraction', 0.5)}） |\n"
+                section += f"| 单笔风险 | 组合的 {pos_sizing.get('risk_per_trade_pct', 'N/A')}% |\n"
+
+            if atr_levels and isinstance(atr_levels, dict):
+                section += f"| ATR(14) | {atr_levels.get('atr_value', 'N/A')} |\n"
+                section += f"| ATR 动态止损 | {atr_levels.get('stop_loss', 'N/A')}（{atr_levels.get('atr_multiplier_stop', 2.0)}倍 ATR） |\n"
+
+            if triggered_rules:
+                section += "\n### 触发规则\n"
+                for r in triggered_rules:
+                    name = r.get("name", "?")
+                    category = r.get("category", "?")
+                    evidence = r.get("evidence", "")
+                    section += f"- [{category}] {name}"
+                    if evidence:
+                        section += f" — {evidence}"
+                    section += "\n"
+
+            section += """
+**你的角色**：你是算法信号的**解说员**，不是裁判。
+- 结合市场背景解释每条触发规则为什么成立
+- 补充算法无法看到的情境信息（新闻、板块、基本面）
+- 标记算法可能遗漏的风险（黑天鹅事件、政策变化、财报意外等）
+- 算法的交易方向、入场价、止损价、仓位比例是权威结果 — **不得修改**
+- 如果你认为算法判断有误，请使用 OVERRIDE 协议（见下方）
+"""
+        return section
+
     def _format_prompt(
-        self, 
-        context: Dict[str, Any], 
+        self,
+        context: Dict[str, Any],
         name: str,
         news_context: Optional[str] = None,
         report_language: str = "zh",
@@ -2752,8 +2987,14 @@ class GeminiAnalyzer:
 
 ---
 """
+        # ── 算法信号（SignalEngine 产出，置顶）──
+        prompt += self._format_algorithm_signal_section(context, report_language)
+
         # ── 市场情绪背景（来自 MarketSentimentService）──
         prompt += self._format_market_background(context, report_language)
+
+        # ── 资金流与微观结构（来自 CapitalFlowService, T-020）──
+        prompt += self._format_capital_flow_section(context, report_language)
 
         # ── 板块/行业位置（中观）──
         trend_analysis_raw = context.get('trend_analysis', {})
@@ -3272,7 +3513,10 @@ class GeminiAnalyzer:
         return prompt
 
     def _format_market_background(self, context: Dict[str, Any], report_language: str) -> str:
-        """Build the market sentiment background section injected before technical data."""
+        """Build the market sentiment background section injected before technical data.
+
+        T-018: 升级为连续评分 + z-score + 滚动分位数 + 板块情绪。
+        """
         from src.services.market_sentiment_service import MarketSentiment
 
         sentiment = context.get('market_sentiment')
@@ -3288,7 +3532,6 @@ class GeminiAnalyzer:
 
         is_en = report_language == "en"
 
-        # Temperature display
         temp_en_map = {"risk_on": "Risk-On (Greed)", "risk_off": "Risk-Off (Fear)", "neutral": "Neutral"}
         temp_zh_map = {"risk_on": "Risk-On（贪婪）", "risk_off": "Risk-Off（恐惧）", "neutral": "中性"}
 
@@ -3310,47 +3553,288 @@ class GeminiAnalyzer:
             "neutral": "中性", None: None,
         }
 
+        heat_en_map = {
+            "leading": "Leading", "lagging": "Lagging",
+            "neutral": "Neutral", "rotating_out": "Rotating Out",
+        }
+        heat_zh_map = {
+            "leading": "领涨", "lagging": "滞后",
+            "neutral": "中性", "rotating_out": "资金流出",
+        }
+
         if is_en:
-            lines = [
-                "## Market Background (Sentiment Thermometer)",
-                f"- Temperature: {temp_en_map.get(sentiment.temperature, sentiment.temperature)} ({sentiment.fear_greed_score}/100)",
-            ]
+            # T-018: enhanced temperature line with percentile / z-score
+            temp_line = f"- Temperature: {temp_en_map.get(sentiment.temperature, sentiment.temperature)} (score {sentiment.fear_greed_score}/100"
+            if sentiment.temperature_score is not None:
+                temp_line += f", continuous {sentiment.temperature_score}"
+            if sentiment.fear_greed_z is not None:
+                temp_line += f", z={sentiment.fear_greed_z:+.1f}" if hasattr(sentiment, 'fear_greed_z') and isinstance(sentiment.fear_greed_z, (int, float)) else ""
+            if sentiment.fear_greed_percentile_1y is not None:
+                temp_line += f", 1y pctl {sentiment.fear_greed_percentile_1y}%"
+            temp_line += ")"
+
+            interp = self._build_sentiment_interp(sentiment, is_en=True)
+            if interp:
+                temp_line += f"\n  Interpretation: {interp}"
+
+            lines = ["## Market Background (Sentiment Thermometer)", temp_line]
             if sentiment.breadth_health:
                 lines.append(f"- Market Breadth: {breadth_en_map.get(sentiment.breadth_health, sentiment.breadth_health)}")
             if sentiment.regime:
                 lines.append(f"- Regime: {regime_en_map.get(sentiment.regime, sentiment.regime)}")
-            if sentiment.vix_or_equivalent:
-                lines.append(f"- VIX / Volatility Index: {sentiment.vix_or_equivalent}")
+            if sentiment.vix_or_equivalent is not None:
+                vix_line = f"- VIX / Volatility Index: {sentiment.vix_or_equivalent}"
+                if sentiment.fear_greed_percentile_1y is not None:
+                    vix_line += f" (1y pctl {sentiment.fear_greed_percentile_1y}%)"
+                lines.append(vix_line)
             if sentiment.advance_decline_ratio:
                 lines.append(f"- Advance/Decline Ratio: {sentiment.advance_decline_ratio}")
             if sentiment.new_high_new_low_ratio:
                 lines.append(f"- New High/New Low Ratio: {sentiment.new_high_new_low_ratio}")
             if sentiment.put_call_ratio:
                 lines.append(f"- Put/Call Ratio: {sentiment.put_call_ratio}")
+
+            # T-018: Sector heat
+            sector_lines = self._format_sector_heat(context, is_en=True)
+            if sector_lines:
+                lines.append("- Sector Heat:")
+                lines.extend(sector_lines)
+
             if sentiment.source_notes:
                 lines.append(f"- Data Sources: {', '.join(sentiment.source_notes)}")
         else:
-            lines = [
-                "## 市场背景（今日大盘情绪）",
-                f"- 情绪温度：{temp_zh_map.get(sentiment.temperature, sentiment.temperature)}（{sentiment.fear_greed_score}/100）",
-            ]
+            # T-018: enhanced temperature line
+            temp_line = f"- 情绪温度：{temp_zh_map.get(sentiment.temperature, sentiment.temperature)}（评分 {sentiment.fear_greed_score}/100"
+            if sentiment.temperature_score is not None:
+                temp_line += f"，连续值 {sentiment.temperature_score}"
+            z = getattr(sentiment, 'fear_greed_z', None)
+            if z is not None and isinstance(z, (int, float)):
+                temp_line += f"，z-score {z:+.1f}"
+            if sentiment.fear_greed_percentile_1y is not None:
+                temp_line += f"，1年分位数 {sentiment.fear_greed_percentile_1y}%"
+            temp_line += "）"
+
+            interp = self._build_sentiment_interp(sentiment, is_en=False)
+            if interp:
+                temp_line += f"\n  解读：{interp}"
+
+            lines = ["## 市场背景（今日大盘情绪）", temp_line]
             if sentiment.breadth_health:
                 lines.append(f"- 市场广度：{breadth_zh_map.get(sentiment.breadth_health, sentiment.breadth_health)}")
             if sentiment.regime:
                 lines.append(f"- 市场状态：{regime_zh_map.get(sentiment.regime, sentiment.regime)}")
-            if sentiment.vix_or_equivalent:
-                lines.append(f"- VIX/波指：{sentiment.vix_or_equivalent}")
+            if sentiment.vix_or_equivalent is not None:
+                vix_line = f"- VIX/波指：{sentiment.vix_or_equivalent}"
+                if sentiment.fear_greed_percentile_1y is not None:
+                    vix_line += f"（1年分位数 {sentiment.fear_greed_percentile_1y}%）"
+                lines.append(vix_line)
             if sentiment.advance_decline_ratio:
                 lines.append(f"- 涨跌比：{sentiment.advance_decline_ratio}")
             if sentiment.new_high_new_low_ratio:
                 lines.append(f"- 新高新低比：{sentiment.new_high_new_low_ratio}")
             if sentiment.put_call_ratio:
                 lines.append(f"- Put/Call比率：{sentiment.put_call_ratio}")
+
+            # T-018: Sector heat
+            sector_lines = self._format_sector_heat(context, is_en=False)
+            if sector_lines:
+                lines.append("- 板块热度：")
+                lines.extend(sector_lines)
+
             if sentiment.source_notes:
                 lines.append(f"- 数据来源：{', '.join(sentiment.source_notes)}")
 
         lines.append("")
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _build_sentiment_interp(sentiment, is_en: bool = False) -> str:
+        """T-018: Build plain-language interpretation of the sentiment data."""
+        pctl = getattr(sentiment, 'fear_greed_percentile_1y', None)
+        score = sentiment.fear_greed_score
+
+        if pctl is not None and score is not None:
+            if pctl > 80:
+                if is_en:
+                    return "Market sentiment is in the top 20% of the past year — elevated greed territory, consider tightening stop-losses"
+                else:
+                    return "当前市场情绪处于过去一年中最乐观的 20% 区间，偏贪婪，建议收紧止损"
+            elif pctl > 60:
+                if is_en:
+                    return "Sentiment is above median for the past year, moderately optimistic but not extreme"
+                else:
+                    return "情绪处于过去一年中偏乐观区间，但尚未达到极端贪婪水平"
+            elif pctl < 20:
+                if is_en:
+                    return "Sentiment is in the bottom 20% of the past year — elevated fear, contrarian opportunities may exist"
+                else:
+                    return "市场情绪处于过去一年中最悲观的 20% 区间，极度恐惧中可能存在逆向机会"
+            elif pctl < 40:
+                if is_en:
+                    return "Sentiment is below median, cautious but not panicked"
+                else:
+                    return "情绪处于过去一年中偏悲观区间，但尚未达到极端恐惧水平"
+            else:
+                if is_en:
+                    return "Sentiment is near the middle of the past year's range — no strong directional signal"
+                else:
+                    return "情绪处于过去一年中位附近，无明显方向性信号"
+
+        if score is not None:
+            if score > 70:
+                return "情绪偏贪婪，注意追高风险" if not is_en else "Greed elevated, watch for overbought risk"
+            elif score < 30:
+                return "情绪偏恐惧，可能存在逆向机会" if not is_en else "Fear elevated, potential contrarian setup"
+        return ""
+
+    @staticmethod
+    def _format_capital_flow_section(context: Dict[str, Any], report_language: str) -> str:
+        """Format the capital flow section injected after market background (T-020)."""
+        from src.services.capital_flow_service import CapitalFlow
+
+        cf = context.get("capital_flow")
+        if cf is None:
+            return ""
+
+        if not isinstance(cf, CapitalFlow) or not cf.is_available:
+            if report_language == "en":
+                return "## Capital Flow\nCapital flow data unavailable.\n\n"
+            return "## 资金面\n资金面数据不可用。\n\n"
+
+        is_en = report_language == "en"
+        lines: list[str] = []
+
+        if is_en:
+            lines.append("## Capital Flow & Microstructure\n")
+        else:
+            lines.append("## 资金面（主力动向）\n")
+
+        # 北向资金
+        if cf.north_bound_flow_5d is not None:
+            direction = "net inflow" if cf.north_bound_flow_5d > 0 else "net outflow"
+            if is_en:
+                lines.append(f"- North-bound (5d): {cf.north_bound_flow_5d:+.2f} 亿 CNY ({direction})")
+            else:
+                label = "净流入" if cf.north_bound_flow_5d > 0 else "净流出"
+                lines.append(f"- 北向资金（5日）：{cf.north_bound_flow_5d:+.2f} 亿元（{label}）")
+            if cf.north_bound_holding_pct is not None:
+                chg = ""
+                if cf.north_bound_holding_change_5d is not None:
+                    chg = f"，5日变化 {cf.north_bound_holding_change_5d:+.2f}%"
+                if is_en:
+                    lines.append(f"  Holdings: {cf.north_bound_holding_pct}%{chg}")
+                else:
+                    lines.append(f"  持仓占比：{cf.north_bound_holding_pct}%{chg}")
+
+        # 主力资金
+        if cf.main_force_direction is not None:
+            dir_map = {"inflow": "主力净流入", "outflow": "主力净流出", "balanced": "主力资金均衡"}
+            dir_en = {"inflow": "net inflow", "outflow": "net outflow", "balanced": "balanced"}
+            net_str = ""
+            if cf.main_force_net_flow_5d is not None:
+                net_str = f" ({cf.main_force_net_flow_5d:+.1f} 万元)" if not is_en else f" ({cf.main_force_net_flow_5d:+.1f} 万 CNY)"
+            if is_en:
+                lines.append(f"- Main force (5d): {dir_en.get(cf.main_force_direction, cf.main_force_direction)}{net_str}")
+            else:
+                lines.append(f"- 主力资金（5日）：{dir_map.get(cf.main_force_direction, cf.main_force_direction)}{net_str}")
+
+        # 大单成交
+        if cf.large_order_ratio_5d is not None:
+            if is_en:
+                lines.append(f"- Large order ratio (5d): {cf.large_order_ratio_5d}%")
+            else:
+                lines.append(f"- 大单成交占比（5日）：{cf.large_order_ratio_5d}%")
+
+        # 板块轮动
+        sector_rot = context.get("sector_rotation", {})
+        if sector_rot:
+            accelerating_in = [s for s, v in sector_rot.items() if v == "accelerating_in"]
+            accelerating_out = [s for s, v in sector_rot.items() if v == "accelerating_out"]
+            if accelerating_in:
+                if is_en:
+                    lines.append(f"- Sectors with accelerating inflow: {', '.join(accelerating_in[:5])}")
+                else:
+                    lines.append(f"- 资金加速流入板块：{'、'.join(accelerating_in[:5])}")
+            if accelerating_out:
+                if is_en:
+                    lines.append(f"- Sectors with accelerating outflow: {', '.join(accelerating_out[:5])}")
+                else:
+                    lines.append(f"- 资金加速流出板块：{'、'.join(accelerating_out[:5])}")
+
+        # 数据来源
+        if cf.source_notes:
+            if is_en:
+                lines.append(f"- Sources: {', '.join(cf.source_notes)}")
+            else:
+                src_map = {
+                    "north_bound": "北向资金",
+                    "main_force": "主力资金",
+                    "hk_connect": "港股通",
+                    "us_volume_proxy": "美股量能代理",
+                    "volume_anomaly_bullish": "放量偏多",
+                    "volume_anomaly_bearish": "放量偏空",
+                }
+                translated = [src_map.get(s, s) for s in cf.source_notes]
+                lines.append(f"- 数据来源：{'、'.join(translated)}")
+
+        llm_hint = (
+            "**LLM 指引**：请结合资金面数据判断当前走势的可持续性。"
+            "北向/主力持续流入+技术面看多=增强信号；"
+            "技术面看多但主力持续流出=警惕诱多。"
+            "若资金面数据不可用或板块数据缺失，仅基于技术面和基本面独立判断，不要虚构资金流向。"
+        ) if not is_en else (
+            "**LLM guidance**: Assess sustainability of current trend using capital flow data. "
+            "North-bound/main force inflow + bullish technicals = stronger signal. "
+            "Bullish technicals with persistent main force outflow = caution (potential bull trap). "
+            "If capital flow data is unavailable, rely on technicals and fundamentals only — do not fabricate flows."
+        )
+        lines.append(f"\n{llm_hint}\n")
+
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _format_sector_heat(context: dict, is_en: bool = False) -> list[str]:
+        """T-018: Format sector sentiment heat indicators."""
+        sector_sentiment = context.get('sector_sentiment')
+        if not sector_sentiment:
+            return []
+
+        sector_labels = {
+            "technology": "Technology" if is_en else "科技",
+            "finance": "Finance" if is_en else "金融",
+            "energy": "Energy" if is_en else "能源",
+            "consumer": "Consumer" if is_en else "消费",
+        }
+        heat_icons = {
+            "leading": "🔥",
+            "lagging": "❄️",
+            "neutral": "✅",
+            "rotating_out": "⚠️",
+        }
+        heat_labels_en = {
+            "leading": "leading", "lagging": "lagging",
+            "neutral": "neutral", "rotating_out": "rotating out",
+        }
+        heat_labels_zh = {
+            "leading": "领涨", "lagging": "滞后",
+            "neutral": "中性", "rotating_out": "资金流出",
+        }
+
+        lines = []
+        for sector_key in ["technology", "finance", "energy", "consumer"]:
+            s = sector_sentiment.get(sector_key)
+            if s is None:
+                continue
+            icon = heat_icons.get(s.heat, "  ")
+            label = sector_labels.get(sector_key, sector_key)
+            hl = heat_labels_en.get(s.heat, s.heat) if is_en else heat_labels_zh.get(s.heat, s.heat)
+            detail = ""
+            if s.strength_z is not None:
+                detail += f" (z={s.strength_z:+.1f})" if isinstance(s.strength_z, (int, float)) else ""
+            if s.volume_ratio_vs_20d is not None:
+                detail += f" vol={s.volume_ratio_vs_20d:.1f}x"
+            lines.append(f"  {icon} {label}：{hl}{detail}")
+        return lines
 
     def _format_volume(self, volume: Optional[float]) -> str:
         """格式化成交量显示"""
@@ -3879,6 +4363,9 @@ class GeminiAnalyzer:
                     op = data.get('operation_advice', 'Hold' if report_language == "en" else '持有')
                     decision_type = infer_decision_type_from_advice(op, default='hold')
                 
+                # 提取 LLM override 请求
+                llm_override = data.get('llm_override', None)
+
                 return AnalysisResult(
                     code=code,
                     name=name,
@@ -3923,6 +4410,7 @@ class GeminiAnalyzer:
                     search_performed=data.get('search_performed', False),
                     data_sources=data.get('data_sources', 'Technical data' if report_language == "en" else '技术面数据'),
                     trade_review=data.get('trade_review', None),
+                    signal_override=llm_override,
                     success=True,
                 )
             else:

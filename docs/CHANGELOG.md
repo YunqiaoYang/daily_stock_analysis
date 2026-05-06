@@ -11,13 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
+- [新功能] T-021 M6 Gate 0：交易逻辑硬约束收口 — 算法信号运行时权威（alignment layer 强制对齐 LLM 输出到算法方向/入场/止损）、v2 P&L 回测设为默认引擎版本、凯利输入修正为 avg_win_pct/avg_loss_pct（不再使用总体均值）、T-022 前置数据覆盖审计钩子；新增 14 个 alignment 测试 + 2 个 position_sizer 测试
+- [文档] 细化 M6 后续任务与治理约束：`docs/TASKS.md` 拆分 Gate 0/1/2（算法信号硬约束、样本外验证、决策核与组合风险监测），`AGENTS.md` 与 backend instructions 补充交易逻辑工业化硬规则，`docs/ROADMAP.md` 同步下一步优先级。
+- [文档] TASKS.md 严格清理：删除 M0-M6 已交付条目（T-000~T-020），仅保留 T-021 + B-002/003/004 + 架构 critique 残余差距，新增 B-005/006/007 backlog；ROADMAP.md 同步修正 M1~M6 里程碑状态并新增 M7
+- [修复] 修复 M6 信号/回测/情绪路径回归：恢复 `CLAUDE.md` 治理软链、为既有 SQLite 库补齐新增 ORM 列、SignalEngine 兼容趋势字段别名并应用配置权重、v2 回测使用分析日+次日入场且按市场选择成本模型、历史列表恢复多代码筛选、情绪分位数按贪婪方向暴露并修正 Web 枚举展示。
 - [文档] 新增 `docs/architecture-critique.md`：系统性架构尖锐评价，覆盖回测框架、LLM 角色、情绪温度计、仓位管理等 8 个维度
-- [文档] 规划 M6 里程碑（交易逻辑工业化）：T-016 回测 P&L 重写 / T-017 LLM 角色降级 / T-018 情绪分位数升级 / T-019 凯利仓位 + ATR 止损 / T-020 资金流数据接入 / T-021 样本外对比
+- [新功能] T-020 M6 P2：资金流与微观结构数据接入（新增 `capital_flow_service.py` CapitalFlowService 服务，支持北向资金/主力资金流/大单成交占比数据采集；新增板块资金轮动追踪（accelerating_in/out）；`analysis_config.yaml` 新增 capital_flow 配置段；pipeline 集成资金流数据注入 enhanced_context；analyzer prompt 新增资金面段；配置门控+数据源失败降级不阻断主流程）
+- [新功能] T-019 M6 P1：仓位管理系统 — 凯利公式 + ATR 动态止损（新增 `position_sizer.py` PositionSizer 服务，支持凯利公式仓位计算、ATR 动态止损止盈、组合相关性/集中度检查、回测数据冷启动平滑混合；`report_schema.py` 新增 atr_value/atr_stop_loss/kelly_position_pct 等 6 个可选字段；`analysis_config.yaml` 新增 position_sizing 配置段；pipeline 集成 ATR 止损+凯利仓位注入算法信号；prompt 新增仓位解读段约束 LLM 不得修改算法仓位）
+- [新功能] T-016 M6 P0：重写回测框架，以真实 P&L 模拟替代关键字方向推断（新增 `pnl_simulator.py` TradeSimulator 引擎，支持次日开盘入场/止损止盈/多市场费用建模；`backtest_engine.py` 新增 v2 方法；`backtest_service.py` 新增 v1/v2 路由；ORM 追加净收益率/最大回撤/夏普比率等字段）
 - [文档] T-015 回测对比验证被 M6 T-021 吸收（旧回测框架存在方法论缺陷）
 - [测试] 补齐 AI 配置页与 task_queue 的 LLM 运行时清理/同步回归证据：恢复渠道模型时保留 fallback、编辑模型列表期间不静默清空运行时选择，渠道无可用模型时清理失效 runtime 引用，并覆盖 legacy key 与 `cohere/*`、`google/*`、`xai/*` 直连 provider 保留语义；验收项明确包含 `tests/test_task_queue_config_sync.py`。
 - [新功能] 自定义 Webhook 支持 `CUSTOM_WEBHOOK_BODY_TEMPLATE` JSON body 模板，便于适配 AstrBot、NapCat 和自建推送服务。
 - [新功能] 大盘复盘结构化区块新增大盘红绿灯结论，基于盘面温度输出 green/yellow/red、核心原因和操作建议。
 - [修复] 统一持仓快照输出现价/市值/浮盈亏/收益率与价格元信息，并为 LLM 渠道测试补充结构化诊断与设置页排障提示。
+- [新功能] Web 首页新增市场情绪温度计（体温/F&G/广度/阶段），报告页新增买点来源标签与反向论证折叠区 (T-014)
 - [文档] 补充 LLM 渠道编辑器的官方来源、依赖兼容窗口、保存时的运行时模型清理规则，以及旧配置回退路径说明。
 - [文档] 为 `cohere/*`、`google/*`、`xai/*` 直连语义补充官方 provider/model 说明、`litellm>=1.80.10,<1.82.7` 兼容依据引用，并明确示例模型名仅为配置保留行为说明而非可用性背书。
 - [改进] Bot `/status` 展示统一 LLM 主模型、Agent 模型、渠道模式、YAML 配置和更多通知渠道状态。
@@ -35,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] Web LLM 渠道编辑器展示 provider 能力标签、官方来源链接和配置注意事项提示；这些标签仅用于配置参考，不代表运行时能力已验证通过。
 - [新功能] 支持 `ANSPIRE_API_KEYS` 默认接入 Anspire OpenAI-compatible 大模型网关，并在 LLM 渠道编辑器补充 Anspire Open 预设。
 
+- [新功能] T-017 M6 P0：LLM 角色降级 — SignalEngine 算法决策 + LLM 解说员（新增 15 条规则 scorecard 模型替代 LLM 交易决策，LLM 降级为信号解说员；OVERRIDE 协议允许 LLM 提出有证据的覆盖请求但不可推翻算法信号；ADX_CHOPPY 震荡市修饰符折半趋势规则权重；sigmoid 置信度计算；市场感知规则 A 股用 MA / 美股用 EMA + Ichimoku；算法信号注入 prompt 最前段作为权威结果）
 - [文档] TASKS.md 新增 M5 分析信号增强专项计划（P0 市场情绪温度计 / P1 形态识别买点计算 / P2 ADX+OBV+Ichimoku / P3 LLM Prompt 优化），AGENTS.md 追加对应治理约束，并修正 Markdown 报告中长仓止损触发方向被反向判断的问题。
 - [修复] 历史详情与完整 Markdown 报告现在会在狙击点位缺失时复用 dashboard 价格位置数据补齐买点、止损、止盈、理由和仓位策略，并把传递到后续 API/报告的数据统一收敛到两位小数。
 - [改进] 回测结果新增 Skill 归因、状态/结果/Skill 筛选、数据补全诊断与真实 Skill 汇总；`BACKTEST_ENABLED` 与 `BACKTEST_AUTO_RUN` 的配置语义也拆分为功能开关和每日自动运行开关。

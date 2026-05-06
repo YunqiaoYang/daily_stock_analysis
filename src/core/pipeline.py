@@ -37,6 +37,8 @@ from src.analyzer import (
     fill_enhanced_indicators_if_needed,
     fill_chan_theory_if_needed,
 )
+from src.services.signal_engine import SignalEngine, SignalContext
+from src.services.position_sizer import PositionSizer, ATRLevels
 from src.data.stock_mapping import STOCK_NAME_MAP
 from src.notification import NotificationService, NotificationChannel
 from src.report_language import (
@@ -70,6 +72,7 @@ from src.core.runtime_factory import (
     build_notification_service,
     build_search_service,
     build_social_sentiment_service,
+    build_capital_flow_service,
 )
 from src.utils.analysis_output import round_numeric_payload
 
@@ -116,7 +119,7 @@ class StockAnalysisPipeline:
             max_workers: 最大并发线程数（可选，默认从配置读取）
         """
         self.config = config or get_config()
-        self.max_workers = max_workers or self.config.max_workers
+        self.max_workers = max_workers or getattr(self.config, "max_workers", 3)
         self.source_message = source_message
         self.query_id = query_id
         self.query_source = self._resolve_query_source(query_source)
@@ -177,9 +180,69 @@ class StockAnalysisPipeline:
         if self.market_sentiment_service is not None and self.market_sentiment_service.enabled:
             logger.info("Market sentiment service enabled (market temperature + breadth + regime)")
 
+        # T-018: 初始化板块情绪服务
+        self.sector_sentiment_service = None
+        if self.market_sentiment_service is not None and self.market_sentiment_service.sector_sentiment_enabled:
+            from src.core.runtime_factory import build_sector_sentiment_service
+            self.sector_sentiment_service = build_sector_sentiment_service(self.config)
+            if self.sector_sentiment_service is not None and self.sector_sentiment_service.enabled:
+                logger.info("Sector sentiment service enabled (technology / finance / energy / consumer)")
+
         # 初始化形态检测器
         self.pattern_detector = pattern_detector or PatternDetector()
         logger.info("Pattern detector enabled (cup_with_handle / double_bottom / flat_base)")
+
+        # 初始化算法信号引擎 (T-017)
+        self.signal_engine = self._init_signal_engine()
+
+        # 初始化仓位管理系统 (T-019)
+        self.position_sizer = self._init_position_sizer()
+
+        # 初始化资金流服务 (T-020)
+        self.capital_flow_service = self._init_capital_flow_service()
+
+    @staticmethod
+    def _init_signal_engine() -> Optional[SignalEngine]:
+        """Initialize SignalEngine with config gating; return None on failure."""
+        try:
+            from src.analysis_config import load_signal_engine_config
+            se_config = load_signal_engine_config()
+            if not se_config.enabled:
+                logger.info("SignalEngine disabled via config — LLM decision mode active")
+                return None
+            return SignalEngine(se_config)
+        except Exception:
+            logger.warning("SignalEngine init failed, falling back to LLM mode", exc_info=True)
+            return None
+
+    @staticmethod
+    def _init_position_sizer() -> Optional[PositionSizer]:
+        """Initialize PositionSizer with config gating; return None on failure."""
+        try:
+            from src.analysis_config import load_position_sizer_config
+            ps_config = load_position_sizer_config()
+            if not ps_config.enabled:
+                logger.info("PositionSizer disabled via config — LLM position sizing active")
+                return None
+            return PositionSizer(ps_config)
+        except Exception:
+            logger.warning("PositionSizer init failed, falling back to LLM mode", exc_info=True)
+            return None
+
+    @staticmethod
+    def _init_capital_flow_service():
+        """Initialize CapitalFlowService with config gating; return None on failure."""
+        try:
+            from src.analysis_config import load_capital_flow_config
+            from src.services.capital_flow_service import CapitalFlowService
+            cf_config = load_capital_flow_config()
+            if not cf_config.enabled:
+                logger.info("CapitalFlowService disabled via config")
+                return None
+            return CapitalFlowService(cf_config)
+        except Exception:
+            logger.warning("CapitalFlowService init failed", exc_info=True)
+            return None
 
     def _emit_progress(self, progress: int, message: str) -> None:
         """Best-effort bridge from pipeline stages to task SSE progress."""
@@ -960,9 +1023,145 @@ class StockAnalysisPipeline:
             if market_sentiment is not None:
                 enhanced_context['market_sentiment'] = market_sentiment
 
+            # T-018: Attach sector sentiment for prompt injection
+            if self.sector_sentiment_service is not None and self.sector_sentiment_service.enabled:
+                try:
+                    _mkt = detect_market(code)
+                    sector_sentiment = self.sector_sentiment_service.get_sector_sentiment(_mkt)
+                    if sector_sentiment:
+                        enhanced_context['sector_sentiment'] = sector_sentiment
+                        logger.info(f"{stock_name}({code}) 板块情绪已获取")
+                except Exception as e:
+                    logger.warning(f"{stock_name}({code}) 板块情绪获取失败: {e}")
+
             # Attach detected patterns for prompt injection
             if patterns:
                 enhanced_context['detected_patterns'] = patterns
+
+            # Step 6.5: 算法信号引擎 (T-017) — 生成 TradeSignal 注入上下文
+            if self.signal_engine is not None:
+                try:
+                    from src.market_context import detect_market
+                    signal_ctx = SignalContext(
+                        code=code,
+                        market=detect_market(code),
+                        trend_analysis=trend_result.to_dict() if hasattr(trend_result, 'to_dict') else {},
+                        patterns=patterns,
+                        market_sentiment=market_sentiment,
+                        chip_data=fallback_chip_data,
+                        chan_result=chan_result.to_dict() if chan_result and hasattr(chan_result, 'to_dict') else None,
+                    )
+                    signal = self.signal_engine.generate_signal(code, signal_ctx)
+                    enhanced_context['algorithm_signal'] = {
+                        'direction': signal.direction,
+                        'confidence': signal.confidence,
+                        'entry_price': signal.entry_price,
+                        'stop_loss': signal.stop_loss,
+                        'take_profit': signal.take_profit,
+                        'signal_source': signal.signal_source,
+                        'triggered_rules': signal.triggered_rules or [],
+                    }
+                    logger.info(
+                        "%s(%s) SignalEngine: dir=%s conf=%.2f",
+                        stock_name, code, signal.direction, signal.confidence,
+                    )
+                except Exception as e:
+                    logger.warning("%s(%s) SignalEngine 调用失败，降级到 LLM 模式: %s", stock_name, code, e)
+
+            # Step 6.6: 仓位管理系统 (T-019) — ATR 止损 + 凯利仓位
+            if self.position_sizer is not None:
+                try:
+                    ps_cfg = self.position_sizer.config
+                    # ATR stop loss from daily OHLC data
+                    atr_levels: Optional[ATRLevels] = None
+                    if history_df is not None and not history_df.empty:
+                        required_cols = {"open", "high", "low", "close"}
+                        if required_cols.issubset(set(history_df.columns)):
+                            atr_levels = self.position_sizer.calculate_atr_stop_loss(
+                                history_df,
+                                atr_period=getattr(ps_cfg, "atr_period", 14),
+                                atr_multiplier=getattr(ps_cfg, "atr_stop_multiplier", 2.0),
+                            )
+
+                    # Kelly position sizing from backtest data
+                    from src.services.backtest_service import BacktestService
+                    bt_svc = BacktestService(self.db)
+                    bt_summary = bt_svc.get_stock_summary(code)
+                    kelly_inputs = PositionSizer.resolve_kelly_inputs(
+                        bt_summary,
+                        default_win_rate=getattr(ps_cfg, "default_win_rate", 0.50),
+                        default_avg_win_pct=getattr(ps_cfg, "default_avg_win_pct", 3.0),
+                        default_avg_loss_pct=getattr(ps_cfg, "default_avg_loss_pct", 2.0),
+                        min_samples=getattr(ps_cfg, "min_samples", 20),
+                    )
+                    current_price = enhanced_context.get("current_price") or 0
+                    if current_price == 0:
+                        realtime = enhanced_context.get("realtime", {})
+                        current_price = float(realtime.get("price", 0)) if isinstance(realtime, dict) else 0
+
+                    sizing = self.position_sizer.calculate_kelly_position(
+                        win_rate=kelly_inputs["win_rate"],
+                        avg_win_pct=kelly_inputs["avg_win_pct"],
+                        avg_loss_pct=kelly_inputs["avg_loss_pct"],
+                        current_price=current_price or 100.0,
+                        max_risk_per_trade_pct=getattr(ps_cfg, "max_risk_per_trade_pct", 2.0),
+                        kelly_fraction=getattr(ps_cfg, "kelly_fraction", 0.5),
+                        max_position_pct=getattr(ps_cfg, "max_position_pct", 25.0),
+                    )
+
+                    enhanced_context["position_sizing"] = {
+                        "position_pct": sizing.position_pct,
+                        "raw_kelly_pct": sizing.raw_kelly_pct,
+                        "kelly_fraction": sizing.kelly_fraction,
+                        "risk_per_trade_pct": sizing.risk_per_trade_pct,
+                        "max_shares": sizing.max_shares,
+                        "kelly_inputs": sizing.inputs,
+                        "sample_count": kelly_inputs.get("sample_count", 0),
+                        "blend_factor": kelly_inputs.get("blend_factor", 0.0),
+                    }
+
+                    if atr_levels is not None:
+                        enhanced_context["atr_levels"] = {
+                            "stop_loss": atr_levels.stop_loss,
+                            "take_profit": atr_levels.take_profit,
+                            "atr_value": atr_levels.atr_value,
+                            "atr_multiplier_stop": atr_levels.atr_multiplier_stop,
+                            "atr_multiplier_tp": atr_levels.atr_multiplier_tp,
+                            "swing_low": atr_levels.swing_low,
+                        }
+                        # Update algorithm_signal stop_loss with ATR-based value
+                        algo = enhanced_context.get("algorithm_signal")
+                        if algo and isinstance(algo, dict) and algo.get("direction") == "long":
+                            if algo.get("stop_loss") is None or atr_levels.stop_loss < algo["stop_loss"]:
+                                algo["stop_loss"] = atr_levels.stop_loss
+                                algo["take_profit"] = atr_levels.take_profit
+
+                    logger.info(
+                        "%s(%s) PositionSizer: pos=%.1f%% kelly_raw=%.1f%% atr=%.4s samples=%d",
+                        stock_name, code, sizing.position_pct, sizing.raw_kelly_pct,
+                        atr_levels.atr_value if atr_levels else "N/A",
+                        kelly_inputs.get("sample_count", 0),
+                    )
+                except Exception as e:
+                    logger.warning("%s(%s) PositionSizer 调用失败: %s", stock_name, code, e)
+
+            # Step 6.7: 资金流与微观结构数据 (T-020)
+            if self.capital_flow_service is not None and self.capital_flow_service.enabled:
+                try:
+                    _mkt = detect_market(code)
+                    capital_flow = self.capital_flow_service.get_capital_flow(code, _mkt)
+                    if capital_flow.is_available:
+                        enhanced_context["capital_flow"] = capital_flow
+                        logger.info(
+                            "%s(%s) 资金流: sources=%s",
+                            stock_name, code, capital_flow.source_notes,
+                        )
+                    if self.capital_flow_service._sector_rotation:
+                        sector_rot = self.capital_flow_service.get_sector_rotation(_mkt)
+                        if sector_rot:
+                            enhanced_context["sector_rotation"] = sector_rot
+                except Exception as e:
+                    logger.warning("%s(%s) 资金流数据获取失败: %s", stock_name, code, e)
 
             # Step 7: 调用 AI 分析（传入增强的上下文和新闻）
             llm_progress_state = {"last_progress": 64}
@@ -992,6 +1191,12 @@ class StockAnalysisPipeline:
                 realtime_data = enhanced_context.get('realtime', {})
                 result.current_price = realtime_data.get('price')
                 result.change_pct = realtime_data.get('change_pct')
+                algo_signal = enhanced_context.get('algorithm_signal')
+                if algo_signal:
+                    result.algorithm_signal = algo_signal
+                    # T-021: Enforce algorithm signal authority over LLM output
+                    from src.analyzer import align_result_with_algorithm
+                    result = align_result_with_algorithm(result, algo_signal)
                 self._attach_news_evidence_to_result(result, news_evidence_items)
 
             # Step 7.6: chip_structure fallback (Issue #589)

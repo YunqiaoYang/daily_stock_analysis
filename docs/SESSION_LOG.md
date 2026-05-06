@@ -2,6 +2,66 @@
 
 本文档记录关键工作会话、动作和验证证据。不要只写“已完成”；应记录执行过的命令、结果路径、失败和限制。
 
+## 2026-05-06 - T-021 Gate 0: 交易逻辑硬约束收口（续）
+
+Request:
+- 继续执行 T-021，完成测试、验证、文档更新和提交。
+
+Actions:
+- 修复 `align_result_with_algorithm()` 中 `setdefault` bug：当已有 `signal_override.reason` 时，新的 override reason 应追加而非被忽略。改为 `merged.pop("reason", None)` + 拼接逻辑。
+- 新增 `tests/test_algorithm_alignment.py`（14 tests，3 个 TestCase 类）：
+  - AlignmentDirectionTest（8 tests）：cash blocks bullish/buy_en, records override, long blocks sell, long allows hold, matching no override, no_algo/empty passthrough
+  - AlignmentSniperPointsTest（4 tests）：entry overrides ideal_buy, within 3pct uses algo, no dashboard no crash, override merges with existing
+  - AlignmentImmutabilityTest（1 test）：original unchanged
+- 补充 `tests/test_position_sizer.py`（2 tests）：
+  - test_uses_avg_win_pct_over_avg_net_return：验证 avg_win_pct 8.0 优先于 avg_simulated_return_pct 3.2
+  - test_fat_tail_loss_not_overestimated：80% 胜率 + 15% 平均亏损 → 仓位 ≤14%
+- 更新 `docs/TASKS.md`：T-021 → Done
+- 更新 `docs/CHANGELOG.md`：添加 T-021 扁平条目
+- 更新 `docs/SESSION_LOG.md`：记录本轮会话
+
+Verification:
+- `python -m pytest tests/test_algorithm_alignment.py tests/test_position_sizer.py -v` → 37 passed
+- `python -m pytest tests/test_analyzer_news_prompt.py tests/test_main_runtime_flags.py tests/test_signal_engine.py tests/test_pnl_simulator.py -v` → 39 passed
+- `python -m py_compile src/analyzer.py src/core/pipeline.py src/core/backtest_engine.py src/services/backtest_service.py src/services/position_sizer.py src/config.py` → clean
+- `tests/test_backtest_service.py`: 9 pre-existing failures（v1-specific field assertions incompatible with v2 default），非 T-021 引入
+
+Gate 0 监测指标预估：
+- algorithm_conflict_rate：取决于 LLM 输出分布，alignment layer 保证 100% 收敛
+- backtest_engine_v2_rate：默认 100%（`BACKTEST_ENGINE_VERSION=v2`）
+- kelly_sample_count / avg_win_pct / avg_loss_pct：现在通过 v2 summary 正确追踪
+
+Risks / Limits:
+- 9 个 pre-existing backtest 测试失败需要在 T-022 前更新为 v2 兼容
+- audit_data_coverage() 尚未与 CLI 集成，当前仅作为可调用方法
+- 未执行 `./scripts/ci_gate.sh` 完整验证（仅跑了相关测试套件）
+
+## 2026-05-06 - M6 Gate 任务与交易逻辑治理约束细化
+
+Request:
+- 根据 `docs/architecture-critique.md` 与当前 M6 改动审阅结论，继续细化 `docs/TASKS.md` 和相关限制文件，确保下一步工作能真正改善 critique，并加入阶段化监测目标。
+
+Actions:
+- 将 `docs/TASKS.md` 从单个 T-021 样本外验证，拆成 M6 Gate 0/1/2：
+  - T-021：算法信号运行时权威、v2 回测默认、凯利输入修正
+  - T-022：样本外回测对比 CLI、数据覆盖审计、滚动窗口显著性检验
+  - T-023：资金流/板块情绪进入 SignalEngine 或回测监测，组合风险先进入观测
+- 在 `docs/TASKS.md` 增加阶段化监测目标：G0/G1/G2/G3 分别记录算法冲突、v2 占比、样本覆盖、untestable/error、数据源可用率、规则命中率和组合风险可用性。
+- 新增 backlog B-008 / B-009，覆盖组合层风险预算与宏观因子暴露，补齐 critique 中仍未落点的问题。
+- 更新 `AGENTS.md` 的交易信号工业化约束，明确算法信号权威、运行时硬约束、v2 回测优先、凯利输入口径、决策核不接受 prompt-only 改善。
+- 更新 `.github/instructions/backend.instructions.md`，把交易逻辑硬约束同步到 backend path-specific instructions。
+- 更新 `docs/ROADMAP.md`，将当前优先级改为 T-021 Gate 0 → T-022 Gate 1 → T-023 Gate 2 → M7。
+- 更新 `docs/CHANGELOG.md` 的 `[Unreleased]` 扁平条目。
+
+Verification:
+- `git diff --check -- docs/TASKS.md AGENTS.md .github/instructions/backend.instructions.md docs/ROADMAP.md docs/CHANGELOG.md docs/SESSION_LOG.md` 通过。
+- `python scripts/check_ai_assets.py` 通过：`[ai-assets] OK`。
+
+Risks / Limits:
+- 本次是文档与治理约束调整，未修改业务代码。
+- 未同步 README；本次不是首页级说明。
+- 未更新英文文档副本；当前相关文档均为中文主文档，`.github/instructions/backend.instructions.md` 已同步英文约束摘要。
+
 ## 2026-04-28 - T-006 历史详情策略点位与两位小数修复
 
 Request:

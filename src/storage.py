@@ -52,6 +52,7 @@ from sqlalchemy.orm import (
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from src.config import get_config
+from src.utils.analysis_output import _extract_trading_levels_from_text as _text_extract_trading_levels
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -244,6 +245,10 @@ class AnalysisHistory(Base):
     stop_loss = Column(Float)
     take_profit = Column(Float)
 
+    # 算法信号（T-017 SignalEngine）
+    algorithm_signal = Column(Text)
+    signal_override = Column(Text)
+
     created_at = Column(DateTime, default=datetime.now, index=True)
 
     __table_args__ = (
@@ -269,6 +274,8 @@ class AnalysisHistory(Base):
             'secondary_buy': self.secondary_buy,
             'stop_loss': self.stop_loss,
             'take_profit': self.take_profit,
+            'algorithm_signal': self.algorithm_signal,
+            'signal_override': self.signal_override,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -330,6 +337,17 @@ class BacktestResult(Base):
     simulated_exit_reason = Column(String(24))  # stop_loss/take_profit/window_end/cash/ambiguous_stop_loss
     simulated_return_pct = Column(Float)
 
+    # v2 P&L fields
+    net_return_pct = Column(Float)                  # Net return after costs
+    total_cost_pct = Column(Float)                  # Total cost as % of entry
+    entry_price = Column(Float)                      # v2 entry price (next day open)
+    exit_price = Column(Float)                       # v2 exit price
+    exit_reason = Column(String(24))                 # v2 exit reason
+    holding_days = Column(Integer)                   # v2 holding period
+    max_adverse_excursion = Column(Float)           # v2 MAE
+    max_favorable_excursion = Column(Float)         # v2 MFE
+    signal_source = Column(String(16))              # algorithm / llm / hybrid
+
     __table_args__ = (
         UniqueConstraint(
             'analysis_history_id',
@@ -384,6 +402,19 @@ class BacktestSummary(Base):
     # 诊断字段（JSON 字符串）
     advice_breakdown_json = Column(Text)
     diagnostics_json = Column(Text)
+
+    # v2 P&L summary fields
+    profit_factor = Column(Float)
+    expectancy = Column(Float)
+    max_drawdown_pct = Column(Float)
+    sharpe_ratio = Column(Float)
+    total_net_return_pct = Column(Float)
+    untestable_count = Column(Integer, default=0)
+    total_gross_return_pct = Column(Float)
+    profitable_count = Column(Integer, default=0)
+    unprofitable_count = Column(Integer, default=0)
+    avg_win_pct = Column(Float)
+    avg_loss_pct = Column(Float)
 
     __table_args__ = (
         UniqueConstraint(
@@ -595,6 +626,28 @@ class PortfolioFxRate(Base):
     )
 
 
+class PortfolioQuoteCache(Base):
+    """Portfolio-only quote cache to avoid mutating shared market history."""
+
+    __tablename__ = 'portfolio_quote_cache'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    symbol = Column(String(16), nullable=False, index=True)
+    quote_date = Column(Date, nullable=False, index=True)
+    close = Column(Float, nullable=False)
+    source = Column(String(32), nullable=False, default='manual')
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            'symbol',
+            'quote_date',
+            name='uix_portfolio_quote_symbol_date',
+        ),
+        Index('ix_portfolio_quote_symbol_date', 'symbol', 'quote_date'),
+    )
+
+
 class ConversationMessage(Base):
     """
     Agent 对话历史记录表
@@ -622,6 +675,26 @@ class LLMUsage(Base):
     completion_tokens = Column(Integer, nullable=False, default=0)
     total_tokens = Column(Integer, nullable=False, default=0)
     called_at = Column(DateTime, default=datetime.now, index=True)
+
+
+class OperationTask(Base):
+    """后台通用任务状态持久化表。"""
+
+    __tablename__ = 'operation_tasks'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(String(64), unique=True, nullable=False, index=True)
+    task_type = Column(String(32), nullable=False, index=True)
+    title = Column(String(255), nullable=False)
+    status = Column(String(20), nullable=False, index=True)
+    progress = Column(Integer, default=0)
+    message = Column(Text)
+    result_json = Column(Text)
+    error = Column(Text)
+    metadata_json = Column(Text, default='{}')
+    created_at = Column(DateTime, default=datetime.now, index=True)
+    started_at = Column(DateTime, index=True)
+    completed_at = Column(DateTime, index=True)
 
 
 class DatabaseManager:
@@ -691,6 +764,7 @@ class DatabaseManager:
         
         # 创建所有表
         Base.metadata.create_all(self._engine)
+        self._apply_schema_upgrades()
 
         self._initialized = True
         logger.info(f"数据库初始化完成: {db_url}")
@@ -751,6 +825,82 @@ class DatabaseManager:
     def _is_file_sqlite_database(self) -> bool:
         database = (self._engine.url.database or "").strip()
         return bool(database) and database.lower() != ":memory:"
+
+    def _apply_schema_upgrades(self) -> None:
+        """Apply lightweight additive schema upgrades for existing SQLite DBs."""
+        if not self._is_sqlite_engine:
+            return
+
+        managed_tables = {
+            "analysis_history",
+            "backtest_results",
+            "backtest_summaries",
+        }
+
+        try:
+            with self._engine.begin() as connection:
+                existing_tables = {
+                    row[0]
+                    for row in connection.exec_driver_sql(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+
+                for table_name in sorted(managed_tables & existing_tables):
+                    table = Base.metadata.tables.get(table_name)
+                    if table is None:
+                        continue
+
+                    existing_columns = {
+                        row[1]
+                        for row in connection.exec_driver_sql(
+                            f"PRAGMA table_info({self._quote_sqlite_identifier(table_name)})"
+                        )
+                    }
+                    for column in table.columns:
+                        if column.name in existing_columns:
+                            continue
+                        ddl = self._build_sqlite_add_column_sql(table_name, column)
+                        connection.exec_driver_sql(ddl)
+                        logger.info("SQLite schema upgraded: %s.%s", table_name, column.name)
+        except Exception as exc:
+            logger.warning("SQLite schema upgrade failed: %s", exc, exc_info=True)
+
+    def _build_sqlite_add_column_sql(self, table_name: str, column: Column) -> str:
+        column_name = self._quote_sqlite_identifier(column.name)
+        column_type = column.type.compile(dialect=self._engine.dialect)
+        parts = [column_name, column_type]
+
+        default_clause = self._sqlite_default_clause(column)
+        if default_clause is not None:
+            parts.append(default_clause)
+            if not column.nullable:
+                parts.append("NOT NULL")
+
+        table_identifier = self._quote_sqlite_identifier(table_name)
+        return f"ALTER TABLE {table_identifier} ADD COLUMN {' '.join(parts)}"
+
+    @staticmethod
+    def _quote_sqlite_identifier(identifier: str) -> str:
+        return '"' + identifier.replace('"', '""') + '"'
+
+    @staticmethod
+    def _sqlite_default_clause(column: Column) -> Optional[str]:
+        default = column.default
+        if default is None:
+            return None
+
+        value = getattr(default, "arg", None)
+        if callable(value):
+            return None
+        if isinstance(value, bool):
+            return f"DEFAULT {1 if value else 0}"
+        if isinstance(value, (int, float)):
+            return f"DEFAULT {value}"
+        if isinstance(value, str):
+            escaped = value.replace("'", "''")
+            return f"DEFAULT '{escaped}'"
+        return None
 
     def _run_write_transaction(
         self,
@@ -1211,6 +1361,12 @@ class DatabaseManager:
                         secondary_buy=sniper_points.get("secondary_buy"),
                         stop_loss=sniper_points.get("stop_loss"),
                         take_profit=sniper_points.get("take_profit"),
+                        algorithm_signal=self._safe_json_dumps(
+                            getattr(result, "algorithm_signal", None)
+                        ),
+                        signal_override=self._safe_json_dumps(
+                            getattr(result, "signal_override", None)
+                        ),
                         created_at=datetime.now(),
                     )
                 )
@@ -1268,6 +1424,7 @@ class DatabaseManager:
     def get_analysis_history_paginated(
         self,
         code: Optional[str] = None,
+        codes: Optional[List[str]] = None,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
         offset: int = 0,
@@ -1278,6 +1435,7 @@ class DatabaseManager:
         
         Args:
             code: 股票代码筛选
+            codes: 多股票代码筛选
             start_date: 开始日期（含）
             end_date: 结束日期（含）
             offset: 偏移量（跳过前 N 条）
@@ -1290,8 +1448,13 @@ class DatabaseManager:
         
         with self.get_session() as session:
             conditions = []
-            
-            if code:
+
+            normalized_codes = list(dict.fromkeys(
+                str(item).strip() for item in (codes or []) if item and str(item).strip()
+            ))
+            if normalized_codes:
+                conditions.append(AnalysisHistory.code.in_(normalized_codes))
+            elif code:
                 conditions.append(AnalysisHistory.code == code)
             if start_date:
                 # created_at >= start_date 00:00:00
@@ -1811,6 +1974,18 @@ class DatabaseManager:
             raw_response = getattr(result, "raw_response", None)
             if isinstance(raw_response, dict):
                 raw_points = self._find_sniper_in_dashboard(raw_response) or raw_points
+
+        # Path 4: extract trading levels from text fields when structured data is missing
+        if not any(raw_points.get(k) for k in ("ideal_buy", "secondary_buy", "stop_loss", "take_profit")):
+            current_price = getattr(result, "current_price", None)
+            text_levels = _text_extract_trading_levels(
+                getattr(result, "operation_advice", None),
+                getattr(result, "analysis_summary", None),
+                getattr(result, "buy_reason", None),
+                current_price=current_price,
+            )
+            if text_levels:
+                raw_points = {**raw_points, **text_levels}
 
         return {
             "ideal_buy": self._parse_sniper_value(raw_points.get("ideal_buy")),

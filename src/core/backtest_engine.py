@@ -7,9 +7,18 @@ objects that look like daily OHLC bars.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
+
+from src.core.pnl_simulator import (
+    CN_COST_MODEL,
+    CostModel,
+    DailyBar,
+    TradeSignal,
+    TradeSimulator,
+)
 
 
 OVERALL_SENTINEL_CODE = "__overall__"
@@ -552,6 +561,296 @@ class BacktestEngine:
             denom = win + loss
             win_rate = round(win / denom * 100, 2) if denom else None
             enriched[advice] = {**bucket, "win_rate_pct": win_rate}
+        return enriched
+
+    # ------------------------------------------------------------------
+    # v2 methods — P&L-based evaluation
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def evaluate_single_v2(
+        cls,
+        *,
+        signal: Optional[TradeSignal],
+        forward_bars: Sequence[DailyBar],
+        cost_model: CostModel = CN_COST_MODEL,
+        config: Optional[EvaluationConfig] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate using P&L simulation (no keyword matching).
+
+        The forward_bars sequence starts at bar[0] = analysis day.
+        Entry is at bars[1].open (next day), eliminating look-ahead bias.
+        """
+        cfg = config or EvaluationConfig(eval_window_days=10, engine_version="v2")
+        eval_days = int(cfg.eval_window_days)
+
+        if eval_days <= 0:
+            raise ValueError("eval_window_days must be positive")
+
+        bars_list = list(forward_bars[:eval_days + 1])
+
+        result = TradeSimulator.simulate_or_untestable(
+            signal=signal,
+            bars=bars_list,
+            cost_model=cost_model,
+            eval_window_days=eval_days,
+        )
+
+        if result.get("eval_status") == "untestable":
+            return {
+                "eval_status": "untestable",
+                "eval_reason": result.get("eval_reason", "untestable"),
+                "eval_window_days": eval_days,
+                "engine_version": cfg.engine_version,
+                "signal_direction": signal.direction if signal else None,
+                "signal_source": signal.signal_source if signal else None,
+            }
+
+        trade = result["trade"]
+        return {
+            "eval_status": "completed",
+            "eval_window_days": eval_days,
+            "engine_version": cfg.engine_version,
+            # Signal snapshot
+            "signal_direction": signal.direction if signal else None,
+            "signal_source": signal.signal_source if signal else None,
+            # Entry
+            "entry_date": trade.entry_date,
+            "entry_price": trade.entry_price,
+            # Exit
+            "exit_date": trade.exit_date,
+            "exit_price": trade.exit_price,
+            "exit_reason": trade.exit_reason,
+            # Path
+            "max_adverse_excursion": trade.max_adverse_excursion,
+            "max_favorable_excursion": trade.max_favorable_excursion,
+            "path_low": trade.path_low,
+            "path_high": trade.path_high,
+            "holding_days": trade.holding_days,
+            # Returns
+            "gross_return_pct": trade.gross_return_pct,
+            "net_return_pct": trade.net_return_pct,
+            "total_cost_pct": trade.total_cost_pct,
+        }
+
+    @classmethod
+    def compute_summary_v2(
+        cls,
+        *,
+        results: Iterable[BacktestResultLike],
+        scope: str,
+        code: Optional[str],
+        eval_window_days: int,
+        engine_version: str = "v2",
+        risk_free_rate_pct: float = 2.0,
+    ) -> Dict[str, Any]:
+        """Aggregate v2 results with P&L-based metrics."""
+        results_list = list(results)
+
+        total = len(results_list)
+        completed = [
+            r for r in results_list
+            if (getattr(r, "eval_status", "") or "") == "completed"
+            and getattr(r, "net_return_pct", None) is not None
+        ]
+        untestable_count = sum(
+            1 for r in results_list if (getattr(r, "eval_status", "") or "") == "untestable"
+        )
+        insufficient_count = sum(
+            1 for r in results_list if (getattr(r, "eval_status", "") or "") == "insufficient_data"
+        )
+        error_count = sum(
+            1 for r in results_list if (getattr(r, "eval_status", "") or "") == "error"
+        )
+
+        # Profit/loss classification by net return
+        profitable = [r for r in completed if (getattr(r, "net_return_pct", 0.0) or 0.0) > 0]
+        unprofitable = [r for r in completed if (getattr(r, "net_return_pct", 0.0) or 0.0) <= 0]
+
+        profitable_count = len(profitable)
+        unprofitable_count = len(unprofitable)
+
+        net_returns = [getattr(r, "net_return_pct", 0.0) or 0.0 for r in completed]
+        avg_net_return_pct = cls._average(net_returns)
+
+        total_gross = sum(getattr(r, "gross_return_pct", 0.0) or 0.0 for r in completed)
+        total_net = sum(net_returns)
+        total_net_return_pct = round(total_net, 4) if completed else None
+
+        # Profit factor
+        gross_profit = sum(
+            getattr(r, "net_return_pct", 0.0) or 0.0 for r in profitable
+        )
+        gross_loss = abs(sum(
+            getattr(r, "net_return_pct", 0.0) or 0.0 for r in unprofitable
+        ))
+        profit_factor = round(gross_profit / gross_loss, 4) if gross_loss > 0 else None
+
+        # Win rate
+        completed_with_trades = len(completed)
+        win_rate_pct = (
+            round(profitable_count / completed_with_trades * 100, 2)
+            if completed_with_trades
+            else None
+        )
+
+        # Expectancy
+        avg_win = cls._average([getattr(r, "net_return_pct", 0.0) or 0.0 for r in profitable]) or 0.0
+        avg_loss = abs(cls._average([getattr(r, "net_return_pct", 0.0) or 0.0 for r in unprofitable]) or 0)
+        if completed_with_trades and win_rate_pct is not None:
+            win_r = win_rate_pct / 100.0
+            loss_r = 1.0 - win_r
+            expectancy = round(win_r * avg_win - loss_r * avg_loss, 4)
+        else:
+            expectancy = None
+
+        # Max drawdown (time-ordered cumulative returns)
+        max_drawdown_pct = cls._calc_max_drawdown(completed)
+
+        # Sharpe ratio (annualized, based on daily returns)
+        sharpe_ratio = cls._calc_sharpe_ratio(completed, risk_free_rate_pct)
+
+        # Advice breakdown by signal_source
+        advice_breakdown = cls._compute_advice_breakdown_v2(completed)
+
+        # Coverage
+        coverage = {
+            "completed_rate_pct": round(completed_with_trades / total * 100, 2) if total else None,
+            "untestable_rate_pct": round(untestable_count / total * 100, 2) if total else None,
+            "insufficient_rate_pct": round(insufficient_count / total * 100, 2) if total else None,
+            "error_rate_pct": round(error_count / total * 100, 2) if total else None,
+        }
+
+        return {
+            "scope": scope,
+            "code": code,
+            "eval_window_days": int(eval_window_days),
+            "engine_version": engine_version,
+            "total_evaluations": total,
+            "completed_count": completed_with_trades,
+            "untestable_count": untestable_count,
+            "insufficient_count": insufficient_count,
+            "error_count": error_count,
+            "profitable_count": profitable_count,
+            "unprofitable_count": unprofitable_count,
+            "avg_net_return_pct": avg_net_return_pct,
+            "avg_win_pct": round(avg_win, 4) if profitable else None,
+            "avg_loss_pct": round(avg_loss, 4) if unprofitable else None,
+            "total_net_return_pct": total_net_return_pct,
+            "total_gross_return_pct": round(total_gross, 4) if completed else None,
+            "profit_factor": profit_factor,
+            "expectancy": expectancy,
+            "max_drawdown_pct": max_drawdown_pct,
+            "sharpe_ratio": sharpe_ratio,
+            "win_rate_pct": win_rate_pct,
+            "advice_breakdown": advice_breakdown,
+            "coverage": coverage,
+        }
+
+    @staticmethod
+    def _calc_max_drawdown(completed: List[BacktestResultLike]) -> Optional[float]:
+        """Calculate max drawdown from time-ordered cumulative net returns."""
+        if not completed:
+            return None
+
+        sorted_results = sorted(
+            completed,
+            key=lambda r: (getattr(r, "entry_date", None) or date(1970, 1, 1)),
+        )
+
+        cum_returns = []
+        running = 0.0
+        for r in sorted_results:
+            net = getattr(r, "net_return_pct", 0.0) or 0.0
+            running += net
+            cum_returns.append(running)
+
+        if not cum_returns:
+            return None
+
+        peak = cum_returns[0]
+        max_dd = 0.0
+        for val in cum_returns:
+            if val > peak:
+                peak = val
+            dd = peak - val
+            if dd > max_dd:
+                max_dd = dd
+
+        return round(max_dd, 4)
+
+    @staticmethod
+    def _calc_sharpe_ratio(
+        completed: List[BacktestResultLike],
+        risk_free_rate_pct: float = 2.0,
+    ) -> Optional[float]:
+        """Calculate annualized Sharpe ratio from daily returns.
+
+        Uses net_return_pct / holding_days to approximate daily returns.
+        """
+        if not completed:
+            return None
+
+        daily_returns = []
+        for r in completed:
+            net = getattr(r, "net_return_pct", None)
+            days = getattr(r, "holding_days", None)
+            if net is not None and days and days > 0:
+                daily_returns.append(float(net) / float(days))
+
+        if len(daily_returns) < 2:
+            return None
+
+        mean_daily = sum(daily_returns) / len(daily_returns)
+        variance = sum((d - mean_daily) ** 2 for d in daily_returns) / (len(daily_returns) - 1)
+        std_daily = math.sqrt(variance) if variance > 0 else None
+
+        if not std_daily or std_daily == 0:
+            return None
+
+        # Annualize
+        trading_days_per_year = 252
+        annualized_return = mean_daily * trading_days_per_year
+        annualized_std = std_daily * math.sqrt(trading_days_per_year)
+
+        return round((annualized_return - risk_free_rate_pct) / annualized_std, 4)
+
+    @staticmethod
+    def _compute_advice_breakdown_v2(results: List[BacktestResultLike]) -> Dict[str, Any]:
+        """Breakdown by signal_source instead of raw operation_advice text."""
+        breakdown: Dict[str, Dict[str, Any]] = {}
+        for row in results:
+            source = getattr(row, "signal_source", None) or "unknown"
+            bucket = breakdown.setdefault(
+                source,
+                {"total": 0, "profitable": 0, "unprofitable": 0, "returns": []},
+            )
+            bucket["total"] += 1
+            net = getattr(row, "net_return_pct", 0.0) or 0.0
+            bucket["returns"].append(net)
+            if net > 0:
+                bucket["profitable"] += 1
+            else:
+                bucket["unprofitable"] += 1
+
+        enriched: Dict[str, Any] = {}
+        for source, bucket in breakdown.items():
+            total = bucket["total"]
+            profitable = bucket["profitable"]
+            denom = profitable + bucket["unprofitable"]
+            win_rate = round(profitable / denom * 100, 2) if denom else None
+            avg_return = (
+                round(sum(bucket["returns"]) / len(bucket["returns"]), 4)
+                if bucket["returns"]
+                else None
+            )
+            enriched[source] = {
+                "total": total,
+                "profitable": profitable,
+                "unprofitable": bucket["unprofitable"],
+                "win_rate_pct": win_rate,
+                "avg_net_return_pct": avg_return,
+            }
         return enriched
 
     @staticmethod

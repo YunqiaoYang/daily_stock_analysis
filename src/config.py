@@ -847,9 +847,12 @@ class Config:
     backtest_auto_run: bool = False
     backtest_eval_window_days: int = 10
     backtest_min_age_days: int = 14
-    backtest_engine_version: str = "v1"
+    backtest_engine_version: str = "v2"
     backtest_neutral_band_pct: float = 2.0
-    
+
+    # === 算法信号引擎（SignalEngine）===
+    signal_engine_enabled: bool = True
+
     # === 日志配置 ===
     log_dir: str = "./logs"  # 日志文件目录
     report_dir: str = "./reports"  # 报告输出目录
@@ -1614,13 +1617,14 @@ class Config:
             backtest_auto_run=parse_env_bool(os.getenv('BACKTEST_AUTO_RUN'), False),
             backtest_eval_window_days=parse_env_int(os.getenv('BACKTEST_EVAL_WINDOW_DAYS'), 10, field_name='BACKTEST_EVAL_WINDOW_DAYS', minimum=1),
             backtest_min_age_days=parse_env_int(os.getenv('BACKTEST_MIN_AGE_DAYS'), 14, field_name='BACKTEST_MIN_AGE_DAYS', minimum=1),
-            backtest_engine_version=os.getenv('BACKTEST_ENGINE_VERSION', 'v1'),
+            backtest_engine_version=os.getenv('BACKTEST_ENGINE_VERSION', 'v2'),
             backtest_neutral_band_pct=parse_env_float(
                 os.getenv('BACKTEST_NEUTRAL_BAND_PCT'),
                 2.0,
                 field_name='BACKTEST_NEUTRAL_BAND_PCT',
                 minimum=0.0,
             ),
+            signal_engine_enabled=parse_env_bool(os.getenv('SIGNAL_ENGINE_ENABLED'), True),
             log_dir=os.getenv('LOG_DIR', './logs'),
             report_dir=os.getenv('REPORT_DIR', './reports'),
             log_level=os.getenv('LOG_LEVEL', 'INFO'),
