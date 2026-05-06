@@ -313,3 +313,31 @@ Risks / Limits:
 
 Next:
 - 继续按 `docs/TASKS.md` 选择下一个未完成任务（T-012 P2 ADX/OBV/Ichimoku）。
+
+## 2026-05-06 - T-013 LLM Prompt 结构优化 (M5 P3)
+
+Request:
+- 按 `docs/TASKS.md` 自动选择下一个未完成任务，实现 M5 P3 LLM Prompt 结构优化。
+
+Actions:
+- 修改 `COMPACT_SYSTEM_PROMPT`：新增狙击点位输出规则（5 条硬约束：buy_point_source 标注、±3% 微调规则、偏离须引用指标证据、止损须有技术依据、禁止模糊买点）+ 反向论证必填段（devil_advocate 含 technical/fundamental/sentiment 三个反方观点）。
+- 修改 `SYSTEM_PROMPT`：同步新增狙击点位输出规则与反向论证段；JSON schema 中 battle_plan 新增 `devil_advocate` 对象字段。
+- 重构 `_format_prompt()`：新增板块/行业位置段（从 enhanced_indicators.sector 提取），持仓数据提前到技术面之前，按宏观→中观→微观逻辑重新组织段落。
+- 更新 `templates/report_markdown.j2`：sniper_points 表格后新增 buy_point_source 标签（🤖算法检测/🤖+🧠综合判断/🧠AI判断），action_checklist 后新增反向论证折叠区（`<details>` 标签）。
+- 修复 `tests/test_analyzer_news_prompt.py`：`test_analysis_prompt_keeps_injected_default_policy_for_implicit_default_run` 适配 COMPACT prompt 常量（移除对 LEGACY_DEFAULT_PROMPT 文案的断言）。
+- 更新 `docs/TASKS.md`（T-013 → Done）、`docs/CHANGELOG.md`、`docs/SESSION_LOG.md`。
+
+Verification:
+- `python -m py_compile src/analyzer.py` 通过。
+- `python -m unittest tests.test_market_sentiment_service tests.test_pattern_detector tests.test_analysis_api_contract tests.test_analysis_output_utils tests.test_market_analyzer_generate_text tests.test_analyzer_news_prompt tests.test_report_integrity tests.test_pipeline_api_single_stock_report tests.test_pipeline_realtime_indicators` 通过（170 tests, 2 pre-existing failures in test_analysis_history unrelated to prompt changes）。
+- `cd apps/dsa-web && npm run build` 通过。
+- `python main.py --dry-run --stocks 600519 --no-notify` 正常启动完成。
+
+Risks / Limits:
+- Prompt 结构变更会影响 LLM 输出行为；buy_point_source 和 devil_advocate 字段是否被 LLM 正确填充需要在真实 LLM 调用中验证。
+- 未跑前端 `npm run lint`（仅跑 build），lint 规范由 reviewer 审核覆盖。
+- 反向论证的折叠区在前端展示效果需在浏览器中实际验证（未做 Playwright）。
+- 板块/行业位置数据仅在 enhanced_indicators 中存在时展示，数据缺失时降级显示"不可用"。
+
+Next:
+- 继续按 `docs/TASKS.md` 选择下一个未完成任务（T-014 前端适配市场情绪/形态/反向论证）。

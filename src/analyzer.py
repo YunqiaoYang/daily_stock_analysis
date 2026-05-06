@@ -1352,6 +1352,24 @@ class GeminiAnalyzer:
 - 止损位必须有具体的技术逻辑（前低、均线、ATR 倍数），不允许使用整数关口或心理价位
 - 所有点位必须是可执行的精确价位，不接受"XX附近"、"XX左右"等模糊表述
 
+## 狙击点位输出规则（硬约束）
+
+1. `buy_point_source` 必须标注来源：`algorithm` / `llm` / `hybrid`
+2. 如果 algorithm 提供了 pivot_price，你可以在 ±3% 范围内微调但必须说明理由
+3. 如果偏离 algorithm pivot 超过 3%，你必须：
+   - 引用至少一个具体的技术指标作为依据
+   - 说明为什么算法检测到的形态可能失效
+4. 每个买点必须配套止损位，止损位必须有具体技术依据（前低/均线/ATR）
+5. 不允许仅凭"感觉"或"综合判断"给出模糊的买点区间
+
+## 反向论证（必填）
+
+在给出操作建议前，你必须回答：如果我判断错了，最可能的三个原因是什么？
+输出到 `dashboard.battle_plan.devil_advocate` 字段：
+- `technical_risks`：技术面反方观点（如：均线金叉可能为假突破、ADX 不足确认趋势等）
+- `fundamental_risks`：基本面反方观点（如：财报数据滞后、行业政策风险等）
+- `sentiment_risks`：情绪面反方观点（如：市场过度乐观、恐慌情绪可能逆转等）
+
 ## 第一阶段：深度分析推理
 
 在进行深度分析时，请先进行推理分析，不要急于给出结论。请从以下维度展开思考：
@@ -1486,6 +1504,11 @@ class GeminiAnalyzer:
                 "消息面：说明新闻/舆情/催化/风险如何影响信号",
                 "综合决策：说明为什么采用当前入场、止损和目标计划"
             ],
+            "devil_advocate": {
+                "technical_risks": "技术面反方观点（如：均线金叉可能为假突破、ADX 不足确认趋势等）",
+                "fundamental_risks": "基本面反方观点（如：财报数据滞后、行业政策风险等）",
+                "sentiment_risks": "情绪面反方观点（如：市场过度乐观、恐慌情绪可能逆转等）"
+            },
             "action_checklist": [
                 "✅/⚠️/❌ 检查项1：当前结构是否满足激活技能条件",
                 "✅/⚠️/❌ 检查项2：入场位置与风险回报是否合理",
@@ -1569,6 +1592,24 @@ class GeminiAnalyzer:
 - risk_off: 收紧建议，提高置信度要求，强调止损
 - correction: 关注支撑位反弹，不建议追高
 - 买点必须关联具体支撑依据（技术位/均线/前低），不允许模糊区间
+
+## 狙击点位输出规则（硬约束）
+
+1. buy_point_source 必须标注来源：algorithm / llm / hybrid
+2. 如果 algorithm 提供了 pivot_price，你可以在 ±3% 范围内微调但必须说明理由
+3. 如果偏离 algorithm pivot 超过 3%，你必须：
+   - 引用至少一个具体的技术指标作为依据
+   - 说明为什么算法检测到的形态可能失效
+4. 每个买点必须配套止损位，止损位必须有具体技术依据（前低/均线/ATR）
+5. 不允许仅凭"感觉"或"综合判断"给出模糊的买点区间
+
+## 反向论证（必填）
+
+在给出操作建议前，你必须回答：如果我判断错了，最可能的三个原因是什么？
+输出到 dashboard.battle_plan.devil_advocate 字段：
+- technical_risks: 技术面反方观点
+- fundamental_risks: 基本面反方观点
+- sentiment_risks: 情绪面反方观点
 
 ## 硬约束
 
@@ -2714,6 +2755,64 @@ class GeminiAnalyzer:
         # ── 市场情绪背景（来自 MarketSentimentService）──
         prompt += self._format_market_background(context, report_language)
 
+        # ── 板块/行业位置（中观）──
+        trend_analysis_raw = context.get('trend_analysis', {})
+        if isinstance(trend_analysis_raw, dict):
+            enhanced = trend_analysis_raw.get('enhanced_indicators', {}) or {}
+            sector_data = enhanced.get('sector', {}) or {}
+        else:
+            sector_data = {}
+        if sector_data.get('name'):
+            if report_language == "en":
+                prompt += f"""## Sector / Industry Position
+| Item | Value |
+|------|-------|
+| Sector | {sector_data.get('name', 'N/A')} |
+| Relative Strength | {sector_data.get('strength', 'N/A')} |
+| Confidence | Real-time market data |
+"""
+            else:
+                prompt += f"""## 📊 板块/行业位置（中观）
+| 项目 | 数据 |
+|------|------|
+| 所属板块 | {sector_data.get('name', 'N/A')} |
+| 相对强弱 | {sector_data.get('strength', 'N/A')} |
+| 信息置信度 | ✅ 来自实时行情数据 |
+"""
+        else:
+            if report_language == "en":
+                prompt += "## Sector / Industry Position\nSector data unavailable for this stock.\n\n"
+            else:
+                prompt += "## 📊 板块/行业位置（中观）\n板块数据不可用，请基于个股和宏观背景独立判断。\n\n"
+
+        # ── 持仓数据（提前到技术面之前）──
+        if 'futu_positions' in context:
+            ref_market = context.get('futu_positions_market', '')
+            ref_currency = context.get('futu_positions_currency', '')
+            currency_note = ""
+            if ref_market == "US" or ref_currency == "USD":
+                currency_note = "（美元 USD 计价）"
+            elif ref_market == "HK" or ref_currency == "HKD":
+                currency_note = "（港币 HKD 计价，A股持仓因数据源限制也可能纳入港股账户参考）"
+            prompt += f"""
+---
+## 💼 实盘持仓数据（券商实时数据）{currency_note}
+
+{context['futu_positions']}
+
+### 持仓增强分析要求
+- 请结合持仓成本、浮盈浮亏、仓位权重，给出空仓者与持仓者的差异化建议。
+- 请结合近期历史成交记录，识别该标的加减仓节奏、止盈止损执行偏差，避免只基于当前静态持仓下判断。
+- 如存在持仓变动记录，请同步给出交易复盘结论。
+- 若为美股，请优先使用 EMA8 / EMA21 / VWAP / ATR 体系说明风控与止盈止损。
+"""
+            if context.get('futu_position_changes'):
+                prompt += f"\n{context['futu_position_changes']}\n"
+            if context.get('futu_trade_history'):
+                prompt += f"\n{context['futu_trade_history']}\n"
+            if context.get('futu_trade_review_prompt'):
+                prompt += context['futu_trade_review_prompt']
+
         prompt += f"""
 ## 📈 技术面数据
 
@@ -3061,36 +3160,6 @@ class GeminiAnalyzer:
             prompt += """
 未搜索到该股票近期的相关新闻。请主要依据技术面数据进行分析。
 """
-
-        if 'futu_positions' in context:
-            ref_market = context.get('futu_positions_market', '')
-            ref_currency = context.get('futu_positions_currency', '')
-            currency_note = ""
-            if ref_market == "US" or ref_currency == "USD":
-                currency_note = "（美元 USD 计价）"
-            elif ref_market == "HK" or ref_currency == "HKD":
-                currency_note = "（港币 HKD 计价，A股持仓因数据源限制也可能纳入港股账户参考）"
-
-            prompt += f"""
----
-
-## 💼 实盘持仓数据（券商实时数据）{currency_note}
-
-{context['futu_positions']}
-
-### 持仓增强分析要求
-- 请结合持仓成本、浮盈浮亏、仓位权重，给出空仓者与持仓者的差异化建议。
-- 请结合近期历史成交记录，识别该标的加减仓节奏、止盈止损执行偏差，避免只基于当前静态持仓下判断。
-- 如存在持仓变动记录，请同步给出交易复盘结论。
-- 若为美股，请优先使用 EMA8 / EMA21 / VWAP / ATR 体系说明风控与止盈止损。
-"""
-
-            if context.get('futu_position_changes'):
-                prompt += f"\n{context['futu_position_changes']}\n"
-            if context.get('futu_trade_history'):
-                prompt += f"\n{context['futu_trade_history']}\n"
-            if context.get('futu_trade_review_prompt'):
-                prompt += context['futu_trade_review_prompt']
 
         # 注入缺失数据警告
         if context.get('data_missing'):

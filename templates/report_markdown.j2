@@ -268,6 +268,10 @@
 | 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss')) }} | {% if current_price and sniper.get('stop_loss') and current_price <= sniper.get('stop_loss') %}🔴 {{ labels.stop_loss_hit_label | default('触发止损') }}{% elif current_price and sniper.get('stop_loss') %}✅ {% endif %}|
 | 🎊 {{ labels.take_profit_label }} | {{ clean_sniper(sniper.get('take_profit')) }} | {% if current_price and sniper.get('take_profit') and current_price >= sniper.get('take_profit') %}🎯 {{ labels.take_profit_hit_label | default('可达目标') }}{% elif current_price and sniper.get('take_profit') %}📍 {% endif %}|
 {% endif %}
+{% if sniper.get('buy_point_source') %}
+
+**🏷️ 买点来源**: {% if sniper.get('buy_point_source') == 'algorithm' %}🤖 算法检测{% elif sniper.get('buy_point_source') == 'hybrid' %}🤖+🧠 综合判断{% elif sniper.get('buy_point_source') == 'llm' %}🧠 AI判断{% else %}{{ sniper.get('buy_point_source') }}{% endif %}
+{% endif %}
 
 {% if strategy.ideal_buy_reason or strategy.secondary_buy_reason or strategy.stop_loss_reason or strategy.take_profit_reason or strategy.decision_reason %}
 **🧠 {{ labels.strategy_reason_heading | default('点位理由') }}**
@@ -300,6 +304,20 @@
 {% for item in checklist %}
 - {{ item }}
 {% endfor %}
+{% endif %}
+
+{% set devil = battle.get('devil_advocate', {}) %}
+{% if devil and (devil.get('technical_risks') or devil.get('fundamental_risks') or devil.get('sentiment_risks')) %}
+<details>
+<summary>🔍 {{ labels.devil_advocate_heading | default('反向论证：如果我判断错了……') }}</summary>
+
+{% if devil.get('technical_risks') %}- **📉 技术面风险**: {{ devil.technical_risks }}
+{% endif %}
+{% if devil.get('fundamental_risks') %}- **📊 基本面风险**: {{ devil.fundamental_risks }}
+{% endif %}
+{% if devil.get('sentiment_risks') %}- **💭 情绪面风险**: {{ devil.sentiment_risks }}
+{% endif %}
+</details>
 {% endif %}
 {% endif %}
 

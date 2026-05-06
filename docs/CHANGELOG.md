@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
+- [文档] 新增 `docs/architecture-critique.md`：系统性架构尖锐评价，覆盖回测框架、LLM 角色、情绪温度计、仓位管理等 8 个维度
+- [文档] 规划 M6 里程碑（交易逻辑工业化）：T-016 回测 P&L 重写 / T-017 LLM 角色降级 / T-018 情绪分位数升级 / T-019 凯利仓位 + ATR 止损 / T-020 资金流数据接入 / T-021 样本外对比
+- [文档] T-015 回测对比验证被 M6 T-021 吸收（旧回测框架存在方法论缺陷）
 - [测试] 补齐 AI 配置页与 task_queue 的 LLM 运行时清理/同步回归证据：恢复渠道模型时保留 fallback、编辑模型列表期间不静默清空运行时选择，渠道无可用模型时清理失效 runtime 引用，并覆盖 legacy key 与 `cohere/*`、`google/*`、`xai/*` 直连 provider 保留语义；验收项明确包含 `tests/test_task_queue_config_sync.py`。
 - [新功能] 自定义 Webhook 支持 `CUSTOM_WEBHOOK_BODY_TEMPLATE` JSON body 模板，便于适配 AstrBot、NapCat 和自建推送服务。
 - [新功能] 大盘复盘结构化区块新增大盘红绿灯结论，基于盘面温度输出 green/yellow/red、核心原因和操作建议。
@@ -25,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] 将 MiniMax 预设调整为官方 OpenAI-compatible Base URL 和当前模型示例，并补充各 LLM 渠道最新模型来源、兼容边界与回退说明。
 - [修复] 移除截图识别对 Gemini 3 Vision 模型的过时降级逻辑，默认推断改用当前 Gemini 模型配置。
 - [新功能] EventMonitor 支持 `price_change_percent` 涨跌幅阈值规则，可按上涨或下跌方向触发实时告警。
+- [改进] LLM Prompt 结构优化：新增狙击点位输出硬约束（buy_point_source 标注、算法 pivot ±3% 微调规则）、反向论证必填段（devil_advocate）；_format_prompt() 段落重排为宏观→中观→微观逻辑并注入信息置信度标签；报告模板新增买点来源标签和反向论证折叠区。
 - [文档] 明确 `price_change_percent` 事件告警仅为配置与运行时规则扩展，未变更模型/provider/base URL/LiteLLM 兼容语义；回退路径为关闭/移除 Event Monitor 配置；兼容验证与回归依据见 `tests/test_multi_agent.py`、`tests/test_system_config_service.py`。
 - [chore] 抽出 Web LLM provider preset 单一模板数据源，保持现有配置保存语义不变。
 - [改进] 补齐 LLM provider channel 在 GitHub Actions 中的显式映射，并同步 `.env` 示例与配置文档。
