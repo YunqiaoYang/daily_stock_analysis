@@ -154,6 +154,13 @@ market_sentiment:
     risk_on: 60                # >60 risk_on
     risk_off: 40               # <40 risk_off
 
+  # T-018: 板块情绪开关
+  sector_sentiment_enabled: true
+
+  # T-018: 滚动分位数窗口（交易日）
+  percentile_window_1y: 252
+  percentile_window_3y: 756
+
 # ============================================================
 # LLM 优化配置
 # ============================================================
@@ -168,3 +175,162 @@ llm_optimization:
 
   # 强卖出信号直接跳过（无需 LLM 综合）
   strong_sell_threshold: 30
+
+# ============================================================
+# 算法信号引擎（SignalEngine）-- T-017
+# ============================================================
+signal_engine:
+  enabled: true                     # false -> 回退到 LLM 决策模式
+  min_confidence_for_long: 0.55     # 触发 long 的最低置信度
+  thresholds:
+    long_threshold: 1.5             # 总分 > 此值 → 看多
+    cash_threshold: -1.5            # 总分 < 此值 → 观望
+  confidence:
+    midpoint: 1.5                   # sigmoid 中点
+    steepness: 3.0                  # sigmoid 陡峭度
+  rules:
+    MA_BULLISH_ALIGNMENT:
+      weight: 0.5
+      enabled: true
+    MA_BEARISH_ALIGNMENT:
+      weight: -0.3
+      enabled: true
+    ADX_TREND_STRONG:
+      weight: 0.4
+      enabled: true
+    ADX_CHOPPY:
+      enabled: true                  # 无独立权重，作为修正器
+    OBV_BULLISH_DIVERGENCE:
+      weight: 0.6
+      enabled: true
+    OBV_BEARISH_DIVERGENCE:
+      weight: -0.5
+      enabled: true
+    PATTERN_BREAKOUT:
+      weight: 0.8
+      enabled: true
+    BOLLINGER_OVERSOLD:
+      weight: 0.3
+      enabled: true
+    BOLLINGER_OVERBOUGHT:
+      weight: -0.3
+      enabled: true
+    MARKET_RISK_ON:
+      weight: 0.3
+      enabled: true
+    MARKET_RISK_OFF:
+      weight: -0.4
+      enabled: true
+    CHIP_PROFIT_HIGH:
+      weight: 0.4
+      enabled: true
+    KDJ_OVERSOLD:
+      weight: 0.3
+      enabled: true
+    KDJ_OVERBOUGHT:
+      weight: -0.3
+      enabled: true
+    ICHIMOKU_ABOVE_CLOUD:
+      weight: 0.3
+      enabled: true
+    RSI_STRONG_MOMENTUM:
+      weight: 0.3
+      enabled: true
+
+  # ─────────────────────────────────────────────────────────────
+  # P3 — 市场分层规则覆盖
+  # 用法：market_profile.<market>.rule_overrides.<RULE>.{weight, enabled}
+  # 未列出的规则继承上面 signal_engine.rules 的默认权重。
+  # 设计原则：
+  #   - A 股：政策市，重资金流 / 板块情绪 / 筹码（CHIP_PROFIT_HIGH 加权，MARKET_RISK_OFF 加重）
+  #   - 美股：机构市，重动量 / 趋势 / 盈利（ADX/MA 加权，FUND_EARNINGS_BEAT 加重）
+  #   - 港股：夹层市场，介于两者之间，倾向美股权重 + 加一点 A 股资金流敏感
+  # ─────────────────────────────────────────────────────────────
+  market_profile:
+    cn:
+      rule_overrides:
+        # A 股政策市 — 情绪与筹码权重抬高，动量/趋势权重略降
+        MARKET_RISK_ON:
+          weight: 0.5         # 默认 0.3
+          enabled: true
+        MARKET_RISK_OFF:
+          weight: -0.6        # 默认 -0.4
+          enabled: true
+        CHIP_PROFIT_HIGH:
+          weight: 0.6         # 默认 0.4
+          enabled: true
+        # 基本面权重略降（A 股财报噪声大）
+        FUND_EARNINGS_BEAT:
+          weight: 0.3         # 默认 0.5
+          enabled: true
+        FUND_VALUATION_LOW:
+          weight: 0.4         # 默认 0.5
+          enabled: true
+    us:
+      rule_overrides:
+        # 美股机构市 — 趋势 / 动量 / 盈利权重抬高
+        MA_BULLISH_ALIGNMENT:
+          weight: 0.6         # 默认 0.5
+          enabled: true
+        ADX_TREND_STRONG:
+          weight: 0.5         # 默认 0.4
+          enabled: true
+        ICHIMOKU_ABOVE_CLOUD:
+          weight: 0.4         # 默认 0.3 (US-only 规则)
+          enabled: true
+        FUND_EARNINGS_BEAT:
+          weight: 0.7         # 默认 0.5（财报季权重）
+          enabled: true
+        # 情绪与筹码权重略降（美股个股受大盘情绪影响弱于 A 股）
+        MARKET_RISK_ON:
+          weight: 0.2
+          enabled: true
+        CHIP_PROFIT_HIGH:
+          weight: 0.2
+          enabled: true
+    hk:
+      rule_overrides:
+        # 港股 — A 股 + 美股混合，趋势权重接近美股、资金流权重接近 A 股
+        MA_BULLISH_ALIGNMENT:
+          weight: 0.55
+          enabled: true
+        ADX_TREND_STRONG:
+          weight: 0.45
+          enabled: true
+        MARKET_RISK_OFF:
+          weight: -0.5
+          enabled: true
+        CHIP_PROFIT_HIGH:
+          weight: 0.4
+          enabled: true
+        FUND_EARNINGS_BEAT:
+          weight: 0.5
+          enabled: true
+
+# ============================================================
+# 仓位管理系统（Position Sizer）-- T-019
+# ============================================================
+position_sizing:
+  enabled: true                          # false -> 回退到 LLM 自行判断仓位
+  kelly_fraction: 0.5                    # 凯利分数（半凯利，保守）
+  max_position_pct: 25.0                 # 单只股票最大仓位 %
+  max_risk_per_trade_pct: 2.0            # 单笔最大风险占组合 %
+  atr_stop_multiplier: 2.0               # ATR 止损倍数
+  atr_take_profit_multiplier: 3.0        # ATR 止盈倍数
+  atr_period: 14                         # ATR 计算周期
+  max_same_sector: 3                     # 同板块最大持仓数（触发集中度警告）
+  cold_start:
+    default_win_rate: 0.50               # 冷启动默认胜率
+    default_avg_win_pct: 3.0             # 冷启动默认平均盈利 %
+    default_avg_loss_pct: 2.0            # 冷启动默认平均亏损 %
+    min_samples: 20                       # 回测样本 < 此值时平滑混合默认值
+
+# ============================================================
+# 资金流与微观结构数据 — T-020
+# ============================================================
+capital_flow:
+  enabled: true                          # false -> 跳过资金流数据采集
+  cache_ttl: 120                         # 缓存 TTL（秒），资金流数据变化快
+  north_bound_lookback: 5                # 北向资金回看天数
+  main_force_lookback: 5                 # 主力资金回看天数
+  sector_rotation: true                  # 是否启用板块轮动分析

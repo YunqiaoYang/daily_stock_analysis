@@ -1,0 +1,282 @@
+"""T-017 SignalEngine 单元测试 — 6 个核心场景."""
+
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+from unittest import TestCase
+
+from src.core.pnl_simulator import TradeSignal
+from src.services.signal_engine import SignalContext, SignalEngine
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def _make_ta(**overrides):
+    """Create a trend_analysis dict with sensible neutral defaults."""
+    d = {
+        "ma5": 50, "ma10": 48, "ma20": 45, "ma_long": 42,
+        "adx": 22, "plus_di": 20, "minus_di": 18,
+        "rsi": 50, "kdj_k": 50, "kdj_d": 48, "kdj_j": 54,
+        "obv_bullish_divergence": False,
+        "obv_bearish_divergence": False,
+        "current_price": 52.0,
+        "bollinger_upper": 58.0, "bollinger_lower": 46.0,
+        "atr": 2.0,
+    }
+    d.update(overrides)
+    return d
+
+
+def _make_pattern(volume_confirmed=False, confidence=0.5, pivot_price=None, stop_loss=None):
+    """Create a mock pattern object."""
+    return SimpleNamespace(
+        volume_confirmed=volume_confirmed,
+        confidence=confidence,
+        pivot_price=pivot_price,
+        stop_loss=stop_loss,
+    )
+
+
+def _make_sentiment(temperature="neutral"):
+    """Create a mock MarketSentiment object."""
+    return SimpleNamespace(temperature=temperature)
+
+
+def _ctx(market="cn", ta=None, patterns=None, sentiment=None, chip=None):
+    return SignalContext(
+        code="600519",
+        market=market,
+        trend_analysis=ta,
+        patterns=patterns or [],
+        market_sentiment=sentiment,
+        chip_data=chip,
+    )
+
+
+# ── tests ────────────────────────────────────────────────────────────────────
+
+
+class SignalEngineTestCase(TestCase):
+    """SignalEngine 核心场景测试."""
+
+    def setUp(self):
+        self.engine = SignalEngine()
+
+    # ── bullish ──────────────────────────────────────────────────────────
+
+    def test_bullish_signal_long_high_confidence(self):
+        """多头信号：MA 多头 + ADX 强 + OBV 底背离 + 形态突破 + risk_on."""
+        ta = _make_ta(
+            ma5=50, ma10=48, ma20=45,
+            adx=28, plus_di=25, minus_di=15,
+            obv_bullish_divergence=True,
+            rsi=55,
+        )
+        patterns = [_make_pattern(volume_confirmed=True, confidence=0.8, pivot_price=52.0, stop_loss=48.0)]
+        sentiment = _make_sentiment(temperature="risk_on")
+        ctx = _ctx(ta=ta, patterns=patterns, sentiment=sentiment)
+
+        signal = self.engine.generate_signal("600519", ctx)
+
+        self.assertEqual(signal.direction, "long")
+        self.assertEqual(signal.signal_source, "algorithm")
+        self.assertGreater(signal.confidence, 0.7, f"Expected high confidence, got {signal.confidence}")
+        self.assertAlmostEqual(signal.entry_price, 52.0)
+        self.assertAlmostEqual(signal.stop_loss, 48.0)
+
+    def test_bullish_signal_us_market(self):
+        """美股多头信号：EMA 多头 + ADX 强 + Ichimoku above cloud + risk_on."""
+        ta = _make_ta(
+            ema8=152, ema21=148, sma50=140,
+            adx=30, plus_di=27, minus_di=13,
+            rsi=58,
+            current_price=155.0,
+            ichimoku_cloud_top=148.0,
+            atr=3.5,
+        )
+        patterns = [_make_pattern(volume_confirmed=True, confidence=0.75,
+                                  pivot_price=155.0, stop_loss=148.0)]
+        sentiment = _make_sentiment(temperature="risk_on")
+        ctx = _ctx(market="us", ta=ta, patterns=patterns, sentiment=sentiment)
+
+        signal = self.engine.generate_signal("AAPL", ctx)
+
+        self.assertEqual(signal.direction, "long")
+        self.assertGreater(signal.confidence, 0.6)
+
+    # ── cash / wait ──────────────────────────────────────────────────────
+
+    def test_cash_signal_neutral_market(self):
+        """观望信号：ADX 震荡 + KDJ 中性 + 无形态."""
+        ta = _make_ta(adx=15, rsi=48)
+        ctx = _ctx(ta=ta)
+
+        signal = self.engine.generate_signal("600519", ctx)
+
+        self.assertEqual(signal.direction, "cash")
+        self.assertEqual(signal.confidence, 0.0)
+
+    def test_cash_signal_risk_off_avoidance(self):
+        """risk_off 市场 + 中性指标 → 观望."""
+        ta = _make_ta(adx=30, plus_di=26, minus_di=14, rsi=52)
+        sentiment = _make_sentiment(temperature="risk_off")
+        ctx = _ctx(ta=ta, sentiment=sentiment)
+
+        signal = self.engine.generate_signal("600519", ctx)
+
+        self.assertEqual(signal.direction, "cash")
+
+    # ── rule conflict ────────────────────────────────────────────────────
+
+    def test_rule_conflict_resolution(self):
+        """规则冲突: ADX 强趋势 (+0.4) vs OBV 顶背离 (-0.5) + KDJ 超买 (-0.3) + 布林超买 (-0.3).
+
+        预期: 总分为正偏负 => cash.
+        """
+        ta = _make_ta(
+            adx=28, plus_di=25, minus_di=15,
+            obv_bearish_divergence=True,
+            kdj_k=85, kdj_j=105,
+            current_price=58.0,
+            bollinger_upper=59.0, bollinger_lower=46.0,
+        )
+        ctx = _ctx(ta=ta)
+
+        signal = self.engine.generate_signal("600519", ctx)
+
+        # ADX_STRONG (+0.4) + OBV_BEARISH (-0.5) + KDJ_OVERBOUGHT (-0.3) + BB_OVERBOUGHT (-0.3) = -0.7
+        # < 1.5 → cash
+        self.assertEqual(signal.direction, "cash")
+
+    # ── config-driven ────────────────────────────────────────────────────
+
+    def test_config_disabled_returns_cash(self):
+        """配置关闭时返回 cash + confidence=0."""
+        from src.analysis_config import SignalEngineConfig
+        config = SignalEngineConfig(enabled=False)
+        engine = SignalEngine(config)
+
+        ta = _make_ta(ma5=50, ma10=48, ma20=45, adx=28, plus_di=25, minus_di=15,
+                      obv_bullish_divergence=True)
+        patterns = [_make_pattern(volume_confirmed=True, confidence=0.8)]
+        sentiment = _make_sentiment(temperature="risk_on")
+        ctx = _ctx(ta=ta, patterns=patterns, sentiment=sentiment)
+
+        signal = engine.generate_signal("600519", ctx)
+
+        self.assertEqual(signal.direction, "cash")
+        self.assertEqual(signal.confidence, 0.0)
+
+    def test_config_weight_zero_excludes_rule(self):
+        """配置某规则 weight=0 时不参与评分."""
+        from src.analysis_config import SignalEngineConfig, SignalEngineRuleConfig
+        config = SignalEngineConfig(
+            enabled=True,
+            rules={"ADX_TREND_STRONG": SignalEngineRuleConfig(weight=0.0, enabled=False)},
+        )
+        engine = SignalEngine(config)
+
+        ta = _make_ta(adx=28, plus_di=25, minus_di=15, rsi=55)
+        ctx = _ctx(ta=ta)
+
+        signal = engine.generate_signal("600519", ctx)
+
+        self.assertEqual(signal.direction, "cash")
+        self.assertEqual(signal.confidence, 0.0)
+
+    def test_configured_rule_weight_is_used_when_rule_enabled(self):
+        """规则启用时应使用配置权重，而不是硬编码默认权重."""
+        from src.analysis_config import SignalEngineConfig, SignalEngineRuleConfig
+        config = SignalEngineConfig(
+            enabled=True,
+            long_threshold=1.0,
+            rules={"ADX_TREND_STRONG": SignalEngineRuleConfig(weight=1.2, enabled=True)},
+        )
+        engine = SignalEngine(config)
+
+        ta = _make_ta(
+            ma5=50,
+            ma10=48,
+            ma20=45,
+            adx=28,
+            plus_di=25,
+            minus_di=15,
+            rsi=55,
+        )
+        ctx = _ctx(ta=ta)
+
+        signal = engine.generate_signal("600519", ctx)
+
+        self.assertEqual(signal.direction, "long")
+
+    def test_trend_result_keys_are_normalized_before_scoring(self):
+        """生产链路的 TrendAnalysisResult.to_dict 字段应能触发规则."""
+        ta = {
+            "ma5": 45,
+            "ma10": 48,
+            "ma20": 50,
+            "adx_value": 28,
+            "di_plus": 25,
+            "di_minus": 15,
+            "rsi_14": 55,
+            "bb_lower": 51.0,
+            "bb_upper": 80.0,
+            "atr_14": 2.5,
+            "current_price": 52.0,
+        }
+        patterns = [_make_pattern(volume_confirmed=True, confidence=0.8)]
+        sentiment = _make_sentiment(temperature="risk_on")
+        ctx = _ctx(ta=ta, patterns=patterns, sentiment=sentiment)
+
+        signal = self.engine.generate_signal("600519", ctx)
+
+        self.assertEqual(signal.direction, "long")
+        self.assertAlmostEqual(signal.stop_loss, 47.0)
+
+    # ── edge cases ───────────────────────────────────────────────────────
+
+    def test_empty_context_returns_cash(self):
+        """空上下文不应崩溃."""
+        ctx = SignalContext(code="000001", market="cn")
+        signal = self.engine.generate_signal("000001", ctx)
+        self.assertEqual(signal.direction, "cash")
+
+    def test_exception_returns_cash(self):
+        """异常时静默回退."""
+        # 传入不可迭代的 patterns 不应崩溃
+        ctx = _ctx(ta=_make_ta(adx=28), patterns="not_a_list")  # type: ignore
+        signal = self.engine.generate_signal("600519", ctx)
+        self.assertEqual(signal.direction, "cash")
+
+    def test_adx_choppy_halves_trend_rules(self):
+        """ADX < 20 震荡时趋势类别规则权重折半."""
+        # MA_BULLISH (+0.5 half → +0.25) + ADX_TREND strong skipped (ADX < 25) + PATTERN_BREAKOUT (+0.8)
+        # = 1.05 < 1.5 → cash
+        ta = _make_ta(ma5=50, ma10=48, ma20=45, adx=15, rsi=55)
+        patterns = [_make_pattern(volume_confirmed=True, confidence=0.8, pivot_price=52.0, stop_loss=48.0)]
+        ctx = _ctx(ta=ta, patterns=patterns)
+
+        signal = self.engine.generate_signal("600519", ctx)
+
+        # Score: MA_BULLISH (0.25) + PATTERN_BREAKOUT (0.8) = 1.05 < 1.5
+        self.assertEqual(signal.direction, "cash")
+
+    def test_confidence_sigmoid_range(self):
+        """验证 confidence 在 [0, 1] 范围内且单调递增."""
+        engine = SignalEngine()
+        # abs_score low
+        self.assertAlmostEqual(engine._compute_confidence(0.0), 0.011, places=2)
+        # abs_score at midpoint
+        self.assertAlmostEqual(engine._compute_confidence(1.5), 0.5, places=1)
+        # abs_score high
+        self.assertGreater(engine._compute_confidence(3.0), 0.98)
+
+    def test_signal_source_is_always_algorithm(self):
+        """SignalEngine 产出的 signal_source 始终为 'algorithm'."""
+        ctx = _ctx(ta=_make_ta(ma5=50, ma10=48, ma20=45, adx=28,
+                               plus_di=25, minus_di=15, obv_bullish_divergence=True),
+                   patterns=[_make_pattern(volume_confirmed=True, confidence=0.8)],
+                   sentiment=_make_sentiment(temperature="risk_on"))
+        signal = self.engine.generate_signal("600519", ctx)
+        self.assertEqual(signal.signal_source, "algorithm")

@@ -1,0 +1,585 @@
+"""算法信号引擎 — Scorecard 规则模型替代 LLM 交易决策.
+
+T-017: LLM 角色降级 — SignalEngine 产出 TradeSignal，
+LLM 降级为信号解释者和情境补充者。
+
+核心设计:
+- 15 条可配置权重规则，累加总分
+- > +1.5 → long，< -1.5 → cash，介于之间 → cash
+- 置信度 = sigmoid(abs(total_score)) 纯数学
+- 异常时静默回退到 cash
+"""
+
+from __future__ import annotations
+
+import math
+import logging
+from typing import Any, Callable, Dict, List, Optional
+
+from src.core.pnl_simulator import TradeSignal
+
+logger = logging.getLogger(__name__)
+
+
+# ── dataclasses ──────────────────────────────────────────────────────────────
+
+class SignalRule:
+    """信号规则 — 一条条件 + 权重."""
+
+    __slots__ = ("name", "category", "condition", "weight", "evidence")
+
+    def __init__(
+        self,
+        name: str,
+        category: str,
+        condition: Callable,
+        weight: float,
+        evidence: str = "",
+    ):
+        self.name = name
+        self.category = category  # trend / momentum / pattern / sentiment / volume / chip
+        self.condition = condition
+        self.weight = weight
+        self.evidence = evidence
+
+
+class SignalContext:
+    """SignalEngine 输入上下文 — 所有算法产出的聚合.
+
+    P2 字段追加: fundamental_signal / news_signal. 现有字段语义不变。
+    """
+
+    __slots__ = ("code", "market", "trend_analysis", "patterns",
+                 "market_sentiment", "chip_data", "chan_result",
+                 "fundamental_signal", "news_signal")
+
+    def __init__(
+        self,
+        code: str,
+        market: str,
+        trend_analysis: Optional[Dict[str, Any]] = None,
+        patterns: Optional[List[Any]] = None,
+        market_sentiment: Optional[Any] = None,
+        chip_data: Optional[Dict[str, Any]] = None,
+        chan_result: Optional[Dict[str, Any]] = None,
+        fundamental_signal: Optional[Any] = None,
+        news_signal: Optional[Any] = None,
+    ):
+        self.code = code
+        self.market = market  # "cn" / "hk" / "us"
+        self.trend_analysis = _normalize_trend_analysis(trend_analysis or {})
+        self.patterns = patterns or []
+        self.market_sentiment = market_sentiment
+        self.chip_data = chip_data or {}
+        self.chan_result = chan_result or {}
+        # P2 — 基本面 / 消息面信号；fail-open: 缺失时 None
+        self.fundamental_signal = fundamental_signal
+        self.news_signal = news_signal
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def _get_nested(data: dict, *keys, default=None):
+    """Safely get nested dict value."""
+    for k in keys:
+        if isinstance(data, dict):
+            data = data.get(k, {})
+        else:
+            return default
+    return data if data != {} else default
+
+
+def _to_float(val, default=0.0) -> float:
+    """Safe float conversion."""
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return default
+
+
+def _normalize_trend_analysis(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Map TrendAnalysisResult.to_dict keys to SignalEngine rule names."""
+    if not isinstance(data, dict):
+        return {}
+
+    normalized = dict(data)
+    aliases = {
+        "adx": ("adx_value",),
+        "plus_di": ("di_plus",),
+        "minus_di": ("di_minus",),
+        "bollinger_upper": ("bb_upper",),
+        "bollinger_lower": ("bb_lower",),
+        "atr": ("atr_14",),
+        "rsi": ("rsi_14", "rsi_12", "rsi_6", "rsi_24"),
+    }
+    for target, source_keys in aliases.items():
+        if normalized.get(target) is not None:
+            continue
+        for source_key in source_keys:
+            value = normalized.get(source_key)
+            if value is not None:
+                normalized[target] = value
+                break
+    return normalized
+
+
+# ── SignalEngine ─────────────────────────────────────────────────────────────
+
+class SignalEngine:
+    """量化信号引擎 — 规则评分卡模型产出交易信号."""
+
+    def __init__(self, config=None):
+        self.config = config
+        self._enabled = getattr(config, "enabled", True) if config else True
+
+    # ── public API ───────────────────────────────────────────────────────
+
+    def generate_signal(self, code: str, context: SignalContext) -> TradeSignal:
+        """主入口 — 根据算法上下文生成 TradeSignal.
+
+        异常时静默回退到 cash。
+        """
+        if not self._enabled:
+            return TradeSignal(direction="cash", signal_source="algorithm", confidence=0.0)
+
+        try:
+            return self._do_generate(code, context)
+        except Exception:
+            logger.warning("SignalEngine.generate_signal 异常", exc_info=True)
+            return TradeSignal(direction="cash", signal_source="algorithm", confidence=0.0)
+
+    # ── internal ─────────────────────────────────────────────────────────
+
+    def _do_generate(self, code: str, ctx: SignalContext) -> TradeSignal:
+        market = ctx.market.lower() if ctx.market else "cn"
+        rules = self._build_rules(market)
+        ta = ctx.trend_analysis or {}
+
+        triggered: List[SignalRule] = []
+        total = 0.0
+        is_choppy = False
+
+        for rule in rules:
+            if rule.name == "ADX_CHOPPY":
+                if self._is_rule_enabled(rule, market) and rule.condition(ta, ctx):
+                    is_choppy = True
+                continue
+            if not self._is_rule_enabled(rule, market):
+                continue
+            try:
+                if rule.condition(ta, ctx):
+                    weight = self._get_rule_weight(rule, market)
+                    if is_choppy and rule.category == "trend":
+                        weight *= 0.5
+                    total += weight
+                    triggered.append(rule)
+            except Exception:
+                logger.debug("规则 %s 执行异常", rule.name, exc_info=True)
+
+        direction = "long" if total > self._long_threshold() else "cash"
+        confidence = self._compute_confidence(abs(total)) if direction == "long" else 0.0
+
+        entry_price = self._resolve_entry(ctx)
+        stop_loss = self._resolve_stop_loss(ctx, entry_price)
+
+        logger.info(
+            "SignalEngine %s: score=%.2f dir=%s conf=%.2f rules=%d",
+            code, total, direction, confidence, len(triggered),
+        )
+
+        return TradeSignal(
+            direction=direction,
+            entry_price=entry_price,
+            stop_loss=stop_loss,
+            take_profit=None,
+            signal_source="algorithm",
+            confidence=confidence,
+            triggered_rules=[
+                {"name": r.name, "category": r.category, "evidence": r.evidence}
+                for r in triggered
+            ] if triggered else None,
+        )
+
+    # ── rule builder ─────────────────────────────────────────────────────
+
+    def _build_rules(self, market: str) -> List[SignalRule]:
+        is_us = market in ("us", "usd")
+
+        rules: List[SignalRule] = [
+            # ADX_CHOPPY must be first — it's a modifier for trend rules
+            SignalRule("ADX_CHOPPY", "trend",
+                       _rule_adx_choppy, 0.0,
+                       "ADX < 20，震荡市，趋势规则折半"),
+            # ── trend ─────────────────────────────────────────────
+            SignalRule("MA_BULLISH_ALIGNMENT", "trend",
+                       _rule_ma_bullish(is_us), 0.5,
+                       "MA 多头排列" if not is_us else "EMA8 > EMA21 > SMA50"),
+            SignalRule("MA_BEARISH_ALIGNMENT", "trend",
+                       _rule_ma_bearish(is_us), -0.3,
+                       "MA 空头排列" if not is_us else "EMA8 < EMA21 < SMA50"),
+            SignalRule("ADX_TREND_STRONG", "trend",
+                       _rule_adx_strong, 0.4,
+                       "ADX > 25 且 +DI > -DI，强趋势"),
+            # ── momentum ──────────────────────────────────────────
+            SignalRule("OBV_BULLISH_DIVERGENCE", "momentum",
+                       _rule_obv_bullish, 0.6,
+                       "OBV 底背离 — 价格新低 OBV 不配合"),
+            SignalRule("OBV_BEARISH_DIVERGENCE", "momentum",
+                       _rule_obv_bearish, -0.5,
+                       "OBV 顶背离 — 价格新高 OBV 不配合"),
+            SignalRule("BOLLINGER_OVERSOLD", "momentum",
+                       _rule_bb_oversold, 0.3,
+                       "价格接近布林下轨，超卖"),
+            SignalRule("BOLLINGER_OVERBOUGHT", "momentum",
+                       _rule_bb_overbought, -0.3,
+                       "价格接近布林上轨，超买"),
+            SignalRule("KDJ_OVERSOLD", "momentum",
+                       _rule_kdj_oversold, 0.3,
+                       "K < 20 且 J < 0，超卖"),
+            SignalRule("KDJ_OVERBOUGHT", "momentum",
+                       _rule_kdj_overbought, -0.3,
+                       "K > 80 且 J > 100，超买"),
+            SignalRule("RSI_STRONG_MOMENTUM", "momentum",
+                       _rule_rsi_momentum, 0.3,
+                       "RSI 40-70 区间上行，健康动量"),
+            # ── pattern ───────────────────────────────────────────
+            SignalRule("PATTERN_BREAKOUT", "pattern",
+                       _rule_pattern_breakout, 0.8,
+                       "检测到突破形态且成交量确认"),
+            # ── sentiment ─────────────────────────────────────────
+            SignalRule("MARKET_RISK_ON", "sentiment",
+                       _rule_sentiment_risk_on, 0.3,
+                       "市场情绪 Risk-On"),
+            SignalRule("MARKET_RISK_OFF", "sentiment",
+                       _rule_sentiment_risk_off, -0.4,
+                       "市场情绪 Risk-Off"),
+            # ── chip ──────────────────────────────────────────────
+            SignalRule("CHIP_PROFIT_HIGH", "chip",
+                       _rule_chip_high_profit, 0.4,
+                       "获利比例 > 80% 且集中度 > 70%"),
+            # ── fundamental (P2) ──────────────────────────────────
+            SignalRule("FUND_VALUATION_LOW", "fundamental",
+                       _rule_fund_valuation_low, 0.5,
+                       "估值 z-score < -1，低估"),
+            SignalRule("FUND_VALUATION_HIGH", "fundamental",
+                       _rule_fund_valuation_high, -0.4,
+                       "估值 z-score > 1.5，高估"),
+            SignalRule("FUND_EARNINGS_BEAT", "fundamental",
+                       _rule_fund_earnings_beat, 0.5,
+                       "EPS surprise > +5%，超预期"),
+            SignalRule("FUND_QUALITY_HIGH", "fundamental",
+                       _rule_fund_quality_high, 0.3,
+                       "质量分 > 75，ROE/利润率/负债综合优"),
+            # ── news (P2) ──────────────────────────────────────────
+            SignalRule("NEWS_POSITIVE_RECENT", "news",
+                       _rule_news_positive_recent, 0.5,
+                       "近 14 天 polarity > +0.5 的利好事件"),
+            SignalRule("NEWS_NEGATIVE_CATALYST", "news",
+                       _rule_news_negative_catalyst, -0.6,
+                       "近 30 天 polarity < -0.5 的利空催化剂"),
+        ]
+
+        # Ichimoku — US only
+        if is_us:
+            rules.append(SignalRule("ICHIMOKU_ABOVE_CLOUD", "trend",
+                         _rule_ichimoku_above_cloud, 0.3,
+                         "价格在一目均衡云层上方"))
+
+        return rules
+
+    # ── thresholds ───────────────────────────────────────────────────────
+
+    def _long_threshold(self) -> float:
+        if self.config:
+            return getattr(self.config, "long_threshold", 1.5)
+        return 1.5
+
+    def _market_override(self, rule_name: str, market: Optional[str]) -> Optional[Any]:
+        """Look up per-market rule override; returns SignalEngineRuleConfig or None."""
+        if not self.config or not market:
+            return None
+        profiles = getattr(self.config, "market_profiles", None)
+        if not profiles:
+            return None
+        profile = profiles.get(market.lower())
+        if not profile:
+            return None
+        overrides = getattr(profile, "rule_overrides", None)
+        if not overrides:
+            return None
+        return overrides.get(rule_name)
+
+    def _is_rule_enabled(self, rule: SignalRule, market: Optional[str] = None) -> bool:
+        # P3 — per-market override wins
+        override = self._market_override(rule.name, market)
+        if override is not None:
+            return override.enabled
+        if self.config and hasattr(self.config, "rules"):
+            rc = self.config.rules.get(rule.name)
+            if rc:
+                return rc.enabled
+        return True
+
+    def _get_rule_weight(self, rule: SignalRule, market: Optional[str] = None) -> float:
+        # P3 — per-market override wins (allows zeroing out a rule in one market)
+        override = self._market_override(rule.name, market)
+        if override is not None:
+            return override.weight
+        if self.config and hasattr(self.config, "rules"):
+            rc = self.config.rules.get(rule.name)
+            if rc:
+                return rc.weight
+        return rule.weight
+
+    def _compute_confidence(self, abs_score: float) -> float:
+        """Sigmoid 映射 abs_score ⇒ confidence."""
+        mp = 1.5
+        steep = 3.0
+        if self.config:
+            mp = getattr(self.config, "confidence_midpoint", 1.5)
+            steep = getattr(self.config, "confidence_steepness", 3.0)
+        try:
+            return 1.0 / (1.0 + math.exp(-steep * (abs_score - mp)))
+        except OverflowError:
+            return 1.0 if abs_score > mp else 0.0
+
+    # ── price resolution ─────────────────────────────────────────────────
+
+    def _resolve_entry(self, ctx: SignalContext) -> Optional[float]:
+        """从形态 pivot 或当前价确定入场价."""
+        for p in ctx.patterns:
+            pivot = getattr(p, "pivot_price", None)
+            if pivot is not None:
+                return float(pivot)
+        ta = ctx.trend_analysis or {}
+        price = _to_float(_get_nested(ta, "current_price"))
+        return price if price > 0 else None
+
+    def _resolve_stop_loss(self, ctx: SignalContext, entry: Optional[float]) -> Optional[float]:
+        """从形态止损或 ATR 估算止损."""
+        for p in ctx.patterns:
+            sl = getattr(p, "stop_loss", None)
+            if sl is not None:
+                return float(sl)
+        ta = ctx.trend_analysis or {}
+        atr = _to_float(_get_nested(ta, "atr"), 0)
+        if atr > 0 and entry:
+            return round(entry - atr * 2.0, 2)
+        if entry:
+            return round(entry * 0.95, 2)
+        return None
+
+
+# ── rule conditions (pure functions, no side effects) ────────────────────────
+
+
+def _rule_ma_bullish(is_us: bool):
+    def _check(ta: dict, ctx: SignalContext) -> bool:
+        if is_us:
+            e8 = _to_float(_get_nested(ta, "ema8"))
+            e21 = _to_float(_get_nested(ta, "ema21"))
+            s50 = _to_float(_get_nested(ta, "sma50"))
+            return e8 > e21 > s50 > 0
+        m5 = _to_float(_get_nested(ta, "ma5"))
+        m10 = _to_float(_get_nested(ta, "ma10"))
+        m20 = _to_float(_get_nested(ta, "ma20"))
+        return m5 > m10 > m20 > 0
+    return _check
+
+
+def _rule_ma_bearish(is_us: bool):
+    def _check(ta: dict, ctx: SignalContext) -> bool:
+        if is_us:
+            e8 = _to_float(_get_nested(ta, "ema8"))
+            e21 = _to_float(_get_nested(ta, "ema21"))
+            s50 = _to_float(_get_nested(ta, "sma50"))
+            return 0 < e8 < e21 < s50
+        m5 = _to_float(_get_nested(ta, "ma5"))
+        m10 = _to_float(_get_nested(ta, "ma10"))
+        m20 = _to_float(_get_nested(ta, "ma20"))
+        return 0 < m5 < m10 < m20
+    return _check
+
+
+def _rule_adx_strong(ta: dict, ctx: SignalContext) -> bool:
+    adx = _to_float(_get_nested(ta, "adx"))
+    plus_di = _to_float(_get_nested(ta, "plus_di"))
+    minus_di = _to_float(_get_nested(ta, "minus_di"))
+    return adx > 25 and plus_di > minus_di
+
+
+def _rule_adx_choppy(ta: dict, ctx: SignalContext) -> bool:
+    adx = _to_float(_get_nested(ta, "adx"))
+    return 0 < adx < 20
+
+
+def _rule_obv_bullish(ta: dict, ctx: SignalContext) -> bool:
+    """OBV 底背离 — 价格近 20 日新低但 OBV 未同步新低."""
+    obv_div = _get_nested(ta, "obv_divergence")
+    if isinstance(obv_div, str):
+        return "bullish" in obv_div.lower()
+    return bool(_get_nested(ta, "obv_bullish_divergence", default=False))
+
+
+def _rule_obv_bearish(ta: dict, ctx: SignalContext) -> bool:
+    obv_div = _get_nested(ta, "obv_divergence")
+    if isinstance(obv_div, str):
+        return "bearish" in obv_div.lower()
+    return bool(_get_nested(ta, "obv_bearish_divergence", default=False))
+
+
+def _rule_pattern_breakout(ta: dict, ctx: SignalContext) -> bool:
+    for p in ctx.patterns:
+        if getattr(p, "volume_confirmed", False):
+            return True
+    return any(getattr(p, "confidence", 0) > 0.6 for p in ctx.patterns)
+
+
+def _rule_bb_oversold(ta: dict, ctx: SignalContext) -> bool:
+    price = _to_float(_get_nested(ta, "current_price"))
+    lower = _to_float(_get_nested(ta, "bollinger_lower"))
+    if price <= 0 or lower <= 0:
+        return False
+    return (price - lower) / lower <= 0.05
+
+
+def _rule_bb_overbought(ta: dict, ctx: SignalContext) -> bool:
+    price = _to_float(_get_nested(ta, "current_price"))
+    upper = _to_float(_get_nested(ta, "bollinger_upper"))
+    if price <= 0 or upper <= 0:
+        return False
+    return (upper - price) / upper <= 0.05
+
+
+def _rule_kdj_oversold(ta: dict, ctx: SignalContext) -> bool:
+    k = _to_float(_get_nested(ta, "kdj_k"))
+    j = _to_float(_get_nested(ta, "kdj_j"))
+    return k < 20 and j < 0
+
+
+def _rule_kdj_overbought(ta: dict, ctx: SignalContext) -> bool:
+    k = _to_float(_get_nested(ta, "kdj_k"))
+    j = _to_float(_get_nested(ta, "kdj_j"))
+    return k > 80 and j > 100
+
+
+def _rule_rsi_momentum(ta: dict, ctx: SignalContext) -> bool:
+    rsi = _to_float(_get_nested(ta, "rsi"))
+    if not (40 <= rsi <= 70):
+        return False
+    # 简化判断: RSI 在中性偏强区域即可
+    return True
+
+
+def _rule_ichimoku_above_cloud(ta: dict, ctx: SignalContext) -> bool:
+    price = _to_float(_get_nested(ta, "current_price"))
+    cloud_top = _to_float(_get_nested(ta, "ichimoku_cloud_top"))
+    return price > cloud_top > 0
+
+
+def _rule_sentiment_risk_on(ta: dict, ctx: SignalContext) -> bool:
+    ms = ctx.market_sentiment
+    if ms is None:
+        return False
+    temp = getattr(ms, "temperature", None)
+    if isinstance(ms, dict):
+        temp = ms.get("temperature")
+    return str(temp).lower() == "risk_on"
+
+
+def _rule_sentiment_risk_off(ta: dict, ctx: SignalContext) -> bool:
+    ms = ctx.market_sentiment
+    if ms is None:
+        return False
+    temp = getattr(ms, "temperature", None)
+    if isinstance(ms, dict):
+        temp = ms.get("temperature")
+    return str(temp).lower() == "risk_off"
+
+
+def _rule_chip_high_profit(ta: dict, ctx: SignalContext) -> bool:
+    cd = ctx.chip_data or {}
+    profit = _to_float(_get_nested(cd, "profit_ratio"))
+    conc = _to_float(_get_nested(cd, "concentration_90"))
+    # 若 concentration_90 不存在，尝试 concentration_70
+    if conc == 0:
+        conc = _to_float(_get_nested(cd, "concentration_70"))
+    return profit > 80 and conc > 70
+
+
+# ── P2 — 基本面 / 消息面规则 ────────────────────────────────────────────────
+
+def _fundamental_field(ctx: SignalContext, key: str) -> Optional[float]:
+    """Safely read a fundamental field, fail-open on None."""
+    fs = ctx.fundamental_signal
+    if fs is None:
+        return None
+    val = getattr(fs, key, None)
+    if val is None and isinstance(fs, dict):
+        val = fs.get(key)
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _news_field(ctx: SignalContext, key: str) -> Any:
+    ns = ctx.news_signal
+    if ns is None:
+        return None
+    val = getattr(ns, key, None)
+    if val is None and isinstance(ns, dict):
+        val = ns.get(key)
+    return val
+
+
+def _rule_fund_valuation_low(ta: dict, ctx: SignalContext) -> bool:
+    """估值 z-score < -1（低估超过 1 标准差）→ 看多信号."""
+    z = _fundamental_field(ctx, "valuation_zscore")
+    return z is not None and z < -1.0
+
+
+def _rule_fund_valuation_high(ta: dict, ctx: SignalContext) -> bool:
+    """估值 z-score > +1.5（明显高估）→ 看空信号."""
+    z = _fundamental_field(ctx, "valuation_zscore")
+    return z is not None and z > 1.5
+
+
+def _rule_fund_earnings_beat(ta: dict, ctx: SignalContext) -> bool:
+    """EPS surprise > +5% → 看多信号."""
+    s = _fundamental_field(ctx, "earnings_surprise")
+    return s is not None and s > 5.0
+
+
+def _rule_fund_quality_high(ta: dict, ctx: SignalContext) -> bool:
+    """质量分 > 75（ROE 高 / 负债低 / 利润率高）→ 看多信号."""
+    q = _fundamental_field(ctx, "quality_score")
+    return q is not None and q > 75.0
+
+
+def _rule_news_positive_recent(ta: dict, ctx: SignalContext) -> bool:
+    """近 14 天内 polarity > +0.5 的事件 → 看多信号."""
+    pol = _news_field(ctx, "event_polarity")
+    age = _news_field(ctx, "event_recency")
+    if pol is None or age is None:
+        return False
+    try:
+        return float(pol) > 0.5 and float(age) <= 14
+    except (TypeError, ValueError):
+        return False
+
+
+def _rule_news_negative_catalyst(ta: dict, ctx: SignalContext) -> bool:
+    """近 30 天内 polarity < -0.5 的事件 → 看空信号."""
+    pol = _news_field(ctx, "event_polarity")
+    age = _news_field(ctx, "event_recency")
+    if pol is None or age is None:
+        return False
+    try:
+        return float(pol) < -0.5 and float(age) <= 30
+    except (TypeError, ValueError):
+        return False

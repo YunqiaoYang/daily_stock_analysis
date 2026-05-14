@@ -531,3 +531,264 @@ def merge_stock_config(base: StockTypeConfig, overrides: Dict[str, Any]) -> Stoc
             setattr(config, key, value)
 
     return config
+
+
+# ============================================================
+# 算法信号引擎（SignalEngine）配置
+# ============================================================
+
+@dataclass
+class SignalEngineRuleConfig:
+    """SignalEngine 单条规则配置."""
+    weight: float = 0.0
+    enabled: bool = True
+
+
+@dataclass
+class MarketProfileConfig:
+    """P3 — 市场分层规则覆盖.
+
+    rule_overrides: {RULE_NAME: SignalEngineRuleConfig} — weight/enabled per market.
+    """
+    rule_overrides: Dict[str, SignalEngineRuleConfig] = field(default_factory=dict)
+
+
+@dataclass
+class SignalEngineConfig:
+    """SignalEngine 完整配置."""
+    enabled: bool = True
+    min_confidence_for_long: float = 0.55
+    long_threshold: float = 1.5
+    cash_threshold: float = -1.5
+    confidence_midpoint: float = 1.5
+    confidence_steepness: float = 3.0
+    rules: Dict[str, SignalEngineRuleConfig] = field(default_factory=dict)
+    # P3 — 市场分层
+    market_profiles: Dict[str, MarketProfileConfig] = field(default_factory=dict)
+
+
+def load_signal_engine_config(config_path: Optional[str] = None) -> SignalEngineConfig:
+    """从 YAML 加载 SignalEngine 配置."""
+    if config_path is None:
+        base_path = Path(__file__).parent.parent
+        config_path = base_path / "strategies" / "analysis_config.yaml"
+
+    config = SignalEngineConfig()
+
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        logger.warning("无法加载 SignalEngine 配置: %s", config_path, exc_info=True)
+        return config
+
+    se = data.get("signal_engine")
+    if not se:
+        return config
+
+    config.enabled = bool(se.get("enabled", True))
+    config.min_confidence_for_long = float(se.get("min_confidence_for_long", 0.55))
+
+    thresholds = se.get("thresholds", {})
+    config.long_threshold = float(thresholds.get("long_threshold", 1.5))
+    config.cash_threshold = float(thresholds.get("cash_threshold", -1.5))
+
+    confidence = se.get("confidence", {})
+    config.confidence_midpoint = float(confidence.get("midpoint", 1.5))
+    config.confidence_steepness = float(confidence.get("steepness", 3.0))
+
+    rules_raw = se.get("rules", {})
+    config.rules = {
+        name: SignalEngineRuleConfig(
+            weight=float(rule.get("weight", 0.0)),
+            enabled=bool(rule.get("enabled", True)),
+        )
+        for name, rule in rules_raw.items()
+    }
+
+    # P3 — market_profile: per-market rule overrides
+    profiles_raw = se.get("market_profile", {}) or {}
+    market_profiles: Dict[str, MarketProfileConfig] = {}
+    for market_key, profile_data in profiles_raw.items():
+        if not isinstance(profile_data, dict):
+            continue
+        overrides_raw = profile_data.get("rule_overrides", {}) or {}
+        overrides = {
+            name: SignalEngineRuleConfig(
+                weight=float(rule.get("weight", 0.0)),
+                enabled=bool(rule.get("enabled", True)),
+            )
+            for name, rule in overrides_raw.items()
+            if isinstance(rule, dict)
+        }
+        market_profiles[market_key.lower()] = MarketProfileConfig(rule_overrides=overrides)
+    config.market_profiles = market_profiles
+
+    return config
+
+
+# ============================================================
+# 市场情绪温度计（Market Sentiment）配置 — T-018
+# ============================================================
+
+@dataclass
+class MarketSentimentConfig:
+    """市场情绪温度计配置."""
+    enabled: bool = True
+    cache_ttl: int = 300
+    sector_sentiment_enabled: bool = False
+    percentile_window_1y: int = 252
+    percentile_window_3y: int = 756
+    fear_greed_weights: Dict[str, float] = field(default_factory=lambda: {
+        "advance_decline": 0.30,
+        "new_high_new_low": 0.25,
+        "vix": 0.25,
+        "put_call": 0.20,
+    })
+    temperature_thresholds: Dict[str, float] = field(default_factory=lambda: {
+        "risk_on": 60,
+        "risk_off": 40,
+    })
+
+
+def load_market_sentiment_config(config_path: Optional[str] = None) -> MarketSentimentConfig:
+    """从 YAML 加载 MarketSentiment 配置."""
+    if config_path is None:
+        base_path = Path(__file__).parent.parent
+        config_path = base_path / "strategies" / "analysis_config.yaml"
+
+    config = MarketSentimentConfig()
+
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        return config
+
+    ms = data.get("market_sentiment")
+    if not ms:
+        return config
+
+    config.enabled = bool(ms.get("enabled", True))
+    config.cache_ttl = int(ms.get("cache_ttl", 300))
+    config.sector_sentiment_enabled = bool(ms.get("sector_sentiment_enabled", False))
+    config.percentile_window_1y = int(ms.get("percentile_window_1y", 252))
+    config.percentile_window_3y = int(ms.get("percentile_window_3y", 756))
+
+    weights = ms.get("fear_greed_weights", {})
+    if weights:
+        config.fear_greed_weights = {
+            "advance_decline": float(weights.get("advance_decline", 0.30)),
+            "new_high_new_low": float(weights.get("new_high_new_low", 0.25)),
+            "vix": float(weights.get("vix", 0.25)),
+            "put_call": float(weights.get("put_call", 0.20)),
+        }
+
+    thresholds = ms.get("temperature_thresholds", {})
+    if thresholds:
+        config.temperature_thresholds = {
+            "risk_on": float(thresholds.get("risk_on", 60)),
+            "risk_off": float(thresholds.get("risk_off", 40)),
+        }
+
+    return config
+
+
+# ============================================================
+# 仓位管理系统（Position Sizer）配置 — T-019
+# ============================================================
+
+@dataclass
+class PositionSizerConfig:
+    """仓位管理系统配置."""
+    enabled: bool = True
+    kelly_fraction: float = 0.5
+    max_position_pct: float = 25.0
+    max_risk_per_trade_pct: float = 2.0
+    atr_stop_multiplier: float = 2.0
+    atr_take_profit_multiplier: float = 3.0
+    atr_period: int = 14
+    max_same_sector: int = 3
+    default_win_rate: float = 0.50
+    default_avg_win_pct: float = 3.0
+    default_avg_loss_pct: float = 2.0
+    min_samples: int = 20
+
+
+def load_position_sizer_config(config_path: Optional[str] = None) -> PositionSizerConfig:
+    """从 YAML 加载 PositionSizer 配置."""
+    if config_path is None:
+        base_path = Path(__file__).parent.parent
+        config_path = base_path / "strategies" / "analysis_config.yaml"
+
+    config = PositionSizerConfig()
+
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        logger.warning("无法加载 PositionSizer 配置", exc_info=True)
+        return config
+
+    ps = data.get("position_sizing")
+    if not ps:
+        return config
+
+    config.enabled = bool(ps.get("enabled", True))
+    config.kelly_fraction = float(ps.get("kelly_fraction", 0.5))
+    config.max_position_pct = float(ps.get("max_position_pct", 25.0))
+    config.max_risk_per_trade_pct = float(ps.get("max_risk_per_trade_pct", 2.0))
+    config.atr_stop_multiplier = float(ps.get("atr_stop_multiplier", 2.0))
+    config.atr_take_profit_multiplier = float(ps.get("atr_take_profit_multiplier", 3.0))
+    config.atr_period = int(ps.get("atr_period", 14))
+    config.max_same_sector = int(ps.get("max_same_sector", 3))
+
+    cold = ps.get("cold_start", {})
+    if cold:
+        config.default_win_rate = float(cold.get("default_win_rate", 0.50))
+        config.default_avg_win_pct = float(cold.get("default_avg_win_pct", 3.0))
+        config.default_avg_loss_pct = float(cold.get("default_avg_loss_pct", 2.0))
+        config.min_samples = int(cold.get("min_samples", 20))
+
+    return config
+
+
+# ============================================================
+# 资金流与微观结构数据配置 — T-020
+# ============================================================
+
+@dataclass
+class CapitalFlowConfig:
+    """资金流数据服务配置."""
+    enabled: bool = True
+    cache_ttl: int = 120
+    north_bound_lookback: int = 5
+    main_force_lookback: int = 5
+    sector_rotation: bool = True
+
+
+def load_capital_flow_config(config_path: Optional[str] = None) -> CapitalFlowConfig:
+    """从 YAML 加载 CapitalFlow 配置."""
+    if config_path is None:
+        base_path = Path(__file__).parent.parent
+        config_path = base_path / "strategies" / "analysis_config.yaml"
+
+    config = CapitalFlowConfig()
+
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        return config
+
+    cf = data.get("capital_flow")
+    if not cf:
+        return config
+
+    config.enabled = bool(cf.get("enabled", True))
+    config.cache_ttl = int(cf.get("cache_ttl", 120))
+    config.north_bound_lookback = int(cf.get("north_bound_lookback", 5))
+    config.main_force_lookback = int(cf.get("main_force_lookback", 5))
+    config.sector_rotation = bool(cf.get("sector_rotation", True))
+
+    return config
