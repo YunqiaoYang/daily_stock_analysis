@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { analysisApi, DuplicateTaskError } from '../api/analysis';
 import type { ParsedApiError } from '../api/error';
-import { getParsedApiError } from '../api/error';
+import { createParsedApiError, getParsedApiError } from '../api/error';
 import { historyApi } from '../api/history';
 import { stocksApi } from '../api/stocks';
 import { systemConfigApi } from '../api/systemConfig';
@@ -16,6 +16,7 @@ import type {
   HomeMarket,
   ReportFileContent,
   ReportFileSummary,
+  TaskInfo,
 } from '../types/analysis';
 import type { PriceMonitorStatusResponse } from '../types/systemConfig';
 import { getRecentStartDate, getTodayInShanghai } from '../utils/format';
@@ -181,6 +182,8 @@ function createInitialState() {
     actionableSignals: [] as ActionableSignalItem[],
     isLoadingPriceMonitor: false,
     priceMonitorError: null as ParsedApiError | null,
+    activeTasks: [] as TaskInfo[],
+    removedTaskIds: [] as string[],
   };
 }
 
@@ -692,6 +695,8 @@ export interface StockPoolState {
   actionableSignals: ActionableSignalItem[];
   isLoadingPriceMonitor: boolean;
   priceMonitorError: ParsedApiError | null;
+  activeTasks: TaskInfo[];
+  removedTaskIds: string[];
   setQuery: (query: string) => void;
   clearError: () => void;
   clearInlineMessages: () => void;
@@ -716,6 +721,10 @@ export interface StockPoolState {
   selectReportFile: (filename: string) => Promise<void>;
   focusLatestHistoryByStock: (stockCode: string) => Promise<void>;
   resetDashboardState: () => void;
+  syncTaskCreated: (task: TaskInfo) => void;
+  syncTaskUpdated: (task: TaskInfo) => void;
+  syncTaskFailed: (task: TaskInfo) => void;
+  removeTask: (taskId: string) => void;
 }
 
 export const useStockPoolStore = create<StockPoolState>((set, get) => ({
@@ -1155,5 +1164,67 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
     analyzeRequestSeq = 0;
     useTaskManagerStore.getState().clear();
     set({ ...createInitialState() });
+  },
+
+  syncTaskCreated: (task) => {
+    set((state) => {
+      if (state.removedTaskIds.includes(task.taskId)) {
+        return {};
+      }
+
+      const alreadyExists = state.activeTasks.some((item) => item.taskId === task.taskId);
+      if (alreadyExists) {
+        return {};
+      }
+
+      return { activeTasks: [...state.activeTasks, task] };
+    });
+  },
+
+  syncTaskUpdated: (task) => {
+    set((state) => {
+      if (state.removedTaskIds.includes(task.taskId)) {
+        return {};
+      }
+
+      const index = state.activeTasks.findIndex((item) => item.taskId === task.taskId);
+      if (index === -1) {
+        return {};
+      }
+
+      const nextTasks = [...state.activeTasks];
+      nextTasks[index] = { ...nextTasks[index], ...task };
+      return { activeTasks: nextTasks };
+    });
+  },
+
+  syncTaskFailed: (task) => {
+    set((state) => {
+      const index = state.activeTasks.findIndex((item) => item.taskId === task.taskId);
+      if (index !== -1) {
+        const nextTasks = [...state.activeTasks];
+        nextTasks[index] = { ...nextTasks[index], ...task };
+        return { activeTasks: nextTasks };
+      }
+
+      if (state.removedTaskIds.includes(task.taskId)) {
+        return {};
+      }
+
+      return { error: createParsedApiError({
+        title: '分析失败',
+        message: task.error ?? '未知错误',
+        status: 500,
+      }) };
+    });
+  },
+
+  removeTask: (taskId) => {
+    set((state) => ({
+      activeTasks: state.activeTasks.filter((item) => item.taskId !== taskId),
+      removedTaskIds: state.removedTaskIds.includes(taskId)
+        ? state.removedTaskIds
+        : [...state.removedTaskIds, taskId],
+    }));
   },
 }));

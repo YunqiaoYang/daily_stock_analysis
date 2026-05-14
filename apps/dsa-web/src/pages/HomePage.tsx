@@ -1,19 +1,34 @@
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ApiErrorAlert, ConfirmDialog, Button, EmptyState, InlineAlert } from '../components/common';
 import { DashboardStateBlock } from '../components/dashboard';
+import { ActionableSignalsPanel } from '../components/home/ActionableSignalsPanel';
+import { ReportFilePanel } from '../components/home/ReportFilePanel';
+import { MarketSentimentIndicator } from '../components/home/MarketSentimentIndicator';
+import { ReportFileWorkspace } from '../components/home/ReportFileWorkspace';
+import { StockListBatchAnalyzeDrawer } from '../components/home/StockListBatchAnalyzeDrawer';
+import { StockListControlPanel, type StockListViewItem } from '../components/home/StockListControlPanel';
 import { StockAutocomplete } from '../components/StockAutocomplete';
 import { HistoryList } from '../components/history';
 import { ReportMarkdown, ReportSummary } from '../components/report';
 import { TaskPanel } from '../components/tasks';
 import { useDashboardLifecycle, useHomeDashboardState } from '../hooks';
+import { useTaskManagerStore } from '../stores';
+import { buildFutuGroupListId, type StockListCandidate } from '../stores/stockPoolStore';
+import type { TaskInfo } from '../types/analysis';
+import { filterCodesByMarket, normalizeCodes } from '../utils/stockMarket';
 import { getReportText, normalizeReportLanguage } from '../utils/reportLanguage';
 
 const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [batchAnalyzeDrawer, setBatchAnalyzeDrawer] = useState<{
+    listLabel: string;
+    candidates: StockListCandidate[];
+  } | null>(null);
+  const [selectedBatchCodes, setSelectedBatchCodes] = useState<string[]>([]);
 
   const {
     query,
@@ -29,8 +44,22 @@ const HomePage: React.FC = () => {
     hasMore,
     selectedReport,
     isLoadingReport,
-    activeTasks,
     markdownDrawerOpen,
+    configuredStockList,
+    futuStockGroups,
+    activeStockListId,
+    customStockLists,
+    reportFiles,
+    selectedReportFileName,
+    selectedReportFile,
+    isLoadingReportFiles,
+    isLoadingReportFile,
+    reportFilesError,
+    workspaceMode,
+    priceMonitorStatus,
+    actionableSignals,
+    isLoadingPriceMonitor,
+    priceMonitorError,
     setQuery,
     clearError,
     loadInitialHistory,
@@ -41,6 +70,7 @@ const HomePage: React.FC = () => {
     toggleSelectAllVisible,
     deleteSelectedHistory,
     submitAnalysis,
+    submitBatchAnalysis,
     notify,
     setNotify,
     syncTaskCreated,
@@ -49,12 +79,22 @@ const HomePage: React.FC = () => {
     removeTask,
     openMarkdownDrawer,
     closeMarkdownDrawer,
+    loadHomePanels,
+    refreshHomePanels,
+    selectStockList,
+    upsertCustomStockList,
+    removeCustomStockList,
+    focusLatestHistoryByStock,
+    getStockListCandidates,
     selectedIds,
   } = useHomeDashboardState();
+  const handledAnalysisTaskMarkersRef = useRef<Record<string, string>>({});
+  const managedTasks = useTaskManagerStore((state) => state.tasks);
 
   useEffect(() => {
     document.title = '每日选股分析 - DSA';
   }, []);
+
   const reportLanguage = normalizeReportLanguage(selectedReport?.meta.reportLanguage);
   const reportText = getReportText(reportLanguage);
 
@@ -66,6 +106,78 @@ const HomePage: React.FC = () => {
     syncTaskFailed,
     removeTask,
   });
+
+  const activeAnalysisTasks = useMemo<TaskInfo[]>(() => (
+    managedTasks
+      .filter((task) => task.taskType === 'analysis' && (task.status === 'pending' || task.status === 'processing'))
+      .map((task) => ({
+        taskId: task.taskId,
+        stockCode: task.stockCode || '',
+        stockName: task.stockName,
+        status: task.status,
+        progress: task.progress,
+        message: task.message,
+        reportType: task.reportType || 'detailed',
+        createdAt: task.createdAt,
+        startedAt: task.startedAt,
+        completedAt: task.completedAt,
+        error: task.error,
+        originalQuery: typeof task.metadata.originalQuery === 'string' ? task.metadata.originalQuery : undefined,
+        selectionSource: typeof task.metadata.selectionSource === 'string' ? task.metadata.selectionSource : undefined,
+      }))
+  ), [managedTasks]);
+
+  useEffect(() => {
+    const completedTasks = managedTasks.filter((task) => task.taskType === 'analysis' && task.status === 'completed' && task.stockCode);
+    if (completedTasks.length === 0) {
+      return;
+    }
+
+    const newlyCompletedTasks = completedTasks.filter((task) => {
+      const marker = `${task.status}:${task.completedAt ?? ''}:${task.progress}`;
+      if (handledAnalysisTaskMarkersRef.current[task.taskId] === marker) {
+        return false;
+      }
+      handledAnalysisTaskMarkersRef.current[task.taskId] = marker;
+      return true;
+    });
+
+    if (newlyCompletedTasks.length === 0) {
+      return;
+    }
+
+    void (async () => {
+      await refreshHistory(true);
+      await refreshHomePanels(true);
+      for (const task of newlyCompletedTasks) {
+        if (task.stockCode) {
+          await focusLatestHistoryByStock(task.stockCode);
+        }
+      }
+    })();
+  }, [managedTasks, refreshHistory, refreshHomePanels, focusLatestHistoryByStock]);
+
+  useEffect(() => {
+    void loadHomePanels();
+  }, [loadHomePanels]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      void refreshHomePanels(true);
+    }, 30_000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshHomePanels(true);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [refreshHomePanels]);
 
   const handleHistoryItemClick = useCallback((recordId: number) => {
     void selectHistoryItem(recordId);
@@ -118,10 +230,146 @@ const HomePage: React.FC = () => {
     setShowDeleteConfirm(false);
   }, [deleteSelectedHistory]);
 
+  const stockListItems = useMemo<StockListViewItem[]>(() => {
+    const monitoredStocks = priceMonitorStatus?.monitoredStocks ?? [];
+    const unionCodes = normalizeCodes([
+      ...configuredStockList,
+      ...monitoredStocks,
+      ...customStockLists.flatMap((item) => item.codes),
+    ]);
+
+    const builtins: StockListViewItem[] = [
+      {
+        id: 'all',
+        label: '全部',
+        description: '查看最近分析记录，不加列表限制。',
+        count: historyItems.length,
+        kind: 'builtin',
+      },
+      {
+        id: 'watch',
+        label: '自选股',
+        description: '优先读取富途自选股，读取失败时回退后端 STOCK_LIST。',
+        count: configuredStockList.length,
+        kind: 'builtin',
+      },
+      {
+        id: 'monitor',
+        label: '监控中',
+        description: '与后台价格监控联动，优先显示正在盯的股票。',
+        count: monitoredStocks.length,
+        kind: 'builtin',
+      },
+      {
+        id: 'cn',
+        label: 'A股',
+        description: '按市场拆出当前已知的 A 股池。',
+        count: filterCodesByMarket(unionCodes, 'CN').length,
+        kind: 'builtin',
+      },
+      {
+        id: 'hk',
+        label: '港股',
+        description: '按市场拆出当前已知的港股池。',
+        count: filterCodesByMarket(unionCodes, 'HK').length,
+        kind: 'builtin',
+      },
+      {
+        id: 'us',
+        label: '美股',
+        description: '按市场拆出当前已知的美股池。',
+        count: filterCodesByMarket(unionCodes, 'US').length,
+        kind: 'builtin',
+      },
+    ];
+
+    const customs: StockListViewItem[] = customStockLists.map((item) => ({
+      id: `custom:${item.id}`,
+      label: item.name,
+      description: '前端本地自定义列表，可按自己的交易主题分组。',
+      count: item.codes.length,
+      kind: 'custom',
+    }));
+
+    const futuGroups: StockListViewItem[] = futuStockGroups.map((group) => ({
+      id: buildFutuGroupListId(group.groupName),
+      label: group.groupName,
+      description: group.groupType === 'CUSTOM'
+        ? '来自富途自定义自选分组，只读同步。'
+        : group.groupType === 'SYSTEM'
+          ? '来自富途系统分组，只读同步。'
+          : '来自富途同步分组，只读同步。',
+      count: group.items.length,
+      kind: 'futu',
+    }));
+
+    return [...builtins, ...futuGroups, ...customs];
+  }, [configuredStockList, customStockLists, futuStockGroups, historyItems.length, priceMonitorStatus?.monitoredStocks]);
+
+  const activeStockListItem = useMemo(
+    () => stockListItems.find((item) => item.id === activeStockListId) ?? null,
+    [activeStockListId, stockListItems],
+  );
+
+  const activeListCandidates = useMemo(
+    () => getStockListCandidates(activeStockListId),
+    [activeStockListId, getStockListCandidates],
+  );
+
+  const activeListLabel = activeStockListItem?.label ?? '当前列表';
+  const batchAnalyzeCandidates = batchAnalyzeDrawer?.candidates ?? [];
+  const batchAnalyzeLabel = batchAnalyzeDrawer?.listLabel ?? activeListLabel;
+  const canAnalyzeActiveList = activeStockListId !== 'all' && activeListCandidates.length > 0;
+
+  const handleAnalyzeActiveList = useCallback(() => {
+    if (!canAnalyzeActiveList) {
+      return;
+    }
+
+    void submitBatchAnalysis({
+      stockCodes: activeListCandidates.map((item) => item.stockCode),
+      originalQuery: activeListLabel,
+      selectionSource: 'manual',
+    });
+  }, [activeListCandidates, activeListLabel, canAnalyzeActiveList, submitBatchAnalysis]);
+
+  const handleOpenBatchAnalyzeDrawer = useCallback(() => {
+    if (!canAnalyzeActiveList) {
+      return;
+    }
+
+    setSelectedBatchCodes(activeListCandidates.map((item) => item.stockCode));
+    setBatchAnalyzeDrawer({
+      listLabel: activeListLabel,
+      candidates: activeListCandidates,
+    });
+  }, [activeListCandidates, activeListLabel, canAnalyzeActiveList]);
+
+  const handleConfirmBatchAnalyze = useCallback(() => {
+    if (selectedBatchCodes.length === 0) {
+      return;
+    }
+
+    void submitBatchAnalysis({
+      stockCodes: selectedBatchCodes,
+      originalQuery: batchAnalyzeLabel,
+      selectionSource: 'manual',
+    });
+    setBatchAnalyzeDrawer(null);
+  }, [batchAnalyzeLabel, selectedBatchCodes, submitBatchAnalysis]);
+
+  const handleToggleBatchCode = useCallback((stockCode: string) => {
+    setSelectedBatchCodes((current) => (
+      current.includes(stockCode)
+        ? current.filter((item) => item !== stockCode)
+        : [...current, stockCode]
+    ));
+  }, []);
+
   const sidebarContent = useMemo(
     () => (
       <div className="flex min-h-0 h-full flex-col gap-3 overflow-hidden">
-        <TaskPanel tasks={activeTasks} />
+        <TaskPanel tasks={activeAnalysisTasks} />
         <HistoryList
           items={historyItems}
           isLoading={isLoadingHistory}
@@ -140,7 +388,7 @@ const HomePage: React.FC = () => {
       </div>
     ),
     [
-      activeTasks,
+      activeAnalysisTasks,
       hasMore,
       historyItems,
       isDeletingHistory,
@@ -155,12 +403,103 @@ const HomePage: React.FC = () => {
     ],
   );
 
+  const workspaceContent = useMemo(() => {
+    if (workspaceMode === 'reportFile') {
+      return (
+        <ReportFileWorkspace
+          file={selectedReportFile}
+          isLoading={isLoadingReportFile}
+          error={reportFilesError}
+        />
+      );
+    }
+
+    if (isLoadingReport) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center">
+          <DashboardStateBlock title="加载报告中..." loading />
+        </div>
+      );
+    }
+
+    if (selectedReport) {
+      return (
+        <div className="max-w-5xl space-y-4 pb-8">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              variant="home-action-ai"
+              size="sm"
+              disabled={isAnalyzing || selectedReport.meta.id === undefined}
+              onClick={handleReanalyze}
+            >
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              {reportText.reanalyze}
+            </Button>
+            <Button
+              variant="home-action-ai"
+              size="sm"
+              disabled={selectedReport.meta.id === undefined}
+              onClick={handleAskFollowUp}
+            >
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+              </svg>
+              追问 AI
+            </Button>
+            <Button
+              variant="home-action-ai"
+              size="sm"
+              disabled={selectedReport.meta.id === undefined}
+              onClick={openMarkdownDrawer}
+            >
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+              {reportText.fullReport}
+            </Button>
+          </div>
+          <ReportSummary data={selectedReport} isHistory />
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex h-full items-center justify-center">
+        <EmptyState
+          title="开始分析"
+          description="输入股票代码进行分析，或切换股票列表后一键批量提交分析。"
+          className="max-w-xl border-dashed"
+          icon={(
+            <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+            </svg>
+          )}
+        />
+      </div>
+    );
+  }, [
+    handleAskFollowUp,
+    handleReanalyze,
+    isAnalyzing,
+    isLoadingReport,
+    isLoadingReportFile,
+    openMarkdownDrawer,
+    reportFilesError,
+    reportText.fullReport,
+    reportText.reanalyze,
+    selectedReport,
+    selectedReportFile,
+    workspaceMode,
+  ]);
+
   return (
     <div
       data-testid="home-dashboard"
       className="flex h-[calc(100vh-5rem)] w-full flex-col overflow-hidden md:flex-row sm:h-[calc(100vh-5.5rem)] lg:h-[calc(100vh-2rem)]"
     >
-      <div className="flex-1 flex flex-col min-h-0 min-w-0 max-w-full lg:max-w-6xl mx-auto w-full">
+      <div className="flex-1 flex flex-col min-h-0 min-w-0 max-w-full lg:max-w-[96rem] mx-auto w-full">
         <header className="flex min-w-0 flex-shrink-0 items-center overflow-hidden px-3 py-3 md:px-4 md:py-4">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5 md:flex-nowrap">
             <button
@@ -211,6 +550,29 @@ const HomePage: React.FC = () => {
                 '分析'
               )}
             </button>
+            {activeStockListId !== 'all' ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={!canAnalyzeActiveList || isAnalyzing}
+                  onClick={handleAnalyzeActiveList}
+                  className="whitespace-nowrap"
+                >
+                  一键分析 {activeListLabel}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="md"
+                  disabled={!canAnalyzeActiveList || isAnalyzing}
+                  onClick={handleOpenBatchAnalyzeDrawer}
+                  className="whitespace-nowrap"
+                >
+                  选择后分析
+                </Button>
+              </>
+            ) : null}
+            <MarketSentimentIndicator />
           </div>
         </header>
 
@@ -260,68 +622,41 @@ const HomePage: React.FC = () => {
                 onDismiss={clearError}
               />
             ) : null}
-            {isLoadingReport ? (
-              <div className="flex h-full flex-col items-center justify-center">
-                <DashboardStateBlock title="加载报告中..." loading />
-              </div>
-            ) : selectedReport ? (
-              <div className="max-w-4xl space-y-4 pb-8">
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <Button
-                    variant="home-action-ai"
-                    size="sm"
-                    disabled={isAnalyzing || selectedReport.meta.id === undefined}
-                    onClick={handleReanalyze}
-                  >
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                    </svg>
-                    {reportText.reanalyze}
-                  </Button>
-                  <Button
-                    variant="home-action-ai"
-                    size="sm"
-                    disabled={selectedReport.meta.id === undefined}
-                    onClick={handleAskFollowUp}
-                  >
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                    </svg>
-                    追问 AI
-                  </Button>
-                  <Button
-                    variant="home-action-ai"
-                    size="sm"
-                    disabled={selectedReport.meta.id === undefined}
-                    onClick={openMarkdownDrawer}
-                  >
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                    </svg>
-                    {reportText.fullReport}
-                  </Button>
-                </div>
-                <ReportSummary data={selectedReport} isHistory />
-              </div>
-            ) : (
-              <div className="flex h-full items-center justify-center">
-                <EmptyState
-                  title="开始分析"
-                  description="输入股票代码进行分析，或从左侧选择历史报告查看。"
-                  className="max-w-xl border-dashed"
-                  icon={(
-                    <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                    </svg>
-                  )}
+            <div className="space-y-4 pb-8">
+              <div
+                data-testid="home-top-panels"
+                className="grid auto-cols-[minmax(18rem,82vw)] grid-flow-col auto-rows-[18rem] gap-4 overflow-x-auto pb-1 xl:grid-flow-row xl:auto-cols-auto xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,1.05fr)]"
+              >
+                <StockListControlPanel
+                  items={stockListItems}
+                  activeListId={activeStockListId}
+                  customLists={customStockLists}
+                  onSelectList={(listId) => void selectStockList(listId)}
+                  onUpsertCustomList={upsertCustomStockList}
+                  onDeleteCustomList={(listId) => void removeCustomStockList(listId)}
+                />
+                <ActionableSignalsPanel
+                  items={actionableSignals}
+                  status={priceMonitorStatus}
+                  isLoading={isLoadingPriceMonitor}
+                  error={priceMonitorError}
+                  onOpenStock={(stockCode) => void focusLatestHistoryByStock(stockCode)}
+                />
+                <ReportFilePanel
+                  items={reportFiles}
+                  selectedFilename={selectedReportFileName}
+                  isLoading={isLoadingReportFiles}
+                  error={reportFilesError}
                 />
               </div>
-            )}
+
+              {workspaceContent}
+            </div>
           </section>
         </div>
       </div>
 
-      {markdownDrawerOpen && selectedReport?.meta.id ? (
+      {markdownDrawerOpen && workspaceMode === 'history' && selectedReport?.meta.id ? (
         <ReportMarkdown
           recordId={selectedReport.meta.id}
           stockName={selectedReport.meta.stockName || ''}
@@ -330,6 +665,19 @@ const HomePage: React.FC = () => {
           onClose={closeMarkdownDrawer}
         />
       ) : null}
+
+      <StockListBatchAnalyzeDrawer
+        isOpen={batchAnalyzeDrawer !== null}
+        listLabel={batchAnalyzeLabel}
+        candidates={batchAnalyzeCandidates}
+        selectedCodes={selectedBatchCodes}
+        isAnalyzing={isAnalyzing}
+        onToggleCode={handleToggleBatchCode}
+        onSelectAll={() => setSelectedBatchCodes(batchAnalyzeCandidates.map((item) => item.stockCode))}
+        onClear={() => setSelectedBatchCodes([])}
+        onConfirm={handleConfirmBatchAnalyze}
+        onClose={() => setBatchAnalyzeDrawer(null)}
+      />
 
       <ConfirmDialog
         isOpen={showDeleteConfirm}

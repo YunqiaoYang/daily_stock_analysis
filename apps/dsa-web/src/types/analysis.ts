@@ -64,6 +64,12 @@ export interface ReportPositionStrategy {
   riskControl?: string;
 }
 
+export interface DevilAdvocate {
+  technicalRisks?: string;
+  fundamentalRisks?: string;
+  sentimentRisks?: string;
+}
+
 /** Strategy section */
 export interface ReportStrategy {
   idealBuy?: string;
@@ -74,10 +80,12 @@ export interface ReportStrategy {
   stopLossReason?: string;
   takeProfit?: string;
   takeProfitReason?: string;
+  buyPointSource?: string;
   decisionReason?: string;
   decisionProcess?: string[];
   positionStrategy?: ReportPositionStrategy;
   actionChecklist?: string[];
+  devilAdvocate?: DevilAdvocate;
 }
 
 export interface RelatedBoard {
@@ -317,6 +325,18 @@ export const getSentimentLabel = (score: number, language: ReportLanguage = 'zh'
   if (score <= 80) return '乐观';
   return '极度乐观';
 };
+
+// ============ Market Sentiment Types ============
+
+export interface MarketSentimentData {
+  market: string;
+  available: boolean;
+  temperature?: string;
+  fearGreedScore?: number;
+  breadthHealth?: string;
+  regime?: string;
+  vixOrEquivalent?: number;
+}
 
 /** Get sentiment color by score */
 export const getSentimentColor = (score: number): string => {

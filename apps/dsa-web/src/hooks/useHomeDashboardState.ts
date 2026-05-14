@@ -39,6 +39,7 @@ export function useHomeDashboardState() {
       actionableSignals: state.actionableSignals,
       isLoadingPriceMonitor: state.isLoadingPriceMonitor,
       priceMonitorError: state.priceMonitorError,
+      activeTasks: state.activeTasks,
       setQuery: state.setQuery,
       setNotify: state.setNotify,
       clearError: state.clearError,
@@ -61,6 +62,10 @@ export function useHomeDashboardState() {
       selectReportFile: state.selectReportFile,
       focusLatestHistoryByStock: state.focusLatestHistoryByStock,
       getStockListCandidates: state.getStockListCandidates,
+      syncTaskCreated: state.syncTaskCreated,
+      syncTaskUpdated: state.syncTaskUpdated,
+      syncTaskFailed: state.syncTaskFailed,
+      removeTask: state.removeTask,
     })),
   );
 

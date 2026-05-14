@@ -1,4 +1,4 @@
-import type React from 'react';
+import { useState } from 'react';
 import type {
   ReportDetails as ReportDetailsType,
   ReportMeta,
@@ -8,12 +8,37 @@ import { Badge, Card, ScoreGauge } from '../common';
 import { formatDateTime } from '../../utils/format';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 
+const SUMMARY_TRUNCATE_LENGTH = 200;
+
 interface ReportOverviewProps {
   meta: ReportMeta;
   summary: ReportSummaryType;
   details?: ReportDetailsType;
   isHistory?: boolean;
 }
+
+const AnalysisSummary = ({ text }: { text: string }) => {
+  const [expanded, setExpanded] = useState(false);
+  const needsTruncation = text.length > SUMMARY_TRUNCATE_LENGTH;
+  const displayText = expanded || !needsTruncation ? text : text.slice(0, SUMMARY_TRUNCATE_LENGTH) + '…';
+
+  return (
+    <div className="mt-2 max-w-[62ch] text-left">
+      <p className="text-[15px] leading-7 text-foreground whitespace-pre-wrap">
+        {displayText}
+      </p>
+      {needsTruncation && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-1 text-[13px] font-medium text-accent hover:underline focus:outline-none"
+        >
+          {expanded ? '收起 ▲' : '展开全文 ▼'}
+        </button>
+      )}
+    </div>
+  );
+};
 
 type BoardStatus = 'leading' | 'lagging';
 
@@ -164,9 +189,9 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
             {/* 关键结论 */}
             <div className="home-divider border-t pt-5">
               <span className="label-uppercase">{text.keyInsights}</span>
-              <p className="mt-2 max-w-[62ch] whitespace-pre-wrap text-left text-[15px] leading-7 text-foreground">
-                {summary.analysisSummary || text.noAnalysisSummary}
-              </p>
+              <AnalysisSummary
+                text={summary.analysisSummary || text.noAnalysisSummary}
+              />
             </div>
           </Card>
 

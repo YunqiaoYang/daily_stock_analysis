@@ -175,6 +175,46 @@ export const ReportStrategy: React.FC<ReportStrategyProps> = ({ strategy, langua
           </ul>
         </div>
       ) : null}
+      {strategy.buyPointSource ? (
+        <div className="mt-3 flex items-center gap-2 text-xs">
+          <span className="text-[var(--text-muted-text)]">{text.buyPointSource}:</span>
+          <span className="home-accent-chip px-2 py-0.5 text-xs font-medium">
+            {strategy.buyPointSource === 'algorithm' && text.buyPointSourceAlgorithm}
+            {strategy.buyPointSource === 'llm' && text.buyPointSourceLlm}
+            {strategy.buyPointSource === 'hybrid' && text.buyPointSourceHybrid}
+            {!['algorithm', 'llm', 'hybrid'].includes(strategy.buyPointSource) && strategy.buyPointSource}
+          </span>
+        </div>
+      ) : null}
+      {strategy.devilAdvocate && (
+        strategy.devilAdvocate.technicalRisks || strategy.devilAdvocate.fundamentalRisks || strategy.devilAdvocate.sentimentRisks
+      ) ? (
+        <details className="mt-3 rounded-lg border border-white/10 bg-black/10 p-4">
+          <summary className="cursor-pointer text-xs font-semibold uppercase tracking-[0.24em] text-[var(--text-muted-text)]">
+            {text.devilAdvocateHeading}
+          </summary>
+          <div className="mt-3 space-y-2 text-sm leading-6 text-[var(--text-primary)]">
+            {strategy.devilAdvocate.technicalRisks ? (
+              <div>
+                <span className="font-semibold text-[var(--text-secondary)]">{text.technicalRisks}:</span>{' '}
+                <span>{strategy.devilAdvocate.technicalRisks}</span>
+              </div>
+            ) : null}
+            {strategy.devilAdvocate.fundamentalRisks ? (
+              <div>
+                <span className="font-semibold text-[var(--text-secondary)]">{text.fundamentalRisks}:</span>{' '}
+                <span>{strategy.devilAdvocate.fundamentalRisks}</span>
+              </div>
+            ) : null}
+            {strategy.devilAdvocate.sentimentRisks ? (
+              <div>
+                <span className="font-semibold text-[var(--text-secondary)]">{text.sentimentRisks}:</span>{' '}
+                <span>{strategy.devilAdvocate.sentimentRisks}</span>
+              </div>
+            ) : null}
+          </div>
+        </details>
+      ) : null}
     </Card>
   );
 };
