@@ -216,11 +216,7 @@ class PositionSizer:
         if bt_win_rate is None and completed > 0:
             bt_win_rate = profitable / completed
 
-        bt_avg_win = (
-            backtest_summary.get("avg_win_pct")
-            or backtest_summary.get("avg_simulated_return_pct")
-            or backtest_summary.get("avg_net_return_pct")
-        )
+        bt_avg_win = backtest_summary.get("avg_win_pct")
         bt_avg_loss = backtest_summary.get("avg_loss_pct")
 
         if completed < min_samples:
@@ -282,3 +278,99 @@ class PositionSizer:
         if window.empty:
             return None
         return float(window.min())
+
+    # ── P4 — 组合层风险 (correlation matrix + VaR/CVaR) ──────────────────
+
+    @staticmethod
+    def calculate_correlation_matrix(
+        returns_by_code: Dict[str, "pd.Series"],
+    ) -> Optional["pd.DataFrame"]:
+        """Compute pairwise Pearson correlation across multiple stock return series.
+
+        Args:
+            returns_by_code: {code: pd.Series of daily returns (pct)}.
+                Series must share a date index. Codes with fewer than 10
+                observations are dropped to avoid spurious correlations.
+
+        Returns:
+            DataFrame with codes on both axes; None if fewer than 2 codes
+            have usable data.
+        """
+        if not returns_by_code or len(returns_by_code) < 2:
+            return None
+        valid = {k: v.dropna() for k, v in returns_by_code.items() if len(v.dropna()) >= 10}
+        if len(valid) < 2:
+            return None
+        df = pd.DataFrame(valid)
+        if df.empty:
+            return None
+        return df.corr(method="pearson")
+
+    @staticmethod
+    def calculate_portfolio_var(
+        weights: Dict[str, float],
+        returns_by_code: Dict[str, "pd.Series"],
+        alpha: float = 0.05,
+    ) -> Optional[float]:
+        """Historical Value-at-Risk at confidence (1-alpha).
+
+        Returns the α-quantile of the weighted portfolio return distribution.
+        Negative value = expected loss. Returns None if inputs insufficient.
+
+        Args:
+            weights: portfolio weights per code (need not sum to 1; will be normalised).
+            returns_by_code: per-code historical daily returns.
+            alpha: tail probability (0.05 = 95% confidence VaR).
+        """
+        if not weights or not returns_by_code or alpha <= 0 or alpha >= 1:
+            return None
+        common_codes = [c for c in weights if c in returns_by_code]
+        if not common_codes:
+            return None
+        total = sum(abs(weights[c]) for c in common_codes)
+        if total <= 0:
+            return None
+        norm_w = {c: weights[c] / total for c in common_codes}
+
+        # Align series on dates
+        df = pd.DataFrame({c: returns_by_code[c] for c in common_codes}).dropna()
+        if df.empty or len(df) < 20:
+            return None
+        weighted = sum(df[c] * norm_w[c] for c in common_codes)
+        try:
+            return float(weighted.quantile(alpha))
+        except (ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def calculate_portfolio_cvar(
+        weights: Dict[str, float],
+        returns_by_code: Dict[str, "pd.Series"],
+        alpha: float = 0.05,
+    ) -> Optional[float]:
+        """Conditional VaR (expected shortfall) — average of returns below VaR.
+
+        CVaR is always ≤ VaR (more conservative); both negative for losses.
+        """
+        if not weights or not returns_by_code or alpha <= 0 or alpha >= 1:
+            return None
+        common_codes = [c for c in weights if c in returns_by_code]
+        if not common_codes:
+            return None
+        total = sum(abs(weights[c]) for c in common_codes)
+        if total <= 0:
+            return None
+        norm_w = {c: weights[c] / total for c in common_codes}
+
+        df = pd.DataFrame({c: returns_by_code[c] for c in common_codes}).dropna()
+        if df.empty or len(df) < 20:
+            return None
+        weighted = sum(df[c] * norm_w[c] for c in common_codes)
+        try:
+            var_threshold = float(weighted.quantile(alpha))
+        except (ValueError, TypeError):
+            return None
+        tail = weighted[weighted <= var_threshold]
+        if tail.empty:
+            return var_threshold
+        return float(tail.mean())

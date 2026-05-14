@@ -1129,6 +1129,8 @@ _CASH_ADVICE_EN = frozenset({"hold", "wait", "reduce", "sell", "strong sell"})
 def align_result_with_algorithm(
     result: "AnalysisResult",
     algorithm_signal: Optional[Dict[str, Any]],
+    position_sizing: Optional[Dict[str, Any]] = None,
+    override_gate: Optional[Any] = None,
 ) -> "AnalysisResult":
     """Enforce algorithm signal authority over LLM output (T-021 Gate 0).
 
@@ -1136,6 +1138,7 @@ def align_result_with_algorithm(
     - algorithm_signal.direction determines the primary trade direction
     - LLM cannot override algorithm direction without recorded override
     - Sniper points (entry, stop_loss, take_profit) prefer algorithm values
+    - Position strategy suggested_position enforced from PositionSizer/Kelly
     - Conflicts are resolved to algorithm or recorded as llm_override
 
     Returns a new AnalysisResult with alignment applied (immutable pattern).
@@ -1146,6 +1149,7 @@ def align_result_with_algorithm(
     algo_dir = algorithm_signal.get("direction", "cash")
     algo_entry = algorithm_signal.get("entry_price")
     algo_stop = algorithm_signal.get("stop_loss")
+    algo_tp = algorithm_signal.get("take_profit")
     algo_confidence = algorithm_signal.get("confidence")
 
     override_entries: List[str] = []
@@ -1209,12 +1213,68 @@ def align_result_with_algorithm(
                         updated_sp["ideal_buy"] = round(float(algo_entry), 2)
                     if algo_stop is not None and algo_stop > 0:
                         updated_sp["stop_loss"] = round(float(algo_stop), 2)
+                    if algo_tp is not None and algo_tp > 0:
+                        llm_tp = sp.get("take_profit")
+                        if llm_tp is not None and _pct_diff(algo_tp, float(llm_tp)) > 5.0:
+                            override_entries.append(
+                                f"LLM take_profit={llm_tp} deviates >5% from "
+                                f"algorithm take_profit={algo_tp}; using algorithm value"
+                            )
+                        updated_sp["take_profit"] = round(float(algo_tp), 2)
                     if updated_sp != dict(sp):
                         updated_bp = dict(bp)
                         updated_bp["sniper_points"] = updated_sp
                         updated_dash = dict(dash)
                         updated_dash["battle_plan"] = updated_bp
                         result = _replace_attrs(result, dict(dashboard=updated_dash))
+
+            # Enforce position_strategy.suggested_position from Kelly (T-021)
+            if position_sizing and isinstance(position_sizing, dict):
+                kelly_pct = position_sizing.get("position_pct")
+                if kelly_pct is not None:
+                    bp = dash.get("battle_plan")
+                    if isinstance(bp, dict):
+                        ps = bp.get("position_strategy")
+                        if isinstance(ps, dict):
+                            llm_pos = ps.get("suggested_position")
+                            kelly_str = f"{float(kelly_pct):.1f}%"
+                            if llm_pos is not None and str(llm_pos).replace("%", "").strip() != str(round(float(kelly_pct), 1)):
+                                override_entries.append(
+                                    f"LLM suggested_position={llm_pos} "
+                                    f"overridden by Kelly position={kelly_str}"
+                                )
+                            updated_ps = dict(ps)
+                            updated_ps["suggested_position"] = kelly_str
+                            updated_ps["kelly_position_pct"] = round(float(kelly_pct), 2)
+                            updated_bp = dict(bp)
+                            updated_bp["position_strategy"] = updated_ps
+                            updated_dash = dict(dash)
+                            updated_dash["battle_plan"] = updated_bp
+                            result = _replace_attrs(result, dict(dashboard=updated_dash))
+                        elif ps is None:
+                            # No position_strategy at all — inject Kelly
+                            rl = result.report_language
+                            updated_ps = {
+                                "suggested_position": f"{float(kelly_pct):.1f}%",
+                                "kelly_position_pct": round(float(kelly_pct), 2),
+                                "kelly_fraction": position_sizing.get("kelly_fraction"),
+                                "risk_per_trade_pct": position_sizing.get("risk_per_trade_pct"),
+                                "entry_plan": (
+                                    "分批建仓，优先在算法入场价附近建立初始仓位"
+                                    if rl == "zh" else
+                                    "Scale in near algorithm entry price"
+                                ),
+                                "risk_control": (
+                                    f"单笔风险控制在组合的{position_sizing.get('risk_per_trade_pct', 'N/A')}%以内，严格执行算法止损"
+                                    if rl == "zh" else
+                                    f"Risk per trade capped at {position_sizing.get('risk_per_trade_pct', 'N/A')}% of portfolio"
+                                ),
+                            }
+                            updated_bp = dict(bp)
+                            updated_bp["position_strategy"] = updated_ps
+                            updated_dash = dict(dash)
+                            updated_dash["battle_plan"] = updated_bp
+                            result = _replace_attrs(result, dict(dashboard=updated_dash))
 
     # Record llm_override if conflicts were resolved
     if override_entries:
@@ -1231,6 +1291,26 @@ def align_result_with_algorithm(
             "Algorithm signal alignment: %s(%s) algo=%s, overrides=%s",
             result.code, result.name, algo_dir, override_entries,
         )
+
+    # Northstar #3 — OverrideGate: if LLM-override historical P&L < algorithm
+    # baseline, demote LLM to "explain only" by stripping signal_override.
+    # Algorithm-direction enforcement above already applied; the gate only
+    # controls whether the *disagreement* is persisted as a first-class signal.
+    if override_gate is not None and result.signal_override:
+        try:
+            decision = override_gate.should_allow_override(result.code or "")
+            if not decision.allow_override:
+                logger.info(
+                    "OverrideGate DEMOTED LLM for %s: %s",
+                    result.code, decision.reason,
+                )
+                # Strip signal_override entirely — LLM may explain but not override
+                result = _replace_attrs(result, dict(signal_override=None))
+        except Exception:
+            logger.warning(
+                "OverrideGate failed for %s — fail-open, keeping override",
+                result.code, exc_info=True,
+            )
 
     return result
 
