@@ -206,6 +206,27 @@ gh run view <run_id> --log-failed
   - 修改自动 tag、Release、Docker 发布、日常分析或桌面端打包流程时，要评估触发条件、产物路径、权限边界和回滚方式。
   - 自动 tag 默认保持 opt-in：只有 commit title 含 `#patch`、`#minor`、`#major` 才触发版本号更新，除非需求明确要求改变发布策略。
 
+- 交易信号工业化（M5/M6 专项约束）：
+  - **算法信号权威**：`SignalEngine` / `TradeSignal` 产出的交易方向、入场价、止损价、止盈价和仓位是主交易结论。LLM 只能解释、补充情境或提交 `llm_override`，不得在主结果中静默推翻算法信号。
+  - **运行时硬约束**：不能只依赖 prompt 约束 LLM。凡是解析 LLM JSON、生成 `AnalysisResult`、持久化报告、发送通知或回测读取信号的代码，都必须与 `algorithm_signal` 做一致性校验；冲突时要收敛到算法方向或记录为 override。
+  - **买点优先级**：算法检测到的 `pivot_price` / `entry_price` 在输出中优先级高于 LLM 主观买点。LLM 偏离算法买点超过 ±3% 时必须写入 `llm_override` 并给出可查证理由，否则以算法买点为准。
+  - **v2 回测优先**：新增学习、仓位、样本外验证和质量监测默认使用 P&L v2 回测；v1 关键词/方向正确率只能作为显式 legacy 兼容展示，不得作为新策略学习或凯利仓位默认输入。
+  - **凯利输入口径**：凯利公式必须使用平均盈利、平均亏损、胜率和样本数。禁止把总体平均收益率当作平均盈利；样本不足时必须使用冷启动平滑并在输出中标注。
+  - **决策核而非 prompt-only**：若声明资金流、板块情绪、连续情绪分位数、宏观因子或微观结构改善了交易决策，必须进入 `SignalContext`、SignalEngine 规则、回测监测字段或组合风险模型；只注入 prompt 只能算解释增强。
+  - **降级不阻断**：市场情绪、板块情绪、资金流、形态检测、新指标和外部数据源失败时，主分析流程不中断；对应可用性、缺失率或 fallback 原因要进入监测或报告上下文。
+  - **字段追加不删改**：所有新增 Schema 字段采用可选追加（`Optional` / `| None` / 默认值），禁止删除或重命名现有字段，禁止改变现有字段语义。
+  - **Prompt 变更审查**：修改 `src/analyzer.py` 中 `SYSTEM_PROMPT` / `COMPACT_SYSTEM_PROMPT` / `_format_prompt()` 时，PR 描述必须附变更前后的完整 prompt diff，并说明修改意图和预期行为变化；若 prompt 声称 LLM 不得改算法信号，必须有对应代码级校验。
+  - **组件自治**：
+    - `MarketSentimentService` / `SectorSentimentService`：负责计算和提供情绪数据，不直接给出买卖建议
+    - `PatternDetector`：负责形态识别和 pivot 计算，不直接替代交易决策
+    - `CapitalFlowService`：负责提供资金流与轮动数据，不直接修改仓位
+    - `SignalEngine`：负责把结构化输入转成算法交易信号
+    - `PositionSizer`：负责仓位、ATR 止损和组合风险观测，不解释新闻或基本面
+    - `LLM`：负责解释算法信号、补充新闻/基本面/风险情境，并通过 `llm_override` 提出有证据的异议
+  - **市场差异**：新增指标需考虑不同市场的适用性——A 股（政策市，重资金流+筹码）、美股（机构市，重动量+VIX+Put/Call）、港股（夹层市场，受两边影响）。规则权重、阈值和 prompt 模板如共用，必须说明理由。
+  - **阶段化监测**：M6/M7 交易逻辑改动必须记录阶段指标，包括可比样本数、v2 回测占比、untestable/error 比例、LLM override 表现、数据源可用率、资金流/板块情绪规则命中率和组合风险可用性；样本不足时不得宣称显著改善。
+  - **配置入口**：所有非敏感功能开关集中在 `strategies/analysis_config.yaml` 的 `market_sentiment` / `pattern_detection` / `extended_indicators` / `signal_engine` / `position_sizing` / `capital_flow` 段，`.env` 仅放 API key、运行入口和部署环境类配置。
+
 ## 8. Issue / PR / Skill 工作流
 
 - 仓库内已有以下 skill，可优先复用：
