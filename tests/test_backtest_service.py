@@ -7,6 +7,7 @@ summary creation, and query methods.
 """
 
 import os
+import json
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -439,6 +440,78 @@ class BacktestServiceTestCase(unittest.TestCase):
                     analysis_date_from=date(2024, 1, 1),
                     analysis_date_to=date(2024, 1, 1),
                 )
+
+    def test_v2_uses_analysis_day_bar_for_next_day_entry(self) -> None:
+        try:
+            with patch.dict(os.environ, {"BACKTEST_ENGINE_VERSION": "v2"}):
+                Config.reset_instance()
+                old_created_at = datetime(2024, 1, 1, 0, 0, 0)
+                with self.db.get_session() as session:
+                    session.add(
+                        AnalysisHistory(
+                            query_id="q_v2_aapl",
+                            code="AAPL",
+                            name="Apple",
+                            report_type="simple",
+                            sentiment_score=80,
+                            operation_advice="买入",
+                            trend_prediction="看多",
+                            analysis_summary="v2",
+                            algorithm_signal=json.dumps(
+                                {"direction": "long", "signal_source": "algorithm"},
+                                ensure_ascii=False,
+                            ),
+                            created_at=old_created_at,
+                            context_snapshot='{"enhanced_context": {"date": "2024-01-01"}}',
+                        )
+                    )
+                    session.add(
+                        StockDaily(
+                            code="AAPL",
+                            date=date(2024, 1, 1),
+                            open=100.0,
+                            high=101.0,
+                            low=99.0,
+                            close=100.0,
+                        )
+                    )
+                    session.add_all([
+                        StockDaily(
+                            code="AAPL",
+                            date=date(2024, 1, 2),
+                            open=101.0,
+                            high=105.0,
+                            low=100.0,
+                            close=104.0,
+                        ),
+                        StockDaily(
+                            code="AAPL",
+                            date=date(2024, 1, 3),
+                            open=104.0,
+                            high=106.0,
+                            low=102.0,
+                            close=105.0,
+                        ),
+                    ])
+                    session.commit()
+
+                service = BacktestService(self.db)
+                stats = service.run_backtest(code="AAPL", force=False, eval_window_days=2, min_age_days=0, limit=10)
+                self.assertEqual(stats["completed"], 1)
+
+                with self.db.get_session() as session:
+                    result = session.query(BacktestResult).filter(BacktestResult.code == "AAPL").one()
+
+                self.assertEqual(result.analysis_date, date(2024, 1, 1))
+                self.assertAlmostEqual(result.entry_price, 101.0)
+                self.assertAlmostEqual(result.exit_price, 105.0)
+        finally:
+            Config.reset_instance()
+
+    def test_v2_cost_model_is_selected_from_code_market(self) -> None:
+        self.assertIs(BacktestService._select_cost_model("600519"), BacktestService._select_cost_model("000001"))
+        self.assertEqual(BacktestService._select_cost_model("AAPL").slippage_bps, 2.0)
+        self.assertEqual(BacktestService._select_cost_model("HK00700").stamp_duty_rate, 0.001)
 
     def test_multi_stock_summaries(self) -> None:
         """Verify separate summaries for multiple stocks + correct overall aggregate."""

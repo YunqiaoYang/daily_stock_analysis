@@ -116,7 +116,7 @@ class AnalyzerNewsPromptTestCase(unittest.TestCase):
         prompt = analyzer._get_analysis_system_prompt("zh", stock_code="600519")
 
         self.assertIn("多头排列必须条件", prompt)
-        self.assertIn("狙击点位输出规则", prompt)  # COMPACT system prompt always used
+        self.assertIn("OVERRIDE 协议", prompt)  # COMPACT system prompt always used
 
     def test_prompt_contains_time_constraints(self) -> None:
         with patch.object(GeminiAnalyzer, "_init_litellm", return_value=None):

@@ -119,6 +119,8 @@ class BacktestApiTestCase(unittest.TestCase):
             days=30,
             limit=5,
             page=2,
+            analysis_date_from=None,
+            analysis_date_to=None,
         )
 
     @patch("src.auth.is_auth_enabled", return_value=False)

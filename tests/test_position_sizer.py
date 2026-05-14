@@ -216,7 +216,8 @@ class ResolveKellyInputsTest(unittest.TestCase):
             "completed_count": 40,
             "win_rate_pct": 65.0,
             "profitable_count": 26,
-            "avg_simulated_return_pct": 4.5,
+            "avg_win_pct": 4.5,
+            "avg_loss_pct": 3.0,
         }
         result = PositionSizer.resolve_kelly_inputs(summary, min_samples=20)
         self.assertAlmostEqual(result["win_rate"], 0.65, delta=0.01)
@@ -229,7 +230,8 @@ class ResolveKellyInputsTest(unittest.TestCase):
             "completed_count": 10,
             "win_rate_pct": 70.0,
             "profitable_count": 7,
-            "avg_simulated_return_pct": 6.0,
+            "avg_win_pct": 6.0,
+            "avg_loss_pct": 2.5,
         }
         result = PositionSizer.resolve_kelly_inputs(summary, min_samples=20)
         # blend = 10/20 = 0.5
@@ -245,7 +247,8 @@ class ResolveKellyInputsTest(unittest.TestCase):
             "completed_count": 30,
             "profitable_count": 18,
             "win_rate": 0.60,
-            "avg_simulated_return_pct": 4.0,
+            "avg_win_pct": 4.0,
+            "avg_loss_pct": 2.0,
         }
         result = PositionSizer.resolve_kelly_inputs(summary, min_samples=20)
         self.assertAlmostEqual(result["win_rate"], 0.60, delta=0.01)
@@ -256,7 +259,8 @@ class ResolveKellyInputsTest(unittest.TestCase):
             "total_evaluations": 30,
             "completed_count": 30,
             "profitable_count": 15,
-            "avg_simulated_return_pct": 3.0,
+            "avg_win_pct": 3.0,
+            "avg_loss_pct": 2.0,
         }
         result = PositionSizer.resolve_kelly_inputs(summary, min_samples=20)
         self.assertAlmostEqual(result["win_rate"], 0.50, delta=0.01)
@@ -276,6 +280,20 @@ class ResolveKellyInputsTest(unittest.TestCase):
         self.assertAlmostEqual(result["avg_win_pct"], 8.0, delta=0.01)
         self.assertAlmostEqual(result["avg_loss_pct"], 4.0, delta=0.01)
         self.assertEqual(result["blend_factor"], 1.0)
+
+    def test_missing_avg_win_pct_defaults_no_fallback(self):
+        """When avg_win_pct is missing, use cold-start default — no fallback (T-021)."""
+        summary = {
+            "total_evaluations": 50,
+            "completed_count": 50,
+            "win_rate_pct": 60.0,
+            "profitable_count": 30,
+            "avg_simulated_return_pct": 3.2,  # must NOT be used
+            "avg_net_return_pct": 2.8,  # must NOT be used
+        }
+        result = PositionSizer.resolve_kelly_inputs(summary, min_samples=20)
+        self.assertAlmostEqual(result["avg_win_pct"], 3.0, delta=0.01)  # cold-start default
+        self.assertAlmostEqual(result["avg_loss_pct"], 2.0, delta=0.01)  # cold-start default
 
     def test_fat_tail_loss_not_overestimated(self):
         """High win rate but fat-tail avg_loss should not overestimate position (T-021)."""

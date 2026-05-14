@@ -101,7 +101,7 @@ class MainRuntimeFlagsTestCase(unittest.TestCase):
         tracker_module = ModuleType("src.position_tracker")
         tracker_module.get_position_tracker = MagicMock(side_effect=AssertionError("should not build tracker"))
 
-        with patch("main.StockAnalysisPipeline", return_value=pipeline), \
+        with patch("src.core.pipeline.StockAnalysisPipeline", return_value=pipeline), \
              patch.dict(sys.modules, {"data_provider.futu_fetcher": futu_module, "src.position_tracker": tracker_module}):
             main.run_full_analysis(config, args, ["AAPL"])
 
@@ -117,7 +117,7 @@ class MainRuntimeFlagsTestCase(unittest.TestCase):
         backtest_module = ModuleType("src.services.backtest_service")
         backtest_module.BacktestService = MagicMock(side_effect=AssertionError("should not auto run backtest"))
 
-        with patch("main.StockAnalysisPipeline", return_value=pipeline), \
+        with patch("src.core.pipeline.StockAnalysisPipeline", return_value=pipeline), \
              patch.dict(sys.modules, {"src.services.backtest_service": backtest_module}):
             main.run_full_analysis(config, args, ["AAPL"])
 
