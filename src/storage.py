@@ -1361,11 +1361,13 @@ class DatabaseManager:
                         secondary_buy=sniper_points.get("secondary_buy"),
                         stop_loss=sniper_points.get("stop_loss"),
                         take_profit=sniper_points.get("take_profit"),
-                        algorithm_signal=self._safe_json_dumps(
-                            getattr(result, "algorithm_signal", None)
+                        algorithm_signal=(
+                            self._safe_json_dumps(getattr(result, "algorithm_signal", None))
+                            if getattr(result, "algorithm_signal", None) else None
                         ),
-                        signal_override=self._safe_json_dumps(
-                            getattr(result, "signal_override", None)
+                        signal_override=(
+                            self._safe_json_dumps(getattr(result, "signal_override", None))
+                            if getattr(result, "signal_override", None) else None
                         ),
                         created_at=datetime.now(),
                     )

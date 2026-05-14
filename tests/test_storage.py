@@ -2,6 +2,7 @@
 import unittest
 import sys
 import os
+import sqlite3
 import tempfile
 import threading
 from datetime import date
@@ -211,6 +212,123 @@ class TestStorage(unittest.TestCase):
         finally:
             temp_dir.cleanup()
             DatabaseManager.reset_instance()
+
+    def test_existing_sqlite_database_gets_new_optional_columns(self):
+        DatabaseManager.reset_instance()
+        temp_dir = tempfile.TemporaryDirectory()
+        db_path = os.path.join(temp_dir.name, "legacy_schema.db")
+
+        try:
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE analysis_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        query_id VARCHAR(64),
+                        code VARCHAR(10) NOT NULL,
+                        name VARCHAR(50),
+                        operation_advice VARCHAR(20),
+                        created_at DATETIME
+                    );
+                    CREATE TABLE backtest_results (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        analysis_history_id INTEGER NOT NULL,
+                        code VARCHAR(10) NOT NULL,
+                        eval_window_days INTEGER NOT NULL DEFAULT 10,
+                        engine_version VARCHAR(16) NOT NULL DEFAULT 'v1',
+                        eval_status VARCHAR(16) NOT NULL DEFAULT 'pending'
+                    );
+                    CREATE TABLE backtest_summaries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        scope VARCHAR(16) NOT NULL,
+                        code VARCHAR(16),
+                        eval_window_days INTEGER NOT NULL DEFAULT 10,
+                        engine_version VARCHAR(16) NOT NULL DEFAULT 'v1'
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            db = DatabaseManager(db_url=f"sqlite:///{db_path}")
+
+            with db.get_session() as session:
+                analysis_columns = {
+                    row[1] for row in session.connection().exec_driver_sql("PRAGMA table_info(analysis_history)")
+                }
+                result_columns = {
+                    row[1] for row in session.connection().exec_driver_sql("PRAGMA table_info(backtest_results)")
+                }
+                summary_columns = {
+                    row[1] for row in session.connection().exec_driver_sql("PRAGMA table_info(backtest_summaries)")
+                }
+
+            self.assertIn("algorithm_signal", analysis_columns)
+            self.assertIn("signal_override", analysis_columns)
+            self.assertIn("net_return_pct", result_columns)
+            self.assertIn("signal_source", result_columns)
+            self.assertIn("profit_factor", summary_columns)
+            self.assertIn("profitable_count", summary_columns)
+        finally:
+            temp_dir.cleanup()
+            DatabaseManager.reset_instance()
+
+    def test_save_analysis_history_none_override_yields_sql_null(self):
+        """P1: when AnalysisResult.signal_override is None, the DB column must be
+        SQL NULL, not the string "null". Otherwise downstream queries like
+        `WHERE signal_override IS NOT NULL` return false positives, breaking
+        the llm_override source_attribution in backtest_compare_v2."""
+        from sqlalchemy import select
+        from src.analyzer import AnalysisResult
+        from src.storage import AnalysisHistory
+
+        DatabaseManager.reset_instance()
+        db = DatabaseManager(db_url="sqlite:///:memory:")
+
+        try:
+            result = AnalysisResult(
+                code="TEST",
+                name="Test",
+                sentiment_score=50,
+                trend_prediction="震荡",
+                operation_advice="持有",
+                decision_type="hold",
+                algorithm_signal=None,
+                signal_override=None,
+            )
+            ok = db.save_analysis_history(
+                result,
+                query_id="qid-test",
+                report_type="standard",
+                news_content=None,
+                save_snapshot=False,
+            )
+            self.assertEqual(ok, 1)
+
+            with db.get_session() as session:
+                row = session.execute(
+                    select(AnalysisHistory).where(AnalysisHistory.code == "TEST")
+                ).scalars().first()
+                self.assertIsNotNone(row)
+                # Critical assertion: must be Python None / SQL NULL, NOT "null" string
+                self.assertIsNone(row.algorithm_signal,
+                                  f"algorithm_signal should be NULL, got {row.algorithm_signal!r}")
+                self.assertIsNone(row.signal_override,
+                                  f"signal_override should be NULL, got {row.signal_override!r}")
+
+            # Sanity: WHERE IS NOT NULL filter should NOT match this row
+            with db.get_session() as session:
+                count = session.execute(
+                    select(func.count(AnalysisHistory.id))
+                    .where(AnalysisHistory.signal_override.isnot(None))
+                ).scalar()
+                self.assertEqual(count, 0,
+                                 "IS NOT NULL must not match rows written with None override")
+        finally:
+            DatabaseManager.reset_instance()
+
 
 if __name__ == '__main__':
     unittest.main()
