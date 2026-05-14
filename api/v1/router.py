@@ -23,6 +23,7 @@ from api.v1.endpoints import (
     usage,
     portfolio,
     screener,
+    sentiment,
 )
 
 # 创建 v1 版本主路由
@@ -92,4 +93,10 @@ router.include_router(
     screener.router,
     prefix="/screener",
     tags=["Screener"]
+)
+
+router.include_router(
+    sentiment.router,
+    prefix="/sentiment",
+    tags=["Sentiment"]
 )

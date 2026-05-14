@@ -137,6 +137,13 @@ class PositionStrategy(ReportBlockModel):
     suggested_position: Optional[str] = None
     entry_plan: Optional[str] = None
     risk_control: Optional[str] = None
+    # T-019: ATR 动态止损 + 凯利仓位
+    atr_value: Optional[float] = None
+    atr_stop_loss: Optional[float] = None
+    atr_multiplier: Optional[float] = None
+    kelly_position_pct: Optional[float] = None
+    kelly_fraction: Optional[float] = None
+    risk_per_trade_pct: Optional[float] = None
 
 
 class BattlePlan(ReportBlockModel):

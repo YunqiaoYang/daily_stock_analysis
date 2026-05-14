@@ -412,7 +412,7 @@ class LLMToolAdapter:
         logger.error(error_msg)
         return LLMResponse(content=error_msg, provider="error")
 
-    @_retry_on_overload    @staticmethod
+    @staticmethod
     def _get_model_provider(model: str) -> str:
         """Return LiteLLM provider namespace for model fallback grouping."""
         if "/" in model:

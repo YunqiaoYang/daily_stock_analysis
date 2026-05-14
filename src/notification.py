@@ -1605,6 +1605,8 @@ class NotificationService(
                             "buy_reason": getattr(result, "buy_reason", None),
                             "report_language": report_language,
                             "current_price": getattr(result, "current_price", None),
+                            "operation_advice": getattr(result, "operation_advice", None),
+                            "analysis_summary": getattr(result, "analysis_summary", None),
                         }
                     )
                     decision_process = strategy_payload.get("decision_process") or []
@@ -1927,6 +1929,10 @@ class NotificationService(
             {
                 "dashboard": dashboard,
                 "buy_reason": getattr(result, "buy_reason", None),
+                "report_language": report_language,
+                "current_price": getattr(result, "current_price", None),
+                "operation_advice": getattr(result, "operation_advice", None),
+                "analysis_summary": getattr(result, "analysis_summary", None),
             }
         )
         

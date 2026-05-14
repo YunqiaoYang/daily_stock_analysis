@@ -781,6 +781,8 @@ def _build_analysis_report(
             "buy_reason": (raw_result or {}).get("buy_reason") if isinstance(raw_result, dict) else None,
             "report_language": report_language,
             "current_price": meta_data.get("current_price"),
+            "operation_advice": summary_data.get("operation_advice"),
+            "analysis_summary": summary_data.get("analysis_summary"),
         }
     )
     localized_stock_name = get_localized_stock_name(

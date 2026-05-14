@@ -718,14 +718,14 @@ class PortfolioRepository:
 
             if quote_row is not None and quote_row.close is not None:
                 if market_row is None or market_row.close is None:
-                    return float(quote_row.close)
+                    return (float(quote_row.close), quote_row.quote_date) if quote_row.quote_date is not None else None
                 if quote_row.quote_date is not None and market_row.date is not None:
                     if quote_row.quote_date > market_row.date:
-                        return float(quote_row.close)
+                        return float(quote_row.close), quote_row.quote_date
 
             if market_row is None or market_row.close is None:
                 return None
-            return float(market_row.close)
+            return float(market_row.close), market_row.date
 
     def save_quote_cache(
         self,

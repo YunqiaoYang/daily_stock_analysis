@@ -180,7 +180,7 @@ class HistoryService:
             # Use new paginated query method
             records, total = self.db.get_analysis_history_paginated(
                 code=stock_code if stock_code and not stock_codes else None,
-                codes=normalized_codes or None,
+                codes=normalized_codes if normalized_codes else None,
                 start_date=start_dt,
                 end_date=end_dt,
                 offset=offset,
@@ -690,6 +690,8 @@ class HistoryService:
             strategy_source["buy_reason"] = getattr(result, "buy_reason", None)
         strategy_source.setdefault("report_language", report_language)
         strategy_source.setdefault("current_price", getattr(result, "current_price", None))
+        strategy_source.setdefault("operation_advice", getattr(result, "operation_advice", None))
+        strategy_source.setdefault("analysis_summary", getattr(result, "analysis_summary", None))
         strategy_payload = extract_strategy_payload(strategy_source)
 
         report_lines = [

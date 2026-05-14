@@ -145,6 +145,9 @@ def render(
             {
                 "dashboard": getattr(result, "dashboard", None),
                 "buy_reason": getattr(result, "buy_reason", None),
+                "current_price": getattr(result, "current_price", None),
+                "operation_advice": getattr(result, "operation_advice", None),
+                "analysis_summary": getattr(result, "analysis_summary", None),
             }
         )
 

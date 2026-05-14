@@ -21,6 +21,7 @@ from api.v1.endpoints import (
     usage,
     portfolio,
     screener,
+    sentiment,
 )
 __all__ = [
     "health",
@@ -35,4 +36,5 @@ __all__ = [
     "usage",
     "portfolio",
     "screener",
+    "sentiment",
 ]

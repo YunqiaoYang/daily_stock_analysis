@@ -1196,7 +1196,10 @@ class StockAnalysisPipeline:
                     result.algorithm_signal = algo_signal
                     # T-021: Enforce algorithm signal authority over LLM output
                     from src.analyzer import align_result_with_algorithm
-                    result = align_result_with_algorithm(result, algo_signal)
+                    result = align_result_with_algorithm(
+                        result, algo_signal,
+                        position_sizing=enhanced_context.get("position_sizing"),
+                    )
                 self._attach_news_evidence_to_result(result, news_evidence_items)
 
             # Step 7.6: chip_structure fallback (Issue #589)

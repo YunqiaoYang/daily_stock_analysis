@@ -41,6 +41,27 @@ _LABEL_PREFIXES = (
 _TRAILING_REASON_RE = re.compile(r"^(?P<value>.*?)(?:\s*[（(](?P<reason>[^()（）]+)[)）]\s*)$")
 _NUMERIC_STRING_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 _POINT_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.])-?\d+(?:\.\d+)?")
+
+# Patterns for extracting trading levels from free-form text
+_PRICE_IN_PARENS_RE = re.compile(r"[（(]\s*(\d+(?:\.\d+)?)\s*[)）]")
+_PRICE_AFTER_KEYWORD_RE = re.compile(
+    r"(?:看|至|到|位|约|在|价|为|价看)\s*(\d+(?:\.\d+)?)",
+)
+# Section markers in Chinese trading plan text — match only at section-header positions
+# (start of line, optionally preceded by bullet markers)
+_SECTION_HEADER_PREFIX = r"(?:^|\n)\s*(?:[-•·*]?\s*)*"
+_BUY_SECTION_RE = re.compile(
+    _SECTION_HEADER_PREFIX + r"(?:买入条件|买入点|买入区间|买入价|入场条件|入场点|入场区间|建仓条件|建仓建议|买点)[：:]?"
+    r"((?:[\s\S]{0,800}?)(?=\n\s*(?:止损|离场|卖出|风险提示|风险|\Z)))",
+)
+_STOP_SECTION_RE = re.compile(
+    _SECTION_HEADER_PREFIX + r"(?:止损参考|止损位|止损价|止损条件|止损建议|止损|跌破位)[：:]?"
+    r"((?:[\s\S]{0,800}?)(?=\n\s*(?:离场|卖出|买入条件|入场|风险提示|风险|\Z)))",
+)
+_EXIT_SECTION_RE = re.compile(
+    _SECTION_HEADER_PREFIX + r"(?:离场参考|离场条件|离场策略|离场建议|离场|止盈|卖出点|卖出建议)[：:]?"
+    r"((?:[\s\S]{0,800}?)(?=\n\s*(?:买入条件|止损|风险提示|风险|入场|\Z)))",
+)
 _NUMERIC_STRING_EXCLUDED_KEYS = {
     "code",
     "stock_code",
@@ -341,10 +362,149 @@ def _extract_price_position(payload: Mapping[str, Any], dashboard: Mapping[str, 
     return {}
 
 
+def _extract_trading_levels_from_text(
+    *texts: Optional[str],
+    current_price: Optional[Any] = None,
+) -> Dict[str, Optional[str]]:
+    """Extract trading point prices from free-form Chinese text when structured sniper_points is missing.
+
+    Searches for section markers (买入条件, 止损参考, 离场参考, 目标位) and extracts
+    the first plausible price from each section. Falls back to scanning the full text
+    for buy/stop/target keywords with nearby prices.
+    """
+    combined = " ".join(t for t in texts if t and str(t).strip())
+    if not combined:
+        return {}
+
+    cp_val: Optional[float] = None
+    if current_price is not None:
+        try:
+            cp_val = float(current_price)
+        except (TypeError, ValueError):
+            pass
+
+    def _extract_price_from_segment(segment: str, prefer_low: bool = False) -> Optional[str]:
+        """Extract the most relevant price from a text segment."""
+        if not segment:
+            return None
+        prices = _PRICE_IN_PARENS_RE.findall(segment)
+        if not prices:
+            prices = _PRICE_AFTER_KEYWORD_RE.findall(segment)
+        if not prices:
+            return None
+
+        floats = []
+        for p in prices:
+            try:
+                f = float(p)
+                if 0.01 < f < 1000000:
+                    floats.append(f)
+            except ValueError:
+                continue
+        if not floats:
+            return None
+
+        # Filter out numbers that are clearly not prices (e.g. position sizes like "1-2成")
+        if cp_val is not None and cp_val > 0:
+            floats = [f for f in floats if f >= cp_val * 0.05]
+        if not floats:
+            return None
+
+        if cp_val is not None:
+            if prefer_low:
+                candidates = [f for f in floats if f < cp_val]
+                if candidates:
+                    return f"{min(candidates):.2f}"
+                return f"{min(floats):.2f}"
+            # prefer_high for target/exit
+            candidates = [f for f in floats if f > cp_val]
+            if candidates:
+                return f"{min(candidates):.2f}"
+            return f"{max(floats):.2f}"
+
+        return f"{min(floats) if prefer_low else max(floats):.2f}"
+
+    result: Dict[str, Optional[str]] = {}
+
+    # Try section-based extraction first
+    buy_match = _BUY_SECTION_RE.search(combined)
+    if buy_match:
+        result["ideal_buy"] = _extract_price_from_segment(buy_match.group(1), prefer_low=True)
+        # secondary buy: pick second price or the non-lowest
+        segment = buy_match.group(1)
+        prices = _PRICE_IN_PARENS_RE.findall(segment) or _PRICE_AFTER_KEYWORD_RE.findall(segment)
+        floats = []
+        for p in prices:
+            try:
+                f = float(p)
+                if 0.01 < f < 1000000:
+                    floats.append(f)
+            except ValueError:
+                continue
+        if len(floats) >= 2:
+            result["secondary_buy"] = f"{sorted(floats)[1]:.2f}"
+
+    stop_match = _STOP_SECTION_RE.search(combined)
+    if stop_match:
+        result["stop_loss"] = _extract_price_from_segment(stop_match.group(1), prefer_low=True)
+
+    exit_match = _EXIT_SECTION_RE.search(combined)
+    if exit_match:
+        result["take_profit"] = _extract_price_from_segment(exit_match.group(1), prefer_low=False)
+
+    # Fallback: scan full text for keywords if sections not found
+    if not result.get("stop_loss"):
+        # Look for "跌破" or "止损" followed by a price in parentheses (most reliable)
+        stop_fb = re.search(r"(?:跌破|止损)[^（(]*[（(]?\s*(\d+(?:\.\d+)?)\s*[)）]", combined)
+        if stop_fb:
+            result["stop_loss"] = stop_fb.group(1)
+        else:
+            # Try bare number after stop keywords, excluding MA indicators
+            stop_fb = re.search(r"(?:跌破价|止损价|止损位|止损)[^\d]*?(?<![A-Za-z])(\d+(?:\.\d+)?)", combined)
+            if stop_fb:
+                val = float(stop_fb.group(1))
+                if cp_val is None or cp_val <= 0 or (cp_val * 0.05 < val < cp_val * 3):
+                    result["stop_loss"] = stop_fb.group(1)
+
+    if not result.get("take_profit"):
+        # Look for target-like patterns (avoid bare "目标" which is too generic)
+        target_fb = re.search(r"(?:目标位|目标价|止盈位|止盈价|看至|上看|目标看)[^\d]*(\d+(?:\.\d+)?)", combined)
+        if target_fb:
+            result["take_profit"] = target_fb.group(1)
+
+    if not result.get("ideal_buy"):
+        # Look for first buy/entry recommendation price, filtering out tiny non-price numbers
+        for m in re.finditer(r"(?:买入|入场|建仓|低吸)[^\d]*(\d+(?:\.\d+)?)", combined):
+            try:
+                val = float(m.group(1))
+                if cp_val and cp_val > 0 and val < cp_val * 0.05:
+                    continue
+                if val > 0.5:
+                    result["ideal_buy"] = m.group(1)
+                    break
+            except ValueError:
+                continue
+
+    return result
+
+
 def _build_fallback_points(
     payload: Mapping[str, Any],
     price_position: Mapping[str, Any],
 ) -> Dict[str, Any]:
+    """Build fallback sniper points, trying text extraction first then price_position data."""
+    # First, try to extract from free-form text (operation_advice, analysis_summary)
+    text_fields = [
+        payload.get("operation_advice"),
+        payload.get("analysis_summary"),
+        payload.get("buy_reason"),
+    ]
+    current_price = _first_non_placeholder(
+        price_position.get("current_price"),
+        payload.get("current_price"),
+    )
+    text_levels = _extract_trading_levels_from_text(*text_fields, current_price=current_price)
+
     support = _first_non_placeholder(
         price_position.get("support_level"),
         price_position.get("ma10"),
@@ -352,10 +512,6 @@ def _build_fallback_points(
         price_position.get("ma5"),
         price_position.get("ema8"),
         price_position.get("sma50"),
-    )
-    current_price = _first_non_placeholder(
-        price_position.get("current_price"),
-        payload.get("current_price"),
     )
     resistance = _first_non_placeholder(
         price_position.get("resistance_level"),
@@ -365,11 +521,25 @@ def _build_fallback_points(
         price_position.get("atr_stop_loss"),
         support,
     )
+
     return {
-        "ideal_buy": support or current_price,
-        "secondary_buy": current_price,
-        "stop_loss": stop_loss,
-        "take_profit": resistance,
+        "ideal_buy": (
+            text_levels.get("ideal_buy")
+            or support
+            or current_price
+        ),
+        "secondary_buy": (
+            text_levels.get("secondary_buy")
+            or current_price
+        ),
+        "stop_loss": (
+            text_levels.get("stop_loss")
+            or stop_loss
+        ),
+        "take_profit": (
+            text_levels.get("take_profit")
+            or resistance
+        ),
     }
 
 

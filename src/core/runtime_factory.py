@@ -84,14 +84,49 @@ def build_social_sentiment_service(config: Optional[Config] = None) -> SocialSen
 
 
 def build_market_sentiment_service(config: Optional[Config] = None) -> MarketSentimentService:
-    """Create the optional market sentiment service."""
+    """Create the optional market sentiment service with configurable weights."""
     from src.services.market_sentiment_service import MarketSentimentService
+    from src.analysis_config import load_market_sentiment_config
 
     active_config = config or get_config()
+    ms_cfg = load_market_sentiment_config()
+    weights = ms_cfg.fear_greed_weights if ms_cfg else None
+    sector_enabled = ms_cfg.sector_sentiment_enabled if ms_cfg else False
+
     return MarketSentimentService(
         enabled=getattr(active_config, "market_sentiment_enabled", True),
         cache_ttl=getattr(active_config, "market_sentiment_cache_ttl", 300),
+        weights=weights,
+        sector_sentiment_enabled=sector_enabled,
     )
+
+
+def build_sector_sentiment_service(config: Optional[Config] = None):
+    """Create the optional sector sentiment service (T-018)."""
+    from src.services.sector_sentiment_service import SectorSentimentService
+    from src.analysis_config import load_market_sentiment_config
+
+    ms_cfg = load_market_sentiment_config()
+    enabled = ms_cfg.sector_sentiment_enabled if ms_cfg else False
+    return SectorSentimentService(enabled=enabled)
+
+
+def build_position_sizer(config: Optional[Config] = None):
+    """Create the optional position sizer service (T-019)."""
+    from src.services.position_sizer import PositionSizer
+    from src.analysis_config import load_position_sizer_config
+
+    ps_cfg = load_position_sizer_config()
+    return PositionSizer(ps_cfg)
+
+
+def build_capital_flow_service(config: Optional[Config] = None):
+    """Create the optional capital flow service (T-020)."""
+    from src.services.capital_flow_service import CapitalFlowService
+    from src.analysis_config import load_capital_flow_config
+
+    cf_cfg = load_capital_flow_config()
+    return CapitalFlowService(cf_cfg)
 
 
 def build_market_review_runtime(
