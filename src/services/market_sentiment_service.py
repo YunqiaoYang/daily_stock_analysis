@@ -4,6 +4,8 @@
 在 LLM 分析个股前注入结构化的市场情绪背景（risk-on / risk-off / neutral），
 让 LLM 在充分了解大盘环境的约束下做决策。
 
+T-018 升级：三档离散 → 连续 z-score + 滚动分位数 + 可配置权重。
+
 数据源失败时降级不阻断主分析流程。
 """
 
@@ -17,15 +19,23 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 _MARKET_SENTIMENT_CACHE_TTL_DEFAULT = 300
+_HISTORY_CACHE_TTL = 3600  # 1 hour for historical data
 
 
 @dataclass
 class MarketSentiment:
-    """市场情绪温度计结果。"""
+    """市场情绪温度计结果。
+
+    T-018: 保留三档 temperature 作为便捷标签，新增连续评分、z-score、滚动分位数。
+    """
 
     market: str  # "cn" / "hk" / "us"
-    temperature: str  # "risk_on" / "neutral" / "risk_off"
+    temperature: str  # "risk_on" / "neutral" / "risk_off" — 向后兼容便捷标签
     fear_greed_score: Optional[float] = None  # 0-100, 0=极度恐惧 100=极度贪婪
+    temperature_score: Optional[float] = None  # T-018: 连续温度值 0-100
+    fear_greed_z: Optional[float] = None  # T-018: 当日 z-score
+    fear_greed_percentile_1y: Optional[float] = None  # T-018: 1年滚动分位数 (0-100)
+    fear_greed_percentile_3y: Optional[float] = None  # T-018: 3年滚动分位数
     breadth_health: Optional[str] = None  # "expanding" / "contracting" / "neutral"
     regime: Optional[str] = None  # "trending_up" / "ranging" / "correction" / "crash"
     advance_decline_ratio: Optional[float] = None
@@ -44,16 +54,37 @@ class MarketSentimentService:
 
     在 LLM 分析前获取市场整体情绪背景。单数据源失败不拖垮整体，
     ``source_notes`` 记录哪些数据可用。
+
+    T-018: 支持配置化权重、历史分位数计算。
     """
 
-    def __init__(self, enabled: bool = True, cache_ttl: int = _MARKET_SENTIMENT_CACHE_TTL_DEFAULT):
+    def __init__(
+        self,
+        enabled: bool = True,
+        cache_ttl: int = _MARKET_SENTIMENT_CACHE_TTL_DEFAULT,
+        weights: Optional[dict] = None,
+        sector_sentiment_enabled: bool = False,
+    ):
         self._enabled = enabled
         self._cache_ttl = cache_ttl
         self._cache: dict[str, tuple[float, MarketSentiment]] = {}
+        self._history_cache: dict[str, tuple[float, list[float]]] = {}
+        self._sector_sentiment_enabled = sector_sentiment_enabled
+
+        # T-018: 可配置权重
+        w = weights or {}
+        self._weight_ad = float(w.get("advance_decline", 0.30))
+        self._weight_nhnl = float(w.get("new_high_new_low", 0.25))
+        self._weight_vix = float(w.get("vix", 0.25))
+        self._weight_put_call = float(w.get("put_call", 0.20))
 
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def sector_sentiment_enabled(self) -> bool:
+        return self._sector_sentiment_enabled
 
     def get_sentiment(self, market: str) -> MarketSentiment:
         """获取指定市场的情绪温度。
@@ -104,9 +135,25 @@ class MarketSentimentService:
         result.fear_greed_score = self._compute_fear_greed(
             ad_ratio=ad_ratio, nhnl_ratio=nhnl_ratio, vix=vix_eq
         )
+        result.temperature_score = result.fear_greed_score
         result.temperature = self._score_to_temperature(result.fear_greed_score)
         result.breadth_health = self._compute_breadth_health(ad_ratio)
         result.regime = self._compute_regime_cn(vix_eq)
+
+        # T-018: z-score / percentile from VIX history
+        if vix_eq is not None:
+            vix_history = self._fetch_cn_vix_history()
+            if vix_history:
+                vix_z = self._compute_z(vix_eq, vix_history)
+                result.fear_greed_z = -vix_z if vix_z is not None else None
+                result.fear_greed_percentile_1y = self._invert_percentile(
+                    self._compute_percentile(vix_eq, vix_history[-252:])
+                )
+                result.fear_greed_percentile_3y = self._invert_percentile(
+                    self._compute_percentile(vix_eq, vix_history)
+                )
+                result.source_notes.append("历史分位数")
+
         return result
 
     @staticmethod
@@ -173,6 +220,26 @@ class MarketSentimentService:
             logger.debug(f"A股波指获取失败: {e}")
             return None
 
+    def _fetch_cn_vix_history(self) -> list[float]:
+        """T-018: 获取 A 股波指历史序列用于分位数计算."""
+        cached = self._history_cache.get("cn_vix")
+        if cached and (time.monotonic() - cached[0]) < _HISTORY_CACHE_TTL:
+            return cached[1]
+
+        history: list[float] = []
+        try:
+            import akshare as ak
+            df = ak.index_volatility()
+            if df is not None and not df.empty:
+                col = df.columns[0]
+                history = [float(v) for v in df[col].tail(756) if v is not None]
+        except Exception:
+            pass
+
+        if history:
+            self._history_cache["cn_vix"] = (time.monotonic(), history)
+        return history
+
     @staticmethod
     def _compute_regime_cn(vix: Optional[float]) -> Optional[str]:
         if vix is None:
@@ -202,9 +269,25 @@ class MarketSentimentService:
         result.fear_greed_score = self._compute_fear_greed(
             ad_ratio=ad_ratio, vix=vix, put_call=pcr, is_us=True
         )
+        result.temperature_score = result.fear_greed_score
         result.temperature = self._score_to_temperature(result.fear_greed_score)
         result.breadth_health = self._compute_breadth_health(ad_ratio)
         result.regime = self._compute_regime_us(vix)
+
+        # T-018: z-score / percentile from VIX history
+        if vix is not None:
+            vix_history = self._fetch_us_vix_history()
+            if vix_history:
+                vix_z = self._compute_z(vix, vix_history)
+                result.fear_greed_z = -vix_z if vix_z is not None else None
+                result.fear_greed_percentile_1y = self._invert_percentile(
+                    self._compute_percentile(vix, vix_history[-252:])
+                )
+                result.fear_greed_percentile_3y = self._invert_percentile(
+                    self._compute_percentile(vix, vix_history)
+                )
+                result.source_notes.append("历史分位数")
+
         return result
 
     @staticmethod
@@ -258,6 +341,26 @@ class MarketSentimentService:
             logger.debug(f"美股Put/Call ratio获取失败: {e}")
             return None
 
+    def _fetch_us_vix_history(self) -> list[float]:
+        """T-018: 获取 VIX 历史序列用于分位数计算."""
+        cached = self._history_cache.get("us_vix")
+        if cached and (time.monotonic() - cached[0]) < _HISTORY_CACHE_TTL:
+            return cached[1]
+
+        history: list[float] = []
+        try:
+            import yfinance as yf
+            ticker = yf.Ticker("^VIX")
+            hist = ticker.history(period="3y")
+            if hist is not None and not hist.empty:
+                history = [float(v) for v in hist["Close"].tolist() if v is not None]
+        except Exception as e:
+            logger.debug(f"美股VIX历史获取失败: {e}")
+
+        if history:
+            self._history_cache["us_vix"] = (time.monotonic(), history)
+        return history
+
     @staticmethod
     def _compute_regime_us(vix: Optional[float]) -> Optional[str]:
         if vix is None:
@@ -283,6 +386,7 @@ class MarketSentimentService:
             result.advance_decline_ratio = ad_ratio
             result.source_notes.append("akshare:港股涨跌")
         result.fear_greed_score = self._compute_fear_greed(ad_ratio=ad_ratio, vix=vix)
+        result.temperature_score = result.fear_greed_score
         result.temperature = self._score_to_temperature(result.fear_greed_score)
         result.breadth_health = self._compute_breadth_health(ad_ratio)
         if vix and vix > 30:
@@ -291,6 +395,21 @@ class MarketSentimentService:
             result.regime = "ranging"
         elif vix is not None:
             result.regime = "trending_up"
+
+        # T-018: z-score / percentile from HK VIX history
+        if vix is not None:
+            hk_vix_history = self._fetch_hk_vix_history()
+            if hk_vix_history:
+                vix_z = self._compute_z(vix, hk_vix_history)
+                result.fear_greed_z = -vix_z if vix_z is not None else None
+                result.fear_greed_percentile_1y = self._invert_percentile(
+                    self._compute_percentile(vix, hk_vix_history[-252:])
+                )
+                result.fear_greed_percentile_3y = self._invert_percentile(
+                    self._compute_percentile(vix, hk_vix_history)
+                )
+                result.source_notes.append("历史分位数")
+
         return result
 
     @staticmethod
@@ -321,6 +440,26 @@ class MarketSentimentService:
             logger.debug(f"港股涨跌家数获取失败: {e}")
             return None
 
+    def _fetch_hk_vix_history(self) -> list[float]:
+        """T-018: 获取港股波指历史序列."""
+        cached = self._history_cache.get("hk_vix")
+        if cached and (time.monotonic() - cached[0]) < _HISTORY_CACHE_TTL:
+            return cached[1]
+
+        history: list[float] = []
+        try:
+            import akshare as ak
+            df = ak.index_hk_volatility()
+            if df is not None and not df.empty:
+                col = df.columns[0]
+                history = [float(v) for v in df[col].tail(756) if v is not None]
+        except Exception:
+            pass
+
+        if history:
+            self._history_cache["hk_vix"] = (time.monotonic(), history)
+        return history
+
     # ── 共用计算 ─────────────────────────────────────────
 
     @staticmethod
@@ -333,8 +472,8 @@ class MarketSentimentService:
             return "risk_off"
         return "neutral"
 
-    @staticmethod
     def _compute_fear_greed(
+        self,
         *,
         ad_ratio: Optional[float] = None,
         nhnl_ratio: Optional[float] = None,
@@ -342,18 +481,19 @@ class MarketSentimentService:
         put_call: Optional[float] = None,
         is_us: bool = False,
     ) -> Optional[float]:
+        """T-018: 使用可配置权重计算恐惧贪婪指数."""
         components: list[float] = []
         weights: list[float] = []
 
         if ad_ratio is not None:
             score = min(100.0, max(0.0, 50 + (ad_ratio - 1.0) * 50))
             components.append(score)
-            weights.append(0.35)
+            weights.append(self._weight_ad)
 
         if nhnl_ratio is not None:
             score = min(100.0, max(0.0, 50 + (nhnl_ratio - 1.0) * 40))
             components.append(score)
-            weights.append(0.25)
+            weights.append(self._weight_nhnl)
 
         if vix is not None:
             if is_us:
@@ -361,12 +501,12 @@ class MarketSentimentService:
             else:
                 score = min(100.0, max(0.0, 100 - (vix - 15) * 4))
             components.append(score)
-            weights.append(0.25)
+            weights.append(self._weight_vix)
 
         if put_call is not None:
             score = min(100.0, max(0.0, 100 - put_call * 100))
             components.append(score)
-            weights.append(0.15)
+            weights.append(self._weight_put_call)
 
         if not components:
             return None
@@ -385,3 +525,28 @@ class MarketSentimentService:
         if ad_ratio < 0.7:
             return "contracting"
         return "neutral"
+
+    @staticmethod
+    def _compute_z(value: float, history: list[float]) -> Optional[float]:
+        """T-018: 计算 z-score = (value - mean) / std."""
+        if len(history) < 20:
+            return None
+        mean = sum(history) / len(history)
+        variance = sum((x - mean) ** 2 for x in history) / len(history)
+        if variance == 0:
+            return 0.0
+        return round((value - mean) / (variance ** 0.5), 2)
+
+    @staticmethod
+    def _compute_percentile(value: float, history: list[float]) -> Optional[float]:
+        """T-018: 计算 value 在 history 中的百分位 (0-100)."""
+        if len(history) < 20:
+            return None
+        below = sum(1 for x in history if x <= value)
+        return round(below / len(history) * 100, 1)
+
+    @staticmethod
+    def _invert_percentile(value: Optional[float]) -> Optional[float]:
+        if value is None:
+            return None
+        return round(max(0.0, min(100.0, 100.0 - float(value))), 2)
