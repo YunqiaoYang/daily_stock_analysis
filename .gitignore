@@ -78,6 +78,14 @@ verify_*.py
 !.claude/skills/
 !.claude/skills/**
 
+# OpenWolf workspace — keep durable memory artifacts, ignore local runtime state
+.wolf/*
+!.wolf/GOAL.md
+!.wolf/memory.md
+!.wolf/cerebrum.md
+!.wolf/anatomy.md
+!.wolf/buglog.json
+
 # ignore static files
 static/
 /apps/dsa-desktop/dist/
