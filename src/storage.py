@@ -774,9 +774,19 @@ class DatabaseManager:
     
     @classmethod
     def get_instance(cls) -> 'DatabaseManager':
-        """获取单例实例"""
+        """获取单例实例.
+
+        Recovery semantics: when ``_instance`` exists but ``__init__`` never
+        completed (transient failure, or ``__new__`` was called directly
+        without ``__init__``), this method re-runs ``__init__`` so the
+        singleton becomes usable again. Without this, every subsequent
+        ``get_session()`` would raise 'DatabaseManager 未正确初始化' —
+        observed on a long-running API server after a config reload.
+        """
         if cls._instance is None:
-            cls._instance = cls()
+            return cls()
+        if not getattr(cls._instance, '_initialized', False) or not hasattr(cls._instance, '_SessionLocal'):
+            cls._instance.__init__()
         return cls._instance
     
     @classmethod

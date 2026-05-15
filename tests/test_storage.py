@@ -330,5 +330,62 @@ class TestStorage(unittest.TestCase):
             DatabaseManager.reset_instance()
 
 
+class TestDatabaseManagerSingleton(unittest.TestCase):
+    """Regression tests for the DatabaseManager singleton lifecycle."""
+
+    def setUp(self) -> None:
+        DatabaseManager.reset_instance()
+
+    def tearDown(self) -> None:
+        DatabaseManager.reset_instance()
+
+    def test_get_instance_recovers_from_half_initialized_state(self) -> None:
+        """If __init__ raised mid-way (or no one ever ran it), the next
+        ``get_instance()`` call must finish initialization instead of returning
+        a useless instance that raises 'DatabaseManager 未正确初始化' on every
+        get_session() — which is what the API server hit when running for a
+        long time across a config / env reload.
+        """
+        # Force a half-initialized state: __new__ returns an instance with
+        # _initialized=False, but never calls __init__ on it.
+        DatabaseManager._instance = DatabaseManager.__new__(DatabaseManager)
+        DatabaseManager._instance._initialized = False
+        self.assertFalse(getattr(DatabaseManager._instance, '_initialized', True))
+        self.assertFalse(hasattr(DatabaseManager._instance, '_SessionLocal'))
+
+        # get_instance() must recover and return a fully initialized instance.
+        db = DatabaseManager.get_instance()
+        self.assertTrue(db._initialized)
+        self.assertTrue(hasattr(db, '_SessionLocal'))
+        # And get_session() must work afterwards.
+        with db.get_session() as session:
+            self.assertIsNotNone(session)
+            session.close()
+
+    def test_get_instance_recovers_when_init_failed_once(self) -> None:
+        """When __init__ raises on first attempt (e.g. transient bad config),
+        the next get_instance() must retry initialization, not return the
+        stale half-initialized object.
+        """
+        original_init = DatabaseManager.__init__
+        call_count = {"n": 0}
+
+        def failing_init(self, db_url=None):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                raise RuntimeError("simulated transient init failure")
+            return original_init(self, db_url=db_url)
+
+        with patch.object(DatabaseManager, '__init__', failing_init):
+            with self.assertRaises(RuntimeError):
+                DatabaseManager.get_instance()
+            # After the failure, _instance still exists (created by __new__)
+            # but is not initialized. Next call must re-init.
+            db = DatabaseManager.get_instance()
+
+        self.assertTrue(db._initialized)
+        self.assertTrue(hasattr(db, '_SessionLocal'))
+
+
 if __name__ == '__main__':
     unittest.main()

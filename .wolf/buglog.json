@@ -803,6 +803,26 @@
       ],
       "verification": "pytest test_llm_failure 7/7、test_notification ReportGeneration 26/26 (+2 new failure tests)；P0 bundle 154/154 pass；全量 non-network 2116 passed/59 baseline failed (无回归)",
       "unverified": "没跑真实 LLM 重跑 report — 但 markdown 渲染链已用 generate_dashboard_report 集成测覆盖（包含 WDC 358.47/358.47 反例与 AAPL 完整路径正例）"
+    },
+    {
+      "id": "bug-049",
+      "date": "2026-05-16",
+      "tags": [
+        "p1",
+        "database-manager",
+        "singleton",
+        "api",
+        "init-failure"
+      ],
+      "error_message": "GET /api/v1/system/config/price-monitor/status → RuntimeError: DatabaseManager 未正确初始化. 调用栈: system_config.get_price_monitor_status → service.get_price_monitor_status → price_monitor_service.get_price_monitor_status → build_price_monitor_rules_from_latest_analysis → db.get_analysis_history → db.get_session → raise",
+      "root_cause": "DatabaseManager.get_instance() 只检 cls._instance is None，不检 _initialized。当 __new__ 创建了 _instance 但 __init__ 没跑完 (transient 失败 / 部分模块直接调 __new__) 时，后续 get_instance() 永远返回 _initialized=False 的半初始化实例，使 get_session() 抛 RuntimeError。一旦进入这个状态，整个 API 进程的 DB 访问全部死锁，只能重启进程。",
+      "fix": "src/storage.py DatabaseManager.get_instance() 增加 recovery：当 _instance 存在但 _initialized=False 或没有 _SessionLocal 时，调用 cls._instance.__init__() 重新跑初始化。这是死锁的根因 fix，新进程立即生效；老进程需要重启。",
+      "fix_files": [
+        "src/storage.py",
+        "tests/test_storage.py"
+      ],
+      "verification": "tests/test_storage.py::TestDatabaseManagerSingleton 2/2 pass (复现 + 修复两个场景：__new__ 后未 __init__ / __init__ 第一次抛异常)；test_storage 10/10；全量 non-network 2118 passed (+2)/59 baseline failed (无回归)。",
+      "unverified": "没在真实 API 服务上 curl /price-monitor/status，但路径上的 get_session() recover 行为已用单测覆盖；一旦 API 进程重启就会用到新的 get_instance() 逻辑。"
     }
   ]
 }

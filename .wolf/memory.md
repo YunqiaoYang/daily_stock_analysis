@@ -717,3 +717,15 @@ SignalEngine 在 HK 完胜 LLM。
 - 验证：直接 curl gateway 返回 SMOKE_OK；litellm.completion(model='openai/deepseek-v4-pro', ...) 返回 LITELLM_OK；通过项目 get_config() 推导后 litellm.completion 返回 PROJECT_OK。
 - 备份：旧 .env 留在 .env.bak.20260516（本地，未提交）。
 - 注意：原 ANTHROPIC_* 配置中 API_TIMEOUT_MS=3000000 在本项目无效——LLM 超时由 src/analyzer.py 硬编码 120s 控制；若需调大请直接改 analyzer.py。
+| 01:29 | Session end: 82 writes across 31 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 32 reads | ~213694 tok |
+| 01:31 | Session end: 82 writes across 31 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 36 reads | ~213694 tok |
+| 01:32 | Session end: 82 writes across 31 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 36 reads | ~213694 tok |
+| 01:36 | Edited tests/test_storage.py | modified setUp() | ~748 |
+| 01:37 | Edited src/storage.py | modified get_instance() | ~216 |
+
+## 2026-05-16 — DatabaseManager 半初始化死锁修复
+- 现象：API GET /api/v1/system/config/price-monitor/status → RuntimeError: DatabaseManager 未正确初始化。
+- 根因：get_instance() 只检 `cls._instance is None`，不检 `_initialized`。一旦 __init__ 抛过异常（或谁直接调了 __new__），`_instance` 残留为半初始化对象，后续每次 get_session() 都死循环 RuntimeError。
+- 修复：src/storage.py get_instance() 添加 recovery 分支 — `_instance` 存在但 `_initialized=False` 或无 `_SessionLocal` 时，调 `cls._instance.__init__()` 重新初始化。
+- 测试：tests/test_storage.py::TestDatabaseManagerSingleton 两 case（直接 __new__ 后调 get_instance；__init__ 第一次失败后重试），RED → GREEN。
+- 部署：本地新进程立即生效；已运行的 API 进程需要重启才能取到新逻辑。
