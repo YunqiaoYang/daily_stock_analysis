@@ -14,6 +14,7 @@ from fastapi import APIRouter
 from api.v1.endpoints import (
     analysis,
     auth,
+    health,
     history,
     stocks,
     backtest,
@@ -99,4 +100,9 @@ router.include_router(
     sentiment.router,
     prefix="/sentiment",
     tags=["Sentiment"]
+)
+
+router.include_router(
+    health.router,
+    tags=["Health"],
 )

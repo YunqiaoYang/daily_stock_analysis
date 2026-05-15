@@ -21,10 +21,13 @@ export const backtestApi = {
     if (params.evalWindowDays) requestData.eval_window_days = params.evalWindowDays;
     if (params.minAgeDays != null) requestData.min_age_days = params.minAgeDays;
     if (params.limit) requestData.limit = params.limit;
+    if (params.asyncMode) requestData.async_mode = params.asyncMode;
 
     const response = await apiClient.post<Record<string, unknown>>(
       '/api/v1/backtest/run',
       requestData,
+      // Accept 202 (accepted/queued) for async mode without throwing.
+      { validateStatus: (status) => status >= 200 && status < 300 },
     );
     return toCamelCase<BacktestRunResponse>(response.data);
   },

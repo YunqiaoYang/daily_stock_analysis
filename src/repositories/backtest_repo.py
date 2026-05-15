@@ -11,7 +11,7 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import List, Optional, Tuple
 
-from sqlalchemy import and_, delete, desc, func, or_, select
+from sqlalchemy import and_, delete, desc, func, select
 
 from src.storage import BacktestResult, BacktestSummary, DatabaseManager, AnalysisHistory
 
@@ -117,12 +117,15 @@ class BacktestRepository:
             if outcome:
                 conditions.append(BacktestResult.outcome == outcome)
             if skill_id:
-                skill_token = f'%"{skill_id}"%'
-                conditions.append(
-                    or_(
-                        BacktestResult.primary_skill_id == skill_id,
-                        BacktestResult.skill_ids_json.like(skill_token),
-                    )
+                # skill_id filter currently has no backing columns on
+                # BacktestResult — primary_skill_id / skill_ids_json were
+                # never added to the ORM. The query is silently ignored so
+                # the API contract keeps working; remove the param once a
+                # schema migration adds the columns (or once /results no
+                # longer exposes skill_id).
+                logger.debug(
+                    "skill_id=%s filter ignored: BacktestResult lacks skill columns",
+                    skill_id,
                 )
             if days:
                 cutoff = datetime.now() - timedelta(days=int(days))

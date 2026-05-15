@@ -67,6 +67,17 @@ class BacktestResultItem(BaseModel):
     simulated_exit_reason: Optional[str] = None
     simulated_return_pct: Optional[float] = None
 
+    # v2 P&L fields (engine_version='v2') — additive per CLAUDE.md hard rule.
+    net_return_pct: Optional[float] = Field(None, description="Net return after costs (%)")
+    total_cost_pct: Optional[float] = Field(None, description="Total trading cost (%)")
+    entry_price: Optional[float] = Field(None, description="v2 entry price (next day open)")
+    exit_price: Optional[float] = Field(None, description="v2 exit price")
+    exit_reason: Optional[str] = Field(None, description="stop_loss/take_profit/time_exit/untestable")
+    holding_days: Optional[int] = Field(None, description="Trading days held")
+    max_adverse_excursion: Optional[float] = Field(None, description="MAE (% relative to entry)")
+    max_favorable_excursion: Optional[float] = Field(None, description="MFE (% relative to entry)")
+    signal_source: Optional[str] = Field(None, description="algorithm/llm/llm_override/hybrid")
+
 
 class BacktestResultsResponse(BaseModel):
     total: int
@@ -107,3 +118,16 @@ class PerformanceMetrics(BaseModel):
     advice_breakdown: Dict[str, Any] = Field(default_factory=dict)
     diagnostics: Dict[str, Any] = Field(default_factory=dict)
     coverage: Dict[str, Any] = Field(default_factory=dict)
+
+    # v2 P&L aggregates (engine_version='v2') — additive per CLAUDE.md hard rule.
+    profit_factor: Optional[float] = Field(None, description="gross_profit / gross_loss")
+    expectancy: Optional[float] = Field(None, description="Per-trade expectancy (%)")
+    max_drawdown_pct: Optional[float] = Field(None, description="Equity-curve max drawdown (%)")
+    sharpe_ratio: Optional[float] = Field(None, description="Per-trade Sharpe-like ratio")
+    total_net_return_pct: Optional[float] = Field(None, description="Sum of net_return_pct (%)")
+    total_gross_return_pct: Optional[float] = Field(None, description="Sum of gross_return_pct (%)")
+    untestable_count: Optional[int] = Field(None, description="Records that simulated as untestable")
+    profitable_count: Optional[int] = Field(None, description="Trades with net_return_pct > 0")
+    unprofitable_count: Optional[int] = Field(None, description="Trades with net_return_pct < 0")
+    avg_win_pct: Optional[float] = Field(None, description="Average winner return (%)")
+    avg_loss_pct: Optional[float] = Field(None, description="Average loser return abs (%)")

@@ -186,6 +186,7 @@ const BacktestPage: React.FC = () => {
   const [overallPerf, setOverallPerf] = useState<PerformanceMetrics | null>(null);
   const [stockPerf, setStockPerf] = useState<PerformanceMetrics | null>(null);
   const [isLoadingPerf, setIsLoadingPerf] = useState(false);
+  const [initError, setInitError] = useState<ParsedApiError | null>(null);
   const effectiveWindowDays = evalDays ? parseInt(evalDays, 10) : overallPerf?.evalWindowDays;
   const isNextDayValidation = effectiveWindowDays === 1;
   const showNextDayActualColumns = isNextDayValidation;
@@ -255,18 +256,29 @@ const BacktestPage: React.FC = () => {
     }
   }, []);
 
-  // Initial load — fetch performance first, then filter results by its window
+  // Initial load — fetch performance first, then filter results by its window.
+  // Errors are surfaced via initError so the page is never silently empty.
   useEffect(() => {
     const init = async () => {
-      // Get latest performance (unfiltered returns most recent summary)
-      const overall = await backtestApi.getOverallPerformance();
-      setOverallPerf(overall);
-      // Use the summary's eval_window_days to filter results consistently
-      const windowDays = overall?.evalWindowDays;
-      if (windowDays && !evalDays) {
-        setEvalDays(String(windowDays));
+      setIsLoadingPerf(true);
+      setInitError(null);
+      try {
+        const overall = await backtestApi.getOverallPerformance();
+        setOverallPerf(overall);
+        const windowDays = overall?.evalWindowDays;
+        if (windowDays && !evalDays) {
+          setEvalDays(String(windowDays));
+        }
+        try {
+          await fetchResults(1, undefined, windowDays, undefined, undefined);
+        } catch (resultsError) {
+          setInitError(getParsedApiError(resultsError));
+        }
+      } catch (perfError) {
+        setInitError(getParsedApiError(perfError));
+      } finally {
+        setIsLoadingPerf(false);
       }
-      fetchResults(1, undefined, windowDays, undefined, undefined);
     };
     init();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -431,6 +443,12 @@ const BacktestPage: React.FC = () => {
         )}
         {runError && (
           <ApiErrorAlert error={runError} className="mt-2 max-w-4xl" />
+        )}
+        {initError && !runError && (
+          <ApiErrorAlert
+            error={initError}
+            className="mt-2 max-w-4xl"
+          />
         )}
         <p className="mt-2 text-xs text-muted-text">
           {isNextDayValidation

@@ -512,6 +512,54 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-05-15T03:22:23.382Z"
+    },
+    {
+      "id": "bug-033",
+      "timestamp": "2026-05-15T07:03:58.537Z",
+      "error_message": "Wrong reference: or_ should be select",
+      "file": "src/repositories/backtest_repo.py",
+      "root_cause": "Used \"or_\" instead of \"select\"",
+      "fix": "Changed or_ → select",
+      "tags": [
+        "auto-detected",
+        "wrong-reference",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T07:03:58.537Z"
+    },
+    {
+      "id": "bug-034",
+      "timestamp": "2026-05-15T07:04:02.585Z",
+      "error_message": "Significant refactor of ",
+      "file": "src/repositories/backtest_repo.py",
+      "root_cause": "5 lines replaced/restructured",
+      "fix": "Rewrote 8→11 lines (5 removed)",
+      "tags": [
+        "auto-detected",
+        "refactor",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T07:04:02.585Z"
+    },
+    {
+      "id": "bug-035",
+      "timestamp": "2026-05-15T07:04:48.596Z",
+      "error_message": "Missing error handling in unknown",
+      "file": "apps/dsa-web/src/pages/BacktestPage.tsx",
+      "root_cause": "Code path had no error handling — exceptions would propagate uncaught",
+      "fix": "Added try/catch block",
+      "tags": [
+        "auto-detected",
+        "error-handling",
+        "tsx"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T07:04:48.596Z"
     }
   ]
 }

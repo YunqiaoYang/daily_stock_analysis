@@ -466,3 +466,45 @@ SignalEngine 在 HK 完胜 LLM。
 4. SignalEngine HK long 信号全在 HK07709 单标的 — 多样化要等 Q2 真实 fundamental/news 数据流通过 production 注入
 
 会话结束时本地有 5 个 commits (Q0~Q4 + Q0 final tuning)；用户已 grant 无须再确认即可 commit/push。
+| 15:01 | Edited apps/dsa-web/src/api/backtest.ts | added 1 condition(s) | ~247 |
+| 15:03 | Edited api/v1/endpoints/system_config.py | 15→17 lines | ~152 |
+| 15:03 | Edited api/v1/endpoints/system_config.py | modified discover_llm_channel_models() | ~515 |
+| 15:03 | Edited api/v1/router.py | 14→15 lines | ~58 |
+| 15:03 | Edited api/v1/router.py | 5→10 lines | ~46 |
+| 15:03 | Edited src/repositories/backtest_repo.py | inline fix | ~16 |
+| 15:04 | Edited src/repositories/backtest_repo.py | 8→11 lines | ~171 |
+| 15:04 | Edited api/v1/schemas/backtest.py | modified BacktestResultsResponse() | ~327 |
+| 15:04 | Edited api/v1/schemas/backtest.py | expanded (+13 lines) | ~374 |
+| 15:04 | Edited apps/dsa-web/src/pages/BacktestPage.tsx | 4→5 lines | ~92 |
+| 15:04 | Edited apps/dsa-web/src/pages/BacktestPage.tsx | added error handling | ~266 |
+| 15:05 | Edited apps/dsa-web/src/pages/BacktestPage.tsx | expanded (+6 lines) | ~75 |
+
+### Frontend/Backend/DB 对齐审计 (Session 2026-05-15)
+
+并行三个 agent 审计 (API alignment / Schema-DB / Frontend completeness) 发现 16 项 issue。本会话修了**4 个真 bug**：
+
+| 修复 | 影响 | 状态 |
+|------|------|------|
+| Audit-1a | POST /api/v1/system/config/llm/discover-models 前端调用 → 后端 404 | ✅ 新增 endpoint，wires SystemConfigService.discover_llm_channel_models |
+| Audit-1b | api/v1/endpoints/health.py 模块从未注册到 v1 router | ✅ 加入 router.include_router(health.router) → /api/v1/health |
+| Audit-2 | BacktestResult phantom columns `primary_skill_id` / `skill_ids_json` → skill_id 过滤时 SQL crash | ✅ repo 改为 silently ignore skill_id 直到加 schema migration |
+| Audit-3 | Q0-Q3 全部 v2 P&L 字段在 Pydantic schema 缺失 → 前端拿不到 net_return_pct / sharpe / max_dd / signal_source | ✅ BacktestResultItem + PerformanceMetrics 各加 9 + 11 字段 |
+| Audit-4 | BacktestPage useEffect init 无 try/catch → 接口失败页面静默空白 | ✅ initError state + ApiErrorAlert |
+| Audit-5 | api/backtest.ts run() 不发 asyncMode → 后台模式不可达 | ✅ asyncMode → async_mode + validateStatus 接 202 |
+
+**未在此 session 修的 12 项** (打包 follow-up issue)：
+- `algorithm_signal` / `signal_override` 前端零渲染 (Q0/P1 可视化缺位) — 需要 types/analysis.ts 扩展 + ReportStrategy 新 panel
+- BacktestPage 任务异步流 (后台模式 + taskManagerStore 集成) — 测试已在仓库，需 100+ 行 state/effect
+- FundamentalSignal 前端零消费 — ReportOverview 需新 fundamentals tile
+- Kelly / ATR 数值字段前端 drop — ReportStrategy 当前只读字符串
+- BacktestSummary 趋势图 / 系统健康页 — metrics_dashboard.py 需 /api/v1/metrics 端点 + 新 page
+- Portfolio v3 harness 结果 (sharpe / max_dd / VaR) 前端无入口
+- `FundamentalSnapshot` payload 没 Pydantic schema (Text+JSON 字符串)
+- 枚举字符串列缺 Literal/Enum (eval_status / outcome / signal_source / action_type)
+- Date 字段 schema 无 validator (analysis_date / first_hit_date / etc.)
+- `/api/v1/sentiment/sectors` 后端有 / 前端没消费
+- agent models/strategies/research 端点没人调
+- `MarketSentimentIndicator` 错误状态静默 (显示 "—")
+
+**测试**: 180/180 后端 + dsa-web build 通过；前端测试与 baseline 一致 (380/405 — 23 个失败是 pre-existing，未引入新失败)。
+

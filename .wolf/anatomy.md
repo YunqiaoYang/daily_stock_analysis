@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T03:56:40.711Z
-> Files: 531 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T07:05:02.606Z
+> Files: 532 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -130,7 +130,7 @@
 ## api/v1/
 
 - `__init__.py` — -*- coding: utf-8 -*- (~64 tok)
-- `router.py` — -*- coding: utf-8 -*- (~436 tok)
+- `router.py` — -*- coding: utf-8 -*- (~458 tok)
 
 ## api/v1/endpoints/
 
@@ -145,7 +145,7 @@
 - `screener.py` — API endpoints for the multi-strategy stock screener. (~932 tok)
 - `sentiment.py` — 市场情绪 API 端点 — T-018 (~996 tok)
 - `stocks.py` — -*- coding: utf-8 -*- (~3742 tok)
-- `system_config.py` — System configuration endpoints. (~3812 tok)
+- `system_config.py` — System configuration endpoints. (~4338 tok)
 - `tasks.py` — Generic background operation task endpoints. (~1056 tok)
 - `usage.py` — LLM usage tracking endpoint. (~528 tok)
 
@@ -153,7 +153,7 @@
 
 - `__init__.py` — -*- coding: utf-8 -*- (~1451 tok)
 - `analysis.py` — -*- coding: utf-8 -*- (~2768 tok)
-- `backtest.py` — Backtest API schemas. (~1096 tok)
+- `backtest.py` — Backtest API schemas. (~1674 tok)
 - `common.py` — -*- coding: utf-8 -*- (~578 tok)
 - `history.py` — -*- coding: utf-8 -*- (~2390 tok)
 - `operation_tasks.py` — Schemas for generic background operation tasks. (~424 tok)
@@ -214,7 +214,7 @@
 - `agent.ts` — API routes: DELETE, GET (2 endpoints) (~1110 tok)
 - `analysis.ts` — Trigger stock analysis. (~1276 tok)
 - `auth.ts` — API routes: POST (3 endpoints) (~513 tok)
-- `backtest.ts` — Trigger backtest evaluation (~1208 tok)
+- `backtest.ts` — Trigger backtest evaluation (~1268 tok)
 - `error.ts` — Exports ApiErrorCategory, ParsedApiError, extractErrorPayloadText, createParsedApiError + 8 more (~3848 tok)
 - `history.ts` — 获取历史分析列表 (~1089 tok)
 - `index.ts` — Declares apiClient (~215 tok)
@@ -412,7 +412,7 @@
 
 ## apps/dsa-web/src/pages/
 
-- `BacktestPage.tsx` — BACKTEST_INPUT_CLASS — uses useEffect, useState, useCallback (~6760 tok)
+- `BacktestPage.tsx` — BACKTEST_INPUT_CLASS (~6903 tok)
 - `ChatPage.tsx` — QUICK_QUESTIONS (~11534 tok)
 - `HomePage.tsx` — HomePage (~7097 tok)
 - `LoginPage.tsx` — LoginPage — renders form — uses useNavigate, useEffect, useSearchParams, useState (~3415 tok)
@@ -761,6 +761,10 @@
 ## src/
 
 - `notification.py` — -*- coding: utf-8 -*- (~29318 tok)
+
+## src/repositories/
+
+- `backtest_repo.py` — Backtest repository. (~4075 tok)
 
 ## src/services/
 
