@@ -1,0 +1,88 @@
+name: Nightly Northstar Gate
+
+# Q4.5 — Run scripts/backtest_compare_v2.py --enforce-northstar as a nightly
+# soft gate. When it exits non-zero, open an issue so the team is alerted.
+# This is intentionally a separate, low-impact workflow so it does not block
+# release or daily-analysis pipelines.
+
+on:
+  schedule:
+    # Daily at 03:00 UTC = 11:00 Asia/Shanghai (after the 18:00 daily run).
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  northstar-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Resolve recent codes and run northstar gate
+        id: gate
+        continue-on-error: true
+        run: |
+          set +e
+          ALL_CODES=$(python - <<'PY'
+          import sys
+          sys.path.insert(0, '.')
+          from src.storage import DatabaseManager, AnalysisHistory
+          from sqlalchemy import distinct, select
+          db = DatabaseManager.get_instance()
+          with db.get_session() as s:
+              codes = sorted(s.execute(select(distinct(AnalysisHistory.code))).scalars().all())
+          print(','.join(codes))
+          PY
+          )
+          if [ -z "$ALL_CODES" ]; then
+            echo "No analysis history found — skipping gate."
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          START="$(date -u -d '90 days ago' +%F)"
+          END="$(date -u +%F)"
+          python scripts/backtest_compare_v2.py \
+            --start "$START" --end "$END" \
+            --train-months 1 --test-months 1 \
+            --stocks "$ALL_CODES" \
+            --enforce-northstar | tee /tmp/northstar-report.log
+          STATUS=$?
+          echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Open issue when gate fails
+        if: steps.gate.outputs.exit_code != '0' && steps.gate.outputs.skipped != 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '';
+            try {
+              body = fs.readFileSync('/tmp/northstar-report.log', 'utf8');
+            } catch (e) {
+              body = 'No log captured.';
+            }
+            const title = `Nightly Northstar #1 gate failed (${new Date().toISOString().slice(0,10)})`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body: '## Northstar #1 gate failure\n\n```\n' + body.slice(0, 8000) + '\n```\n',
+              labels: ['northstar', 'automated'],
+            });

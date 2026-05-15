@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T03:43:25.309Z
-> Files: 526 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T03:48:32.403Z
+> Files: 530 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -99,6 +99,7 @@
 - `docker-publish.yml` — CI: Docker Release Publish (~1750 tok)
 - `ghcr-dockerhub.yml` — CI: Docker Manual Publish (~1326 tok)
 - `network-smoke.yml` — CI: Network Smoke (~367 tok)
+- `nightly-northstar.yml` — CI: Nightly Northstar Gate (~841 tok)
 - `pr-review.yml` — PR 自动审查 - 语法检查 + AI 语义审查 (~4456 tok)
 - `stale.yml` — 自动关闭过期的 Issues 和 PR (~569 tok)
 
@@ -752,9 +753,14 @@
 ## scripts/
 
 - `backtest_portfolio_v3.py` — Portfolio-level walk-forward backtest (Q1). (~6774 tok)
+- `config_audit.py` — Q4.3 — Config drift audit. (~2041 tok)
 - `daily_backtest_persistence.py` — Q3.2 — Daily backtest persistence job. (~850 tok)
 - `fundamental_smoke_test.py` — Q2.5 — Fundamental provider smoke test (live network). (~2201 tok)
 - `metrics_dashboard.py` — Q3.3 / Q3.4 — System health metrics + staleness gate. (~2490 tok)
+
+## src/
+
+- `notification.py` — -*- coding: utf-8 -*- (~29318 tok)
 
 ## src/services/
 
@@ -767,4 +773,5 @@
 
 - `test_backtest_persistence.py` — Q3.* — BacktestPersistenceService + Kelly input adapter tests. (~1892 tok)
 - `test_fundamental_providers.py` — Q2.* — FundamentalProvider + History store + News stub tests. (~3268 tok)
+- `test_notification_metrics.py` — Q4.4 — Notification per-channel metrics tests. (~828 tok)
 - `test_portfolio_backtest.py` — Q1.4 — Portfolio backtest harness unit tests. (~974 tok)

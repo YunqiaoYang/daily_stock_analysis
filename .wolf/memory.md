@@ -391,3 +391,32 @@ metrics_dashboard.py --days 120:
 
 **测试**: 7/7 新增 + 168/168 累计 Q0-Q3 模块测试绿。
 
+| 11:47 | Created scripts/config_audit.py | — | ~2041 |
+| 11:47 | Edited src/notification.py | 3→8 lines | ~153 |
+| 11:47 | Edited src/notification.py | modified _record_channel_metric() | ~465 |
+| 11:47 | Created tests/test_notification_metrics.py | — | ~828 |
+| 11:48 | Created .github/workflows/nightly-northstar.yml | — | ~841 |
+
+### Q4 verdict (Session 2026-05-15)
+
+**Q4 完成判据 (docs/IMPROVEMENT_PLAN.md):**
+
+| 判据 | 要求 | 实际 | 状态 |
+|------|------|------|------|
+| #1 src/analyzer.py 拆 ≤5 子模块 | 是 | **DEFERRED** — 4608 行重构需独立 PR + 完整测试 scaffold | ⏸️ |
+| #2 配置入口审计脚本 | 是 | scripts/config_audit.py — 跑出 read_but_not_defined / defined_but_not_read 列表 | ✅ |
+| #3 每 channel try/except + failure metric | 是 | 已有 try/except；新增 `_channel_metrics` + `get_channel_metrics` + `channel_failure_rate` API | ✅ |
+| #4 CI nightly --enforce-northstar | 是 | .github/workflows/nightly-northstar.yml — cron 03:00 UTC，失败开 issue | ✅ |
+
+**Q4.1/Q4.2 (analyzer 拆分) 故意延后**：
+- src/analyzer.py 4608 lines；该重构 blast radius 极大（SYSTEM_PROMPT / parser / alignment 三处都被 P0-P4 测试和 production smoke 覆盖）
+- 安全前提是覆盖率 ≥70% — 当前 P0 alignment 测试覆盖好，但 prompt/parser 还需补
+- 作为独立 follow-up PR 处理；本会话 Q4 范围以低风险/高价值的 3 项为准
+
+**新增组件:**
+- `scripts/config_audit.py` — 启发式扫描代码 + .env.example + analysis_config.yaml + analysis_config.py 找漂移
+- `src/notification.py:_channel_metrics` — 每渠道 success/failure/exception 计数器 + 失败率 accessor
+- `tests/test_notification_metrics.py` — 5 单测（in-process metric API）
+- `.github/workflows/nightly-northstar.yml` — 每日 03:00 UTC，失败开 issue with northstar:automated 标签
+
+**测试**: 180/180 累计 Q0-Q4 模块测试绿。

@@ -151,6 +151,11 @@ class NotificationService(
         self._report_summary_only = getattr(config, 'report_summary_only', False)
         self._history_compare_cache: Dict[Tuple[int, Tuple[Tuple[str, str], ...]], Dict[str, List[Dict[str, Any]]]] = {}
 
+        # Q4.4 — per-channel send/failure counters (in-process metric).
+        # Each entry tracks lifetime success / failure / exception counts.
+        # Use get_channel_metrics() to read; cleared on process restart.
+        self._channel_metrics: Dict[str, Dict[str, int]] = {}
+
         # 初始化各渠道
         AstrbotSender.__init__(self, config)
         CustomWebhookSender.__init__(self, config)
@@ -2298,15 +2303,42 @@ class NotificationService(
 
                 if result:
                     success_count += 1
+                    self._record_channel_metric(channel_name, "success")
                 else:
                     fail_count += 1
+                    self._record_channel_metric(channel_name, "failure")
 
             except Exception as e:
                 logger.error(f"{channel_name} 发送失败: {e}")
                 fail_count += 1
+                self._record_channel_metric(channel_name, "exception")
 
         logger.info(f"通知发送完成：成功 {success_count} 个，失败 {fail_count} 个")
         return success_count > 0 or context_success
+
+    def _record_channel_metric(self, channel_name: str, kind: str) -> None:
+        """Q4.4 — increment a per-channel metric counter (in-process)."""
+        bucket = self._channel_metrics.setdefault(
+            channel_name, {"success": 0, "failure": 0, "exception": 0}
+        )
+        if kind in bucket:
+            bucket[kind] += 1
+
+    def get_channel_metrics(self) -> Dict[str, Dict[str, int]]:
+        """Q4.4 — return a snapshot of per-channel send/failure counters."""
+        return {k: dict(v) for k, v in self._channel_metrics.items()}
+
+    def channel_failure_rate(self, channel_name: str) -> Optional[float]:
+        """Q4.4 — convenience: failure ratio for one channel; None when no sends."""
+        bucket = self._channel_metrics.get(channel_name)
+        if not bucket:
+            return None
+        total = bucket["success"] + bucket["failure"] + bucket["exception"]
+        if total == 0:
+            return None
+        return round(
+            (bucket["failure"] + bucket["exception"]) / total, 4
+        )
    
     def save_report_to_file(
         self, 
