@@ -540,3 +540,13 @@ SignalEngine 在 HK 完胜 LLM。
 **测试**: 21 个新 unit test 全过 (helpers happy-path + empty + 部分输入 + 文本 fallback); 201/201 累计 Q0-Q4+RX backend regression。
 
 **保留 backward-compat**: 所有新块只在数据存在时渲染；空数据时短路返回 [], 不影响原版输出顺序与字段。
+| 21:33 | Session end: 64 writes across 29 files (signal_rule_diagnostics.py, test_rule_mutex.py, signal_engine.py, Q0_weight_calibration.md, analysis_config.yaml) | 49 reads | ~195167 tok |
+| 21:34 | Session end: 64 writes across 29 files (signal_rule_diagnostics.py, test_rule_mutex.py, signal_engine.py, Q0_weight_calibration.md, analysis_config.yaml) | 49 reads | ~195167 tok |
+| 22:15 | Edited src/core/pipeline.py | modified in() | ~203 |
+| 22:15 | Edited src/core/pipeline.py | modified strip() | ~292 |
+| 22:15 | Edited src/core/pipeline.py | modified _derive_trend_prediction() | ~2242 |
+| 22:16 | Created tests/test_dashboard_derivation.py | — | ~2069 |
+| 22:18 | Edited src/core/pipeline.py | modified _coerce_text_candidate() | ~986 |
+| 22:18 | Edited src/core/pipeline.py | modified _derive_trend_prediction() | ~740 |
+| 22:18 | Edited src/core/pipeline.py | modified isinstance() | ~434 |
+| 22:19 | Edited tests/test_dashboard_derivation.py | modified test_summary_verdict_recommendation() | ~839 |

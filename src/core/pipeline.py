@@ -1883,8 +1883,17 @@ class StockAnalysisPipeline:
             ):
                 result.name = ai_stock_name
             result.sentiment_score = self._safe_int(dash.get("sentiment_score"), 50)
-            result.trend_prediction = dash.get("trend_prediction", "Unknown" if report_language == "en" else "未知")
-            raw_advice = dash.get("operation_advice", "Watch" if report_language == "en" else "观望")
+            # Trend prediction — accept top-level key, otherwise derive from
+            # dashboard.decision (direction/verdict) or dashboard.momentum_summary.
+            # Many LLM templates put the trend inside decision.direction instead
+            # of trend_prediction, leaving the report stuck on "未知".
+            result.trend_prediction = self._derive_trend_prediction(
+                dash,
+                report_language,
+            )
+            raw_advice = dash.get("operation_advice")
+            if raw_advice in (None, ""):
+                raw_advice = self._derive_operation_advice(dash, report_language)
             if isinstance(raw_advice, dict):
                 # LLM may return {"no_position": "...", "has_position": "..."}
                 # Derive a short string from decision_type for the scalar field
@@ -1916,12 +1925,266 @@ class StockAnalysisPipeline:
             # methods (get_sniper_points, get_core_conclusion, etc.) expect that inner
             # structure, so we unwrap it here.
             result.dashboard = dash.get("dashboard") or dash
+            # Ensure core_conclusion.one_sentence is populated when the LLM put the
+            # reasoning under decision.sentiment_interpretation / decision.verdict
+            # or recommendation_summary instead.
+            self._ensure_core_conclusion_one_sentence(result.dashboard, dash)
+            # Promote analysis_summary from the same dashboard structures so the
+            # markdown renderer's "决策过程" block has real content.
+            if not (result.analysis_summary or "").strip():
+                result.analysis_summary = self._derive_analysis_summary(dash)
         else:
             self._apply_trend_fallback(result, trend_result, report_language)
             if not result.error_message:
                 result.error_message = "Agent failed to generate a valid decision dashboard" if report_language == "en" else "Agent 未能生成有效的决策仪表盘"
 
         return result
+
+    @staticmethod
+    def _derive_trend_prediction(dash: Dict[str, Any], report_language: str) -> str:
+        """Derive trend_prediction from the LLM dashboard.
+
+        Priority:
+          1. dash.trend_prediction (legacy explicit key)
+          2. dash.decision.direction
+          3. dash.decision.verdict (when ≤ 32 chars / looks like a label)
+          4. dash.momentum_summary.{label,trend,trend_label,summary}
+          5. dash.summary.{price_momentum,verdict,primary_signal} (RKLB-style)
+          6. dash.trend_analysis / dash.final_verdict (string only, ≤ 32 chars)
+          7. fallback "未知" / "Unknown"
+        """
+        explicit = dash.get("trend_prediction")
+        if explicit and str(explicit).strip():
+            return str(explicit).strip()
+
+        decision = dash.get("decision") if isinstance(dash.get("decision"), dict) else {}
+        direction = decision.get("direction") if isinstance(decision, dict) else None
+        if direction and str(direction).strip():
+            return str(direction).strip()
+
+        verdict = decision.get("verdict") if isinstance(decision, dict) else None
+        if isinstance(verdict, str) and verdict.strip() and len(verdict) <= 32:
+            return verdict.strip()
+
+        momentum = dash.get("momentum_summary")
+        if isinstance(momentum, dict):
+            for key in ("label", "trend", "trend_label", "summary"):
+                value = momentum.get(key)
+                if value and str(value).strip():
+                    return str(value).strip()
+
+        # RKLB-style: dashboard.summary.verdict.{price_momentum,primary_signal}
+        summary = dash.get("summary")
+        if isinstance(summary, dict):
+            sv = summary.get("verdict")
+            if isinstance(sv, dict):
+                for key in ("price_momentum", "primary_signal", "trend", "summary"):
+                    value = sv.get(key)
+                    if value and str(value).strip() and len(str(value)) <= 64:
+                        return str(value).strip()
+            for key in ("price_momentum", "trend_label", "trend"):
+                value = summary.get(key)
+                if value and str(value).strip() and len(str(value)) <= 64:
+                    return str(value).strip()
+
+        ta = dash.get("trend_analysis")
+        if isinstance(ta, str) and ta.strip() and len(ta) <= 32:
+            return ta.strip()
+
+        final = dash.get("final_verdict")
+        if isinstance(final, str) and final.strip() and len(final) <= 32:
+            return final.strip()
+
+        return "Unknown" if report_language == "en" else "未知"
+
+    @staticmethod
+    def _derive_operation_advice(dash: Dict[str, Any], report_language: str) -> str:
+        """Derive operation_advice from dashboard substructures.
+
+        Verdict tokens like OBSERVE_LIGHT_LONG / BUY / SELL get mapped to
+        localized labels. recommendation strings pass through directly.
+        Fallback "观望" / "Watch".
+        """
+        decision = dash.get("decision") if isinstance(dash.get("decision"), dict) else {}
+        verdict = decision.get("verdict") if isinstance(decision, dict) else None
+        verdict_str = str(verdict).strip() if verdict else ""
+        verdict_lower = verdict_str.lower()
+
+        # Token-based mapping for symbolic verdicts (matches src.agent.protocols
+        # normalize_decision_signal semantics).
+        is_zh = report_language != "en"
+        verdict_map = {
+            "strong_buy": "强烈买入" if is_zh else "Strong Buy",
+            "buy": "买入" if is_zh else "Buy",
+            "light_long": "轻仓买入" if is_zh else "Light Long",
+            "observe_light_long": "轻仓观察" if is_zh else "Observe Light Long",
+            "hold": "持有" if is_zh else "Hold",
+            "watch": "观望" if is_zh else "Watch",
+            "observe": "观望" if is_zh else "Observe",
+            "wait": "等待" if is_zh else "Wait",
+            "reduce": "减仓" if is_zh else "Reduce",
+            "sell": "卖出" if is_zh else "Sell",
+            "strong_sell": "强烈卖出" if is_zh else "Strong Sell",
+        }
+        if verdict_lower in verdict_map:
+            return verdict_map[verdict_lower]
+        # Common partial matches (e.g., OBSERVE_LIGHT_LONG)
+        for token, label in verdict_map.items():
+            if token and token in verdict_lower:
+                return label
+
+        # Free-form recommendation / verdict sentences
+        recommendation = dash.get("recommendation")
+        if isinstance(recommendation, dict):
+            rec_text = recommendation.get("recommendation") or recommendation.get("verdict")
+            if rec_text and str(rec_text).strip():
+                return str(rec_text).strip()
+        elif isinstance(recommendation, str) and recommendation.strip():
+            return recommendation.strip()
+
+        # RKLB-style: dashboard.summary.verdict.{verdict,recommendation}
+        summary = dash.get("summary")
+        if isinstance(summary, dict):
+            sv = summary.get("verdict")
+            if isinstance(sv, dict):
+                for key in ("verdict", "recommendation"):
+                    value = sv.get(key)
+                    if value and str(value).strip():
+                        v_lower = str(value).strip().lower()
+                        # Try token map first
+                        if v_lower in verdict_map:
+                            return verdict_map[v_lower]
+                        return str(value).strip()[:32]
+
+        # final_verdict (string)
+        final = dash.get("final_verdict")
+        if isinstance(final, str) and final.strip():
+            f_lower = final.strip().lower()
+            if f_lower in verdict_map:
+                return verdict_map[f_lower]
+            return final.strip()[:32]
+
+        if verdict_str:
+            return verdict_str[:32]
+
+        return "Watch" if report_language == "en" else "观望"
+
+    @staticmethod
+    def _coerce_text_candidate(value: Any) -> Optional[str]:
+        """Best-effort conversion of an LLM payload into a one-sentence string.
+
+        Dicts are unwrapped by looking for common text keys, never stringified
+        verbatim (a `repr({'verdict':...})` is worse than no rationale at all).
+        Returns None when no usable text exists.
+        """
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        if isinstance(value, dict):
+            for key in (
+                "recommendation",
+                "summary",
+                "rationale",
+                "sentiment_interpretation",
+                "interpretation",
+                "verdict",
+                "primary_signal",
+                "explanation",
+            ):
+                inner = value.get(key)
+                inner_text = StockAnalysisPipeline._coerce_text_candidate(inner)
+                if inner_text:
+                    return inner_text
+        return None
+
+    @staticmethod
+    def _ensure_core_conclusion_one_sentence(
+        dashboard: Optional[Dict[str, Any]],
+        outer_dash: Dict[str, Any],
+    ) -> None:
+        """Populate core_conclusion.one_sentence when LLM stored the rationale
+        elsewhere (decision.*, recommendation, summary.verdict, final_verdict).
+        Dicts are unwrapped via _coerce_text_candidate so we never write a Python
+        repr into the report.
+        """
+        if not isinstance(dashboard, dict):
+            return
+        core = dashboard.get("core_conclusion")
+        if not isinstance(core, dict):
+            core = {}
+            dashboard["core_conclusion"] = core
+        existing = core.get("one_sentence")
+        if existing and str(existing).strip() and str(existing).strip() != "待补充":
+            return
+        # Probe order: most specific → most general.  All paths are tolerant of
+        # missing intermediate keys and dict-shaped values.
+        coerce = StockAnalysisPipeline._coerce_text_candidate
+        probes: List[Any] = []
+        for source in (dashboard, outer_dash):
+            if not isinstance(source, dict):
+                continue
+            decision = source.get("decision") if isinstance(source.get("decision"), dict) else {}
+            if isinstance(decision, dict):
+                for key in ("sentiment_interpretation", "rationale", "primary_signal", "summary", "verdict"):
+                    probes.append(decision.get(key))
+            for key in (
+                "recommendation",
+                "recommendation_summary",
+                "final_verdict",
+                "verdict",
+            ):
+                probes.append(source.get(key))
+            summary = source.get("summary")
+            if isinstance(summary, dict):
+                probes.append(summary)  # _coerce_text_candidate unwraps recursively
+                probes.append(summary.get("verdict"))
+                probes.append(summary.get("recommendation"))
+            elif isinstance(summary, str):
+                probes.append(summary)
+            probes.append(source.get("analysis_summary"))
+        candidates: List[str] = []
+        for raw in probes:
+            text = coerce(raw)
+            if text and text != "待补充":
+                candidates.append(text)
+        if candidates:
+            core["one_sentence"] = max(candidates, key=len)
+
+    @staticmethod
+    def _derive_analysis_summary(dash: Dict[str, Any]) -> str:
+        """Derive a one-paragraph analysis_summary from dashboard substructures.
+
+        Used only when the LLM did not write analysis_summary explicitly.
+        """
+        parts: List[str] = []
+        decision = dash.get("decision") if isinstance(dash.get("decision"), dict) else {}
+        if isinstance(decision, dict):
+            interp = decision.get("sentiment_interpretation") or decision.get("rationale")
+            if interp and str(interp).strip():
+                parts.append(str(interp).strip())
+            verdict = decision.get("verdict")
+            if verdict and str(verdict).strip() and str(verdict).strip() not in parts:
+                parts.append(f"判断: {str(verdict).strip()}")
+        rec = dash.get("recommendation")
+        if isinstance(rec, str) and rec.strip() and rec.strip() not in parts:
+            parts.append(rec.strip())
+        risks = dash.get("risk_warnings")
+        if isinstance(risks, list) and risks:
+            risk_lines: List[str] = []
+            for item in risks[:3]:
+                if isinstance(item, dict):
+                    label = item.get("risk") or item.get("level") or ""
+                    desc = item.get("description") or item.get("detail") or ""
+                    snippet = f"{label}: {desc}".strip(": ")
+                    if snippet:
+                        risk_lines.append(snippet)
+                elif isinstance(item, str) and item.strip():
+                    risk_lines.append(item.strip())
+            if risk_lines:
+                parts.append("风险: " + "；".join(risk_lines))
+        return " | ".join(parts)[:400]
 
     @staticmethod
     def _apply_trend_fallback(

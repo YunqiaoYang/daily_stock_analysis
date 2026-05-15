@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T13:31:46.258Z
-> Files: 517 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T14:19:34.716Z
+> Files: 519 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -753,6 +753,11 @@
 
 - `notification.py` — -*- coding: utf-8 -*- (~35215 tok)
 
+## src/core/
+
+- `pipeline.py` — -*- coding: utf-8 -*- (~39592 tok)
+
 ## tests/
 
+- `test_dashboard_derivation.py` — Tests for pipeline.StockAnalysisPipeline dashboard-derivation helpers. (~2892 tok)
 - `test_report_render_sections.py` — Tests for the new report render sections introduced after the audit. (~2943 tok)
