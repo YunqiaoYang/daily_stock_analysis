@@ -32,6 +32,31 @@ describe('isLlmFailureValue', () => {
     expect(isLlmFailureValue('Hold position, watch 178.20')).toBe(false);
     expect(isLlmFailureValue('观察成交量后再决定')).toBe(false);
   });
+
+  it('does not flag long analyses that contain placeholder substrings', () => {
+    // Regression mirror of Python test_long_analysis_text_with_placeholder_substring_is_not_failure.
+    // Long zh analysis_summary containing "调整尚未结束" must not trip the
+    // check (was MRAM 2026-05-16 02:35 false positive in the markdown
+    // renderer).
+    const longZh =
+      'MRAM近期受AI概念驱动，股价从$12区域暴力拉升至$51.5高点，短期涨幅巨大。' +
+      '目前处于高位回调阶段，最新收盘价$38.17已跌破MA5（$40.83），显示短线由强转弱。' +
+      '技术指标上，RSI严重超买，MACD红柱缩短，表明调整尚未结束。然而，中长期均线' +
+      '（MA10/MA20）仍保持陡峭上行，构成强力支撑。';
+    expect(isLlmFailureValue(longZh)).toBe(false);
+
+    const longEn =
+      "Apple's Q4 outlook remains constructive: iPhone shipments topped " +
+      'expectations, services margins expanded, and any unknown impact from ' +
+      'Vision Pro is small relative to consensus. We see continued multi-year ' +
+      'compounding from the install base.';
+    expect(isLlmFailureValue(longEn)).toBe(false);
+  });
+
+  it('still catches a padded pure-placeholder string', () => {
+    expect(isLlmFailureValue('   待补充   ')).toBe(true);
+    expect(isLlmFailureValue('待补充' + ' '.repeat(100))).toBe(true);
+  });
 });
 
 describe('isReportLlmFailure', () => {

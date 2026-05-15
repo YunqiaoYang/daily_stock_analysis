@@ -867,6 +867,26 @@
       ],
       "verification": "pytest test_agent_thinking_and_budget 10/10 (含 4 新 schema 嵌入测试)；全量 non-network 2128 passed/59 baseline failed；真实端到端：用 02:14 SNDK 同一 user content + 新 system prompt 重放 → finish_reason=stop, ct=1783, top-level keys 包含 dashboard, one_sentence/analysis_summary/stop_loss/risk_alerts 全部生成有效内容。",
       "unverified": "没在生产 main.py 跑完整日报，但端到端 smoke + 单测覆盖；下一次跑日报会用新 prompt。如果 LLM 仍 invent 字段（例如把 dashboard 改成 Dashboard 大写），需要看实际 response。"
+    },
+    {
+      "id": "bug-052",
+      "date": "2026-05-16",
+      "tags": [
+        "p0-1",
+        "false-positive",
+        "placeholder-detection",
+        "substring"
+      ],
+      "error_message": "report_20260516_0235 MRAM: schema fix 后 LLM 已生成 232 字的完整 analysis_summary(\"调整尚未结束\"作为长文本一部分)，但 fail-loud banner 仍触发，作战计划被错误隐藏。",
+      "root_cause": "src/utils/llm_failure.py is_llm_failure_value 用子串匹配检测 placeholder token。短字段（operation_advice \"观望\"、one_sentence 30 字）OK，但 analysis_summary 经常 100+ 字的自然语言长文本，里面合法出现\"尚未\"、\"unknown\"、\"未知风险\"等关键词时被误判。同问题前端 ts twin。",
+      "fix": "src/utils/llm_failure.py + apps/dsa-web/src/utils/llmFailure.ts: 引入长度阈值 SUBSTRING_MATCH_MAX_LEN=24。短字符串（trim 后 ≤24 字）继续子串匹配；长字符串只在整段就是 placeholder token 时判失败。这样 200 字 analysis 里的\"调整尚未结束\"不会误伤，\"   待补充   \" padding 仍会被识别。",
+      "fix_files": [
+        "src/utils/llm_failure.py",
+        "apps/dsa-web/src/utils/llmFailure.ts",
+        "tests/test_llm_failure.py",
+        "apps/dsa-web/src/utils/__tests__/llmFailure.test.ts"
+      ],
+      "verification": "pytest test_llm_failure 9/9 (含 MRAM-shape 反例 + padded placeholder 正例 2 new)；web vitest llmFailure 8/8；真实重跑 main.py --stocks SNDK,MU,MRAM 验证：0 fail-loud banner, 3/3 一句话决策实质内容，3/3 作战计划完整渲染，突破买点/止损位/目标位全部独立不冲突。"
     }
   ]
 }

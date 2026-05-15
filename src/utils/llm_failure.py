@@ -39,12 +39,29 @@ REPORT_FAILURE_LABEL_ZH = "决策未生成 · 请重跑"
 REPORT_FAILURE_LABEL_EN = "Decision missing · please rerun"
 
 
+# Length cutoff for substring-based token matching. Short LLM fields like
+# operation_advice ("观望") or one_sentence (≤ 30 chars) can be reliably
+# diagnosed by simple substring match — placeholders dominate the whole
+# string. Long fields like analysis_summary (≥ 80 chars) naturally contain
+# words like "尚未" / "无法" in legitimate prose ("调整尚未结束"), so for
+# those we only treat the value as a failure when the *entire string* is
+# essentially a placeholder.
+_SUBSTRING_MATCH_MAX_LEN = 24
+
+
 def is_llm_failure_value(value: Any) -> bool:
     """Return True if ``value`` reads as an LLM "no result" placeholder.
 
-    - None / 空白 / "—" / "--" → True
-    - 含 ``待补充`` / ``未知`` / ``尚未`` / ``TBD`` / ``N/A`` 等关键词 → True
-    - 其他文本 → False
+    Rules:
+    - ``None`` / empty / whitespace / "—" / "--" → ``True``.
+    - Short strings (≤ 24 chars after strip) → substring match against the
+      zh/en placeholder token lists. Catches things like ``"待补充"``,
+      ``"操作建议：待补充"``, ``"未知"``, ``"TBD"``, ``"N/A"``.
+    - Longer strings → only flagged when the *whole* trimmed string equals
+      one of the placeholder tokens. This prevents false positives on
+      legitimate long analyses that happen to contain tokens like
+      ``"尚未"`` ("调整尚未结束") or ``"未知"`` ("基本面未知风险") inside
+      a 100+ char paragraph. Empirical: MRAM 2026-05-16 02:35 trip.
     """
     if value is None:
         return True
@@ -56,9 +73,20 @@ def is_llm_failure_value(value: Any) -> bool:
     if trimmed in ("—", "-", "--"):
         return True
     lowered = trimmed.lower()
-    if any(token in lowered for token in _FAILURE_TOKENS_EN):
+
+    if len(trimmed) <= _SUBSTRING_MATCH_MAX_LEN:
+        # Short field — substring scan is safe.
+        if any(token in lowered for token in _FAILURE_TOKENS_EN):
+            return True
+        return any(token in trimmed for token in _FAILURE_TOKENS_ZH)
+
+    # Long field — only flag when the whole string is a placeholder (e.g.,
+    # the LLM emitted just "待补充" but the field has trailing whitespace
+    # / punctuation that pushed the length past the cutoff). Use the same
+    # token list but require equality with the trimmed value.
+    if lowered in _FAILURE_TOKENS_EN:
         return True
-    return any(token in trimmed for token in _FAILURE_TOKENS_ZH)
+    return trimmed in _FAILURE_TOKENS_ZH
 
 
 def is_report_llm_failure(

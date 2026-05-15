@@ -758,3 +758,17 @@ SignalEngine 在 HK 完胜 LLM。
 - orchestrator.py 和 executor.py 两个 fast-path system prompt 都嵌入。
 - 端到端 smoke：02:14 同一 SNDK request + 新 system prompt → finish=stop, completion=1783 tokens, dashboard.core_conclusion.one_sentence + analysis_summary + sniper_points.stop_loss + intelligence.risk_alerts 全部生成有效内容。
 - 教训：弱指令模型必须把 schema 直接写进 prompt，不能依赖模型"记得"字段名约定。`reasoning_effort=high` 帮不了字段名问题。
+| 02:33 | Session end: 93 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 47 reads | ~168352 tok |
+| 02:34 | Session end: 93 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 47 reads | ~168352 tok |
+| 02:38 | Edited src/utils/llm_failure.py | modified is_llm_failure_value() | ~604 |
+| 02:38 | Edited tests/test_llm_failure.py | modified test_is_llm_failure_value_chinese_tokens() | ~570 |
+| 02:39 | Edited apps/dsa-web/src/utils/llmFailure.ts | added 2 condition(s) | ~358 |
+| 02:39 | Edited apps/dsa-web/src/utils/__tests__/llmFailure.test.ts | expanded (+25 lines) | ~400 |
+| 02:40 | Session end: 97 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 52 reads | ~172685 tok |
+
+## 2026-05-16 — Placeholder 检测长文本误伤修复
+- 现象：schema fix 后真实重跑 SNDK/MU/MRAM 已经能生成完整 LLM 输出，但 MRAM 仍触发 "决策未生成" banner 导致作战计划被隐藏。
+- 根因：is_llm_failure_value 用子串匹配。LLM 生成的 232 字 analysis_summary 自然包含"调整尚未结束"，整段被误判 placeholder。
+- 修复：引入长度阈值 SUBSTRING_MATCH_MAX_LEN=24。≤24 字子串匹配（短字段 OK），>24 字只接受整段是 placeholder 的情况。同步 Python + TS。
+- 验证：pytest test_llm_failure 9/9、web vitest llmFailure 8/8、真实重跑 0 banner / 3 完整作战计划。
+- 经验：写 placeholder 检测时区分短字段 vs 长文本——前者子串匹配安全，后者必须整段相等检测。

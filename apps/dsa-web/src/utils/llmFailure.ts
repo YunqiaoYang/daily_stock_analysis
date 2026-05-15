@@ -31,9 +31,18 @@ const FAILURE_TOKENS_EN = [
 ];
 
 /**
+ * 短字段（operation_advice / one_sentence ≤ ~30 字）可以靠子串匹配判定，
+ * 长文本字段（analysis_summary 经常 100+ 字）需要避免误伤包含
+ * "尚未"、"unknown" 这类关键词的合法分析。超过此长度时只接受整段就是
+ * placeholder 的情况。Python twin 见 src/utils/llm_failure.py。
+ */
+const SUBSTRING_MATCH_MAX_LEN = 24;
+
+/**
  * 检查单个文本字段是否属于 LLM 失败占位。
  * - undefined/null/空白 → true
- * - 命中失败占位 token → true
+ * - 短字符串命中占位 token → true
+ * - 长字符串（> 24 字）仅当**整段就是** token 时 → true
  */
 export const isLlmFailureValue = (value?: string | null): boolean => {
   if (value === null || value === undefined) {
@@ -47,10 +56,21 @@ export const isLlmFailureValue = (value?: string | null): boolean => {
     return true;
   }
   const lowered = trimmed.toLowerCase();
-  if (FAILURE_TOKENS_EN.some((token) => lowered.includes(token))) {
+
+  if (trimmed.length <= SUBSTRING_MATCH_MAX_LEN) {
+    if (FAILURE_TOKENS_EN.some((token) => lowered.includes(token))) {
+      return true;
+    }
+    return FAILURE_TOKENS_ZH.some((token) => trimmed.includes(token));
+  }
+
+  // Long field — only flag when the whole trimmed string matches one of the
+  // placeholder tokens. Avoids false positives like
+  // "调整尚未结束" / "any unknown impact" inside a 200+ char analysis.
+  if (FAILURE_TOKENS_EN.includes(lowered)) {
     return true;
   }
-  return FAILURE_TOKENS_ZH.some((token) => trimmed.includes(token));
+  return FAILURE_TOKENS_ZH.includes(trimmed);
 };
 
 export interface ReportFailureSignal {

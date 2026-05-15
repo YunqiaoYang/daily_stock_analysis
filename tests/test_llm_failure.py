@@ -28,6 +28,42 @@ def test_is_llm_failure_value_chinese_tokens() -> None:
     assert is_llm_failure_value("请重新分析") is True
 
 
+def test_long_analysis_text_with_placeholder_substring_is_not_failure() -> None:
+    """Regression: report_20260516_0235 MRAM had a 232-char legitimate
+    analysis_summary containing ``"调整尚未结束"``. The previous substring-
+    based check incorrectly flagged it as a placeholder, hiding the
+    actionable battle plan from a real, complete report.
+    """
+    long_text_with_shangwei = (
+        "MRAM近期受AI概念驱动，股价从$12区域暴力拉升至$51.5高点，短期涨幅巨大。"
+        "目前处于高位回调阶段，最新收盘价$38.17已跌破MA5（$40.83），显示短线由强转弱。"
+        "技术指标上，RSI严重超买，MACD红柱缩短，表明调整尚未结束。然而，中长期均线"
+        "（MA10/MA20）仍保持陡峭上行，构成强力支撑。当前策略应以观望为主，等待股价"
+        "回踩关键均线并出现明确的止跌信号后，再寻找低吸机会。"
+    )
+    assert is_llm_failure_value(long_text_with_shangwei) is False
+
+    long_text_with_unknown_inside = (
+        "Apple's Q4 outlook remains constructive: iPhone shipments topped "
+        "expectations, services margins expanded, and any unknown impact from "
+        "Vision Pro is small relative to consensus. We see continued multi-year "
+        "compounding from the install base and pricing power. Bullish bias."
+    )
+    assert is_llm_failure_value(long_text_with_unknown_inside) is False
+
+
+def test_long_string_that_is_just_the_placeholder_is_still_failure() -> None:
+    """An LLM that emits ``"   待补充   "`` (padded) should still trip the
+    check even though the trimmed value is short — the trimmed length
+    matters, not the raw length.
+    """
+    # Pure placeholder with whitespace padding — trim is 3 chars, still flagged.
+    assert is_llm_failure_value("   待补充   ") is True
+    # Even with 100 chars of trailing whitespace, the trimmed value is the
+    # token itself.
+    assert is_llm_failure_value("待补充" + " " * 100) is True
+
+
 def test_is_llm_failure_value_english_tokens() -> None:
     assert is_llm_failure_value("TBD") is True
     assert is_llm_failure_value("Unknown") is True
