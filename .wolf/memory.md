@@ -656,3 +656,17 @@ SignalEngine 在 HK 完胜 LLM。
 - tests: signal_engine +14（atr_stop 4 + breakout 2 + take_profit 3 + validate_levels 5）；stop_loss_alignment +2（breakout stamping + breakout==stop fail loud）。
 - Verification: 72/72 targeted tests pass；full non-network 2106 passed/59 failed (baseline-equal)。
 - 未验证：report_20260515_2231.md 同批回归未跑（需真实 LLM 重运行）。
+| 23:37 | Session end: 62 writes across 20 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 16 reads | ~104803 tok |
+| 23:46 | Edited src/core/pipeline.py | 9→13 lines | ~231 |
+| 23:48 | Edited src/core/pipeline.py | expanded (+18 lines) | ~548 |
+| 23:48 | Created scripts/regression_p0_4_levels.py | — | ~1901 |
+| 23:49 | Edited scripts/regression_p0_4_levels.py | inline fix | ~16 |
+| 23:49 | Edited scripts/regression_p0_4_levels.py | inline fix | ~18 |
+
+## 2026-05-15 — P0-4 真实数据回归 + pipeline 修复
+- 跑 P0-4 真实数据回归发现两个 pipeline 层 gap:
+  1) src/core/pipeline.py Step 6.5 enhanced_context['algorithm_signal'] 漏掉 breakout_price 字段；
+  2) SignalContext.trend_analysis 仅基于 TrendAnalysisResult.to_dict()，缺少 swing_high / resistance_level 键，导致 _resolve_breakout_price / _resolve_take_profit 在真实流程上始终返回 None。
+- 修复 pipeline 注入 swing_high (last-20 high) + recent_high + resistance_level (min of resistance_levels)，并把 breakout_price 加入 algorithm_signal payload。
+- 新增 scripts/regression_p0_4_levels.py — 离线复现 SignalEngine 决策（不走 LLM），对任意 ticker 校验四级位的 validate_levels；exit 1 on any violation。
+- 真实数据回归：16 只（NVDA/MU/MRAM/AMD/AAPL/TSLA/WDC/SNDK/INTC/QQQ/ORCL/XOM/FLNC/LUNR/RKLB/ASTS）0/16 violation，全部 breakout_price != stop_loss。

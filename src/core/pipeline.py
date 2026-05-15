@@ -1042,10 +1042,28 @@ class StockAnalysisPipeline:
             if self.signal_engine is not None:
                 try:
                     from src.market_context import detect_market
+                    trend_dict = trend_result.to_dict() if hasattr(trend_result, 'to_dict') else {}
+                    # P0-4 — Inject swing_high / resistance into trend_analysis so
+                    # SignalEngine._resolve_breakout_price and _resolve_take_profit
+                    # have the inputs they need.
+                    try:
+                        if history_df is not None and not history_df.empty and 'high' in history_df.columns:
+                            swing_high = float(history_df['high'].iloc[-20:].max())
+                            if swing_high > 0:
+                                trend_dict.setdefault('swing_high', swing_high)
+                                trend_dict.setdefault('recent_high', swing_high)
+                    except Exception:
+                        logger.debug("swing_high 注入失败", exc_info=True)
+                    try:
+                        resistance_levels = getattr(trend_result, 'resistance_levels', None) or []
+                        if resistance_levels:
+                            trend_dict.setdefault('resistance_level', float(min(resistance_levels)))
+                    except Exception:
+                        logger.debug("resistance_level 注入失败", exc_info=True)
                     signal_ctx = SignalContext(
                         code=code,
                         market=detect_market(code),
-                        trend_analysis=trend_result.to_dict() if hasattr(trend_result, 'to_dict') else {},
+                        trend_analysis=trend_dict,
                         patterns=patterns,
                         market_sentiment=market_sentiment,
                         chip_data=fallback_chip_data,
@@ -1058,6 +1076,10 @@ class StockAnalysisPipeline:
                         'entry_price': signal.entry_price,
                         'stop_loss': signal.stop_loss,
                         'take_profit': signal.take_profit,
+                        # P0-4 — propagate decoupled breakout into the alignment payload
+                        # so analyzer.align_result_with_algorithm can stamp it into
+                        # sniper_points and run validate_levels.
+                        'breakout_price': signal.breakout_price,
                         'signal_source': signal.signal_source,
                         'triggered_rules': signal.triggered_rules or [],
                     }

@@ -741,6 +741,24 @@
         "tests/test_stop_loss_alignment.py"
       ],
       "verification": "pytest signal_engine 43/43 (含 14 新 P0-4 测试)；stop_loss_alignment 11/11 (含 2 新 breakout/violation 集成)；algorithm_alignment 13/13 无回归；非 network 全套 59 failed/2106 passed (baseline 一致)；report_20260515_2231.md 真实数据回归未执行（依赖 LLM + 数据源）"
+    },
+    {
+      "id": "bug-046",
+      "date": "2026-05-15",
+      "tags": [
+        "p0-4",
+        "pipeline",
+        "regression",
+        "breakout-price"
+      ],
+      "error_message": "P0-4 decoupled operators were correct, but the live pipeline did not forward signal.breakout_price into algorithm_signal payload, and trend_analysis dict lacked swing_high — so the alignment layer would never see a non-None breakout_price on real data",
+      "root_cause": "src/core/pipeline.py Step 6.5: enhanced_context[\"algorithm_signal\"] omitted breakout_price; SignalContext.trend_analysis was built solely from TrendAnalysisResult.to_dict() which does not export swing_high / resistance_level keys",
+      "fix": "pipeline: include breakout_price in algorithm_signal dict; pre-augment trend_analysis with swing_high (last-20 high) + recent_high + resistance_level (min(resistance_levels)) before passing to SignalEngine; new scripts/regression_p0_4_levels.py walks data → trend → SignalEngine → validate_levels for any set of tickers and exits non-zero on violations",
+      "fix_files": [
+        "src/core/pipeline.py",
+        "scripts/regression_p0_4_levels.py"
+      ],
+      "verification": "16 ticker real-data regression (NVDA/MU/MRAM/AMD/AAPL/TSLA/WDC/SNDK/INTC/QQQ/ORCL/XOM/FLNC/LUNR/RKLB/ASTS) — 0/16 violations, breakout_neq_stop=True for all; pytest signal_engine+alignment 65/65 pass"
     }
   ]
 }
