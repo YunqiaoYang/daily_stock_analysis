@@ -217,6 +217,13 @@ Do not request more data or call tools.
         """Run a single completion for bundle/snapshot fast paths."""
         from src.agent.executor import AgentResult
 
+        # Dashboard JSON schema has ~20 top-level + nested fields plus 8 free-text
+        # paragraphs (analysis_summary, technical_analysis, fundamental_analysis,
+        # etc.). At 4096 tokens the tail fields (analysis_summary, sniper_points,
+        # risk_alerts) were being truncated, causing the markdown report to show
+        # "决策未生成 · 请重跑" for 4/5 stocks on 2026-05-16. Raising the budget
+        # to 16K (well within deepseek-v4-pro's window) eliminates the truncation
+        # without measurably increasing per-call cost on shorter responses.
         response = self.llm_adapter.call_text(
             [
                 {"role": "system", "content": self._build_fast_system_prompt(
@@ -226,7 +233,7 @@ Do not request more data or call tools.
                 )},
                 {"role": "user", "content": user_content},
             ],
-            max_tokens=4096 if parse_dashboard else 1800,
+            max_tokens=16384 if parse_dashboard else 1800,
             timeout=self._get_timeout_seconds() or None,
         )
         self._persist_fast_usage(response, call_type=call_type)

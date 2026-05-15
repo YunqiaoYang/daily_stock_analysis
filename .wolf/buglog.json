@@ -823,6 +823,29 @@
       ],
       "verification": "tests/test_storage.py::TestDatabaseManagerSingleton 2/2 pass (复现 + 修复两个场景：__new__ 后未 __init__ / __init__ 第一次抛异常)；test_storage 10/10；全量 non-network 2118 passed (+2)/59 baseline failed (无回归)。",
       "unverified": "没在真实 API 服务上 curl /price-monitor/status，但路径上的 get_session() recover 行为已用单测覆盖；一旦 API 进程重启就会用到新的 get_instance() 逻辑。"
+    },
+    {
+      "id": "bug-050",
+      "date": "2026-05-16",
+      "tags": [
+        "p0-1",
+        "agent",
+        "llm",
+        "truncation",
+        "reasoning",
+        "deepseek-v4-pro"
+      ],
+      "error_message": "report_20260516_0054.md: 5 只股票中 4 只触发 \"决策未生成 · 请重跑\"；日志显示 [LLM完整性] integrity_mode=agent_weak 必填字段缺失 [analysis_summary, dashboard.core_conclusion.one_sentence, dashboard.intelligence.risk_alerts, dashboard.battle_plan.sniper_points.stop_loss]，每只都一样。",
+      "root_cause": "两个独立的根因：(1) src/agent/orchestrator.py:229 和 src/agent/executor.py:556 把 fast-path dashboard 路径的 max_tokens 硬编码为 4096。dashboard JSON schema 有 20+ 顶层字段 + 嵌套 + 8 段 100 字以上的中文长文本，4096 上限不足以容纳完整 schema，LLM 在生成末尾的 analysis_summary 时被截断，json_repair 闭合大括号时丢失尾部字段；(2) deepseek-v4-pro（senseaudio.cn 网关）默认不开 reasoning，输出质量低，进一步导致 LLM 跳过 one_sentence 等关键字段。",
+      "fix": "(1) 把 orchestrator.py 和 executor.py 的 fast-path dashboard 模式 max_tokens 从 4096 提到 16384（推理模式增加 buffer）；(2) src/agent/llm_adapter.py _OPT_IN_THINKING_MODELS 新增 deepseek-v4-pro: {\"reasoning_effort\": \"high\"} 条目，让 LiteLLM 通过 extra_body 转发给网关激活高强度推理。验证过 senseaudio.cn 接受 OpenAI 标准 reasoning_effort 参数。",
+      "fix_files": [
+        "src/agent/orchestrator.py",
+        "src/agent/executor.py",
+        "src/agent/llm_adapter.py",
+        "tests/test_agent_thinking_and_budget.py"
+      ],
+      "verification": "pytest test_agent_thinking_and_budget.py 6/6 pass；全量 non-network 2124 passed(+6 new)/59 baseline failed (无回归)；真实 gateway 调用 SNDK-shape prompt with reasoning_effort=high + max_tokens=16384 → finish_reason=stop, completion_tokens=2138, 完整产出 analysis_summary/one_sentence/stop_loss/risk_alerts 全部 4 个字段。",
+      "unverified": "没在生产日常分析路径上跑一遍，但单元测试 + 网关端到端 smoke 都覆盖；下一次 main.py 跑日报会用新设置。"
     }
   ]
 }

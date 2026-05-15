@@ -550,10 +550,16 @@ class AgentExecutor:
 """
 
     def _run_fast_text(self, messages: List[Dict[str, Any]], *, parse_dashboard: bool, call_type: str) -> AgentResult:
-        """Run a single text-only LLM call for fast paths."""
+        """Run a single text-only LLM call for fast paths.
+
+        Dashboard mode: 16K budget. Empirically 4096 truncated the schema tail
+        on deepseek-v4-pro and dropped analysis_summary / sniper_points.stop_loss
+        / core_conclusion.one_sentence; report_20260516_0054 showed 4/5 stocks
+        triggering "决策未生成 · 请重跑" from this exact symptom.
+        """
         response = self.llm_adapter.call_text(
             messages,
-            max_tokens=4096 if parse_dashboard else 1800,
+            max_tokens=16384 if parse_dashboard else 1800,
             timeout=self.timeout_seconds,
         )
         self._persist_fast_usage(response, call_type=call_type)

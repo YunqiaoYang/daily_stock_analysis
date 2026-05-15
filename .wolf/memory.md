@@ -729,3 +729,18 @@ SignalEngine 在 HK 完胜 LLM。
 - 修复：src/storage.py get_instance() 添加 recovery 分支 — `_instance` 存在但 `_initialized=False` 或无 `_SessionLocal` 时，调 `cls._instance.__init__()` 重新初始化。
 - 测试：tests/test_storage.py::TestDatabaseManagerSingleton 两 case（直接 __new__ 后调 get_instance；__init__ 第一次失败后重试），RED → GREEN。
 - 部署：本地新进程立即生效；已运行的 API 进程需要重启才能取到新逻辑。
+| 01:41 | Session end: 84 writes across 33 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 41 reads | ~219434 tok |
+| 02:05 | Edited src/agent/llm_adapter.py | 4→7 lines | ~114 |
+| 02:05 | Edited src/agent/orchestrator.py | expanded (+7 lines) | ~306 |
+| 02:06 | Edited src/agent/executor.py | modified _run_fast_text() | ~191 |
+| 02:06 | Created tests/test_agent_thinking_and_budget.py | — | ~914 |
+
+## 2026-05-16 — Agent fast-path 输出预算 + 推理强度
+- 现象：report_20260516_0054 五只股票里 4 只显示 "决策未生成 · 请重跑"。日志 `[LLM完整性] agent_weak` 反复列出同一组缺失字段：analysis_summary / core_conclusion.one_sentence / risk_alerts / sniper_points.stop_loss。
+- 双根因：
+  1. orchestrator.py:229 + executor.py:556 fast-path dashboard 用 max_tokens=4096。dashboard JSON schema 极宽（20+ 顶层 + 嵌套 + 8 段 100 字以上中文长文本），4096 token 限额不够；输出在生成 `analysis_summary` 之前被截断，json_repair 闭合时丢掉尾部字段。
+  2. deepseek-v4-pro 默认不开 reasoning，回答质量低；甚至连 schema 中间的 `one_sentence` 都跳过不填。
+- 修复：
+  1. orchestrator.py / executor.py fast-path dashboard 模式 max_tokens 4096 → 16384，chat 模式仍是 1800 不变。
+  2. agent/llm_adapter.py `_OPT_IN_THINKING_MODELS` 增加 `deepseek-v4-pro: {"reasoning_effort": "high"}`，LiteLLM 通过 extra_body 转给 senseaudio.cn 网关，激活高强度推理。
+- 验证：单测 6/6 pass；全量 non-network 2124 passed/59 baseline failed (无回归)；真实 SNDK-shape prompt 端到端 → finish_reason=stop, completion_tokens=2138, analysis_summary/one_sentence/stop_loss/risk_alerts 全部齐全。
