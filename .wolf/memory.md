@@ -744,3 +744,17 @@ SignalEngine 在 HK 完胜 LLM。
   1. orchestrator.py / executor.py fast-path dashboard 模式 max_tokens 4096 → 16384，chat 模式仍是 1800 不变。
   2. agent/llm_adapter.py `_OPT_IN_THINKING_MODELS` 增加 `deepseek-v4-pro: {"reasoning_effort": "high"}`，LiteLLM 通过 extra_body 转给 senseaudio.cn 网关，激活高强度推理。
 - 验证：单测 6/6 pass；全量 non-network 2124 passed/59 baseline failed (无回归)；真实 SNDK-shape prompt 端到端 → finish_reason=stop, completion_tokens=2138, analysis_summary/one_sentence/stop_loss/risk_alerts 全部齐全。
+| 02:12 | Session end: 88 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 46 reads | ~127618 tok |
+| 02:26 | Edited src/agent/executor.py | expanded (+122 lines) | ~1612 |
+| 02:26 | Edited src/agent/orchestrator.py | 2→6 lines | ~58 |
+| 02:26 | Edited src/agent/orchestrator.py | expanded (+8 lines) | ~244 |
+| 02:27 | Edited src/agent/executor.py | expanded (+6 lines) | ~219 |
+| 02:27 | Edited tests/test_agent_thinking_and_budget.py | modified _read() | ~744 |
+
+## 2026-05-16 — Agent fast-path 嵌入 dashboard JSON schema
+- 现象：report_20260516_0216 16/16 都 "决策未生成"。比 0054 更严重。
+- 根因：fast-path system prompt 只说"输出决策仪表盘 JSON"但**不给 schema**。deepseek-v4-pro 指令跟随弱，自创字段名（`decision_dashboard` 替代 `dashboard`，`overall_assessment` 替代 `core_conclusion.one_sentence`），整套字段对不上，pipeline integrity check 全部 fallback 到 "待补充"。
+- 修复：把 LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT 里那段 schema 提取为模块级常量 `DASHBOARD_JSON_SCHEMA_BLOCK` / `_EN`，加上"不要发明新字段名"硬约束 + "dashboard 不是 decision_dashboard"反例 + 必填字段（one_sentence/analysis_summary/stop_loss/risk_alerts）标注。
+- orchestrator.py 和 executor.py 两个 fast-path system prompt 都嵌入。
+- 端到端 smoke：02:14 同一 SNDK request + 新 system prompt → finish=stop, completion=1783 tokens, dashboard.core_conclusion.one_sentence + analysis_summary + sniper_points.stop_loss + intelligence.risk_alerts 全部生成有效内容。
+- 教训：弱指令模型必须把 schema 直接写进 prompt，不能依赖模型"记得"字段名约定。`reasoning_effort=high` 帮不了字段名问题。

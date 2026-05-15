@@ -846,6 +846,27 @@
       ],
       "verification": "pytest test_agent_thinking_and_budget.py 6/6 pass；全量 non-network 2124 passed(+6 new)/59 baseline failed (无回归)；真实 gateway 调用 SNDK-shape prompt with reasoning_effort=high + max_tokens=16384 → finish_reason=stop, completion_tokens=2138, 完整产出 analysis_summary/one_sentence/stop_loss/risk_alerts 全部 4 个字段。",
       "unverified": "没在生产日常分析路径上跑一遍，但单元测试 + 网关端到端 smoke 都覆盖；下一次 main.py 跑日报会用新设置。"
+    },
+    {
+      "id": "bug-051",
+      "date": "2026-05-16",
+      "tags": [
+        "p0-1",
+        "agent",
+        "llm-prompt",
+        "schema",
+        "deepseek-v4-pro"
+      ],
+      "error_message": "report_20260516_0216.md: 16/16 stocks 触发 \"决策未生成 · 请重跑\"（比 0054 那次更糟）。max_tokens=16K 和 reasoning_effort=high 都已生效（日志可见），但 LLM 完整性 check 仍报相同 4 字段缺失。",
+      "root_cause": "agent fast-path system prompt（src/agent/orchestrator.py:154 _build_fast_system_prompt + src/agent/executor.py:630 _build_fast_system_prompt）**只说\"输出兼容现有字段的决策仪表盘 JSON\"，不给 JSON schema**。deepseek-v4-pro 是相对弱指令跟随的模型——直接编造了自己的字段名（顶层用 ``decision_dashboard`` 替代 ``dashboard``、用 ``overall_assessment`` 替代 ``core_conclusion.one_sentence``），导致 pipeline integrity check 完全拿不到必填字段，全部 fallback 到 \"待补充\"。",
+      "fix": "把 src/agent/executor.py 中 LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT 内的 JSON schema 提取为模块级常量 DASHBOARD_JSON_SCHEMA_BLOCK（zh）和 DASHBOARD_JSON_SCHEMA_BLOCK_EN（en），含明确的\"不要发明新字段名\"硬约束 + \"dashboard 而不是 decision_dashboard\"反例 + 必填字段标注。orchestrator.py 和 executor.py 两个 fast-path system prompt 都嵌入这个 schema。",
+      "fix_files": [
+        "src/agent/executor.py",
+        "src/agent/orchestrator.py",
+        "tests/test_agent_thinking_and_budget.py"
+      ],
+      "verification": "pytest test_agent_thinking_and_budget 10/10 (含 4 新 schema 嵌入测试)；全量 non-network 2128 passed/59 baseline failed；真实端到端：用 02:14 SNDK 同一 user content + 新 system prompt 重放 → finish_reason=stop, ct=1783, top-level keys 包含 dashboard, one_sentence/analysis_summary/stop_loss/risk_alerts 全部生成有效内容。",
+      "unverified": "没在生产 main.py 跑完整日报，但端到端 smoke + 单测覆盖；下一次跑日报会用新 prompt。如果 LLM 仍 invent 字段（例如把 dashboard 改成 Dashboard 大写），需要看实际 response。"
     }
   ]
 }

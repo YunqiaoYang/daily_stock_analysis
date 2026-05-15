@@ -49,6 +49,10 @@ from src.agent.protocols import (
 )
 from src.agent.runner import parse_dashboard_json
 from src.agent.tools.registry import ToolRegistry
+from src.agent.executor import (
+    DASHBOARD_JSON_SCHEMA_BLOCK,
+    DASHBOARD_JSON_SCHEMA_BLOCK_EN,
+)
 from src.config import AGENT_MAX_STEPS_DEFAULT
 from src.report_language import normalize_report_language
 
@@ -188,6 +192,10 @@ Answer directly, keep it practical, and do not output JSON unless the user asks 
 请直接回答用户问题，保持结论明确、建议可执行；除非用户明确要求，否则不要输出 JSON。
 """
 
+        # P0-1 follow-up — Embed the full dashboard JSON schema. Without it,
+        # deepseek-v4-pro invents its own field names (decision_dashboard,
+        # overall_assessment, ...), causing the integrity check at
+        # pipeline.py:1790 to drop every required field. See bug-051.
         if report_language == "en":
             return f"""You are a {market_role} investment analysis agent.
 
@@ -196,6 +204,8 @@ Answer directly, keep it practical, and do not output JSON unless the user asks 
 
 You will receive one compact backend analysis bundle. Use it directly and output a valid Decision Dashboard JSON with the existing keys.
 Do not request more data or call tools.
+
+{DASHBOARD_JSON_SCHEMA_BLOCK_EN}
 """
         return f"""你是一位{market_role}投资分析 Agent。
 
@@ -204,6 +214,8 @@ Do not request more data or call tools.
 
 你会收到一个后端已聚合好的紧凑 analysis_bundle，请直接使用它并输出兼容现有字段的决策仪表盘 JSON。
 不要再请求额外数据，也不要调用工具。
+
+{DASHBOARD_JSON_SCHEMA_BLOCK}
 """
 
     def _run_fast_completion(
