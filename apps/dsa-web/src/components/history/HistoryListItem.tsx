@@ -4,6 +4,7 @@ import type { HistoryItem } from '../../types/analysis';
 import { getSentimentColor } from '../../types/analysis';
 import { formatDateTime } from '../../utils/format';
 import { truncateStockName, isStockNameTruncated } from '../../utils/stockName';
+import { isLlmFailureValue, REPORT_FAILURE_LABEL_ZH } from '../../utils/llmFailure';
 
 interface HistoryListItemProps {
   item: HistoryItem;
@@ -34,6 +35,9 @@ const getOperationBadgeLabel = (advice?: string) => {
   return normalized.split(/[，。；、\s]/)[0] || '建议';
 };
 
+const isHistoryItemFailure = (item: { operationAdvice?: string }): boolean =>
+  isLlmFailureValue(item.operationAdvice);
+
 export const HistoryListItem: React.FC<HistoryListItemProps> = ({
   item,
   isViewing,
@@ -45,6 +49,7 @@ export const HistoryListItem: React.FC<HistoryListItemProps> = ({
   const sentimentColor = item.sentimentScore !== undefined ? getSentimentColor(item.sentimentScore) : null;
   const stockName = item.stockName || item.stockCode;
   const isTruncated = isStockNameTruncated(stockName);
+  const llmFailure = isHistoryItemFailure(item);
 
   return (
     <div className="flex items-start gap-2 group">
@@ -86,19 +91,31 @@ export const HistoryListItem: React.FC<HistoryListItemProps> = ({
                   </span>
                 </span>
               </div>
-              {sentimentColor && (
+              {llmFailure ? (
                 <Badge
-                  variant="default"
+                  variant="danger"
                   size="sm"
-                  className={`home-history-sentiment-badge shrink-0 shadow-none text-[11px] font-semibold leading-none transition-opacity duration-200${isTruncated ? ' group-hover/item:opacity-80' : ''}`}
-                  style={{
-                    color: sentimentColor,
-                    borderColor: `${sentimentColor}30`,
-                    backgroundColor: `${sentimentColor}10`,
-                  }}
+                  glow
+                  data-testid="history-llm-failure-badge"
+                  className="shrink-0 text-[10px] font-semibold leading-none"
                 >
-                  {getOperationBadgeLabel(item.operationAdvice)} {item.sentimentScore}
+                  {REPORT_FAILURE_LABEL_ZH}
                 </Badge>
+              ) : (
+                sentimentColor && (
+                  <Badge
+                    variant="default"
+                    size="sm"
+                    className={`home-history-sentiment-badge shrink-0 shadow-none text-[11px] font-semibold leading-none transition-opacity duration-200${isTruncated ? ' group-hover/item:opacity-80' : ''}`}
+                    style={{
+                      color: sentimentColor,
+                      borderColor: `${sentimentColor}30`,
+                      backgroundColor: `${sentimentColor}10`,
+                    }}
+                  >
+                    {getOperationBadgeLabel(item.operationAdvice)} {item.sentimentScore}
+                  </Badge>
+                )
               )}
             </div>
             <div className="flex items-center gap-2 mt-1">

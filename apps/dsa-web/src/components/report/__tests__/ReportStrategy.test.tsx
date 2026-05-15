@@ -3,6 +3,38 @@ import { describe, expect, it } from 'vitest';
 import { ReportStrategy } from '../ReportStrategy';
 
 describe('ReportStrategy', () => {
+  it('shows red failure badge when any price field is a placeholder', () => {
+    render(
+      <ReportStrategy
+        strategy={{
+          idealBuy: '178.20',
+          secondaryBuy: '待补充',
+          stopLoss: '171.80',
+          takeProfit: '188.60',
+        }}
+        language="zh"
+      />,
+    );
+
+    expect(screen.getByTestId('strategy-llm-failure-badge')).toHaveTextContent('决策未生成 · 请重跑');
+  });
+
+  it('does not show failure badge when all strategy fields look valid', () => {
+    render(
+      <ReportStrategy
+        strategy={{
+          idealBuy: '178.20',
+          secondaryBuy: '175.00',
+          stopLoss: '171.80',
+          takeProfit: '188.60',
+        }}
+        language="zh"
+      />,
+    );
+
+    expect(screen.queryByTestId('strategy-llm-failure-badge')).not.toBeInTheDocument();
+  });
+
   it('renders action-point reasons and decision rationale', () => {
     render(
       <ReportStrategy

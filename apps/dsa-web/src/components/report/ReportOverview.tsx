@@ -7,6 +7,12 @@ import type {
 import { Badge, Card, ScoreGauge } from '../common';
 import { formatDateTime } from '../../utils/format';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
+import {
+  isLlmFailureValue,
+  isReportLlmFailure,
+  REPORT_FAILURE_LABEL_EN,
+  REPORT_FAILURE_LABEL_ZH,
+} from '../../utils/llmFailure';
 
 const SUMMARY_TRUNCATE_LENGTH = 200;
 
@@ -109,6 +115,15 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
     .filter((board) => normalizeBoardName(board?.name).length > 0)
     .slice(0, 3);
   const boardSignals = buildBoardSignalMap(details);
+  const llmFailure = isReportLlmFailure({
+    analysisSummary: summary.analysisSummary,
+    operationAdvice: summary.operationAdvice,
+    trendPrediction: summary.trendPrediction,
+  });
+  const failureLabel = reportLanguage === 'en' ? REPORT_FAILURE_LABEL_EN : REPORT_FAILURE_LABEL_ZH;
+  const summaryIsFailure = isLlmFailureValue(summary.analysisSummary);
+  const operationIsFailure = isLlmFailureValue(summary.operationAdvice);
+  const trendIsFailure = isLlmFailureValue(summary.trendPrediction);
 
   const getPriceChangeStyle = (changePct: number | undefined): React.CSSProperties | undefined => {
     if (changePct === undefined || changePct === null) {
@@ -188,10 +203,24 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
 
             {/* 关键结论 */}
             <div className="home-divider border-t pt-5">
-              <span className="label-uppercase">{text.keyInsights}</span>
-              <AnalysisSummary
-                text={summary.analysisSummary || text.noAnalysisSummary}
-              />
+              <div className="flex items-center gap-2">
+                <span className="label-uppercase">{text.keyInsights}</span>
+                {llmFailure && (
+                  <Badge
+                    variant="danger"
+                    glow
+                    data-testid="llm-failure-badge"
+                    className="text-[11px] font-semibold"
+                  >
+                    {failureLabel}
+                  </Badge>
+                )}
+              </div>
+              <div className={summaryIsFailure ? 'text-danger' : undefined} data-testid="report-analysis-summary">
+                <AnalysisSummary
+                  text={summary.analysisSummary || text.noAnalysisSummary}
+                />
+              </div>
             </div>
           </Card>
 
@@ -213,7 +242,10 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
                 </div>
                 <div className="space-y-1.5">
                   <h4 className="home-insight-title text-[11px] font-medium uppercase tracking-[0.16em]">{text.actionAdvice}</h4>
-                  <p className="home-insight-body text-sm leading-6">
+                  <p
+                    className={`home-insight-body text-sm leading-6${operationIsFailure ? ' text-danger font-semibold' : ''}`}
+                    data-testid="report-operation-advice"
+                  >
                     {summary.operationAdvice || text.noAdvice}
                   </p>
                 </div>
@@ -236,7 +268,10 @@ export const ReportOverview: React.FC<ReportOverviewProps> = ({
                 </div>
                 <div className="space-y-1.5">
                   <h4 className="home-insight-title text-[11px] font-medium uppercase tracking-[0.16em]">{text.trendPrediction}</h4>
-                  <p className="home-insight-body text-sm leading-6">
+                  <p
+                    className={`home-insight-body text-sm leading-6${trendIsFailure ? ' text-danger font-semibold' : ''}`}
+                    data-testid="report-trend-prediction"
+                  >
                     {summary.trendPrediction || text.noPrediction}
                   </p>
                 </div>

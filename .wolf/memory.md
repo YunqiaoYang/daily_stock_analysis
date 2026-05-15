@@ -550,3 +550,47 @@ SignalEngine 在 HK 完胜 LLM。
 | 22:18 | Edited src/core/pipeline.py | modified _derive_trend_prediction() | ~740 |
 | 22:18 | Edited src/core/pipeline.py | modified isinstance() | ~434 |
 | 22:19 | Edited tests/test_dashboard_derivation.py | modified test_summary_verdict_recommendation() | ~839 |
+| 22:21 | Session end: 72 writes across 31 files (signal_rule_diagnostics.py, test_rule_mutex.py, signal_engine.py, Q0_weight_calibration.md, analysis_config.yaml) | 50 reads | ~202972 tok |
+
+## Session: 2026-05-15 22:36
+
+| Time | Action | File(s) | Outcome | ~Tokens |
+|------|--------|---------|---------|--------|
+
+## Session: 2026-05-15 22:51
+
+| Time | Action | File(s) | Outcome | ~Tokens |
+|------|--------|---------|---------|--------|
+| 22:53 | Created apps/dsa-web/src/utils/llmFailure.ts | — | ~447 |
+| 22:53 | Created apps/dsa-web/src/utils/__tests__/llmFailure.test.ts | — | ~601 |
+| 22:53 | Edited apps/dsa-web/src/components/report/ReportOverview.tsx | expanded (+6 lines) | ~94 |
+| 22:53 | Edited apps/dsa-web/src/components/report/ReportOverview.tsx | expanded (+9 lines) | ~242 |
+| 22:54 | Edited apps/dsa-web/src/components/report/ReportOverview.tsx | expanded (+14 lines) | ~242 |
+| 22:54 | Edited apps/dsa-web/src/components/report/ReportOverview.tsx | 10→13 lines | ~165 |
+| 22:54 | Edited apps/dsa-web/src/components/report/ReportOverview.tsx | 6→9 lines | ~147 |
+| 22:54 | Edited apps/dsa-web/src/components/history/HistoryListItem.tsx | added 1 import(s) | ~115 |
+| 22:54 | Edited apps/dsa-web/src/components/history/HistoryListItem.tsx | CSS: item | ~168 |
+| 22:54 | Edited apps/dsa-web/src/components/history/HistoryListItem.tsx | modified getSentimentColor() | ~76 |
+| 22:55 | Edited apps/dsa-web/src/components/history/HistoryListItem.tsx | expanded (+12 lines) | ~322 |
+| 22:55 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | 5→10 lines | ~122 |
+| 22:55 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | CSS: value | ~270 |
+| 22:55 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | CSS: REPORT_FAILURE_LABEL_EN | ~115 |
+| 22:55 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | expanded (+12 lines) | ~165 |
+| 22:55 | Edited apps/dsa-web/src/components/report/__tests__/ReportOverview.test.tsx | expanded (+23 lines) | ~256 |
+| 22:56 | Edited apps/dsa-web/src/components/report/__tests__/ReportStrategy.test.tsx | expanded (+32 lines) | ~262 |
+| 22:56 | Created apps/dsa-web/src/components/history/__tests__/HistoryListItem.test.tsx | — | ~421 |
+| 22:58 | Edited scripts/metrics_dashboard.py | modified _safe_json() | ~317 |
+| 22:58 | Edited scripts/metrics_dashboard.py | expanded (+23 lines) | ~555 |
+| 22:58 | Edited scripts/metrics_dashboard.py | expanded (+16 lines) | ~258 |
+| 22:59 | Edited scripts/metrics_dashboard.py | modified staleness_check() | ~219 |
+| 22:59 | Edited scripts/metrics_dashboard.py | 7→11 lines | ~210 |
+| 22:59 | Edited scripts/metrics_dashboard.py | expanded (+18 lines) | ~632 |
+| 22:59 | Edited .github/workflows/nightly-northstar.yml | added error handling | ~458 |
+| 22:59 | Created tests/test_metrics_dashboard_todo_rate.py | — | ~544 |
+
+## 2026-05-15 — P0-1 LLM 失败可见性 patch
+- Added `apps/dsa-web/src/utils/llmFailure.ts` (+ vitest) — central placeholder detector for "待补充/未知/empty" outputs (zh + en tokens).
+- Wired red "决策未生成 · 请重跑" Badge into ReportOverview / ReportStrategy / HistoryListItem.
+- scripts/metrics_dashboard.py: new `todo_rate` metric + `--enforce-todo-rate` (exit 3 on > 10%).
+- .github/workflows/nightly-northstar.yml: extra step runs the todo-rate gate and opens a P0-labelled issue when the gate trips.
+- Verification: 18 vitest cases + 7 pytest cases pass; npm lint+build green; ci_gate.sh blocked by **pre-existing** test collection errors (test_mini_max / test_report / tests/test_discord_platform — unrelated to P0-1).

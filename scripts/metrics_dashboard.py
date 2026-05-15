@@ -64,6 +64,49 @@ def _safe_json(raw: Any) -> Optional[dict]:
     return parsed if isinstance(parsed, dict) else None
 
 
+# P0-1 — "待补充率" detection: LLM failure placeholders in core fields.
+_TODO_TOKENS_ZH = (
+    "待补充",
+    "待定",
+    "未知",
+    "未生成",
+    "暂无结论",
+    "暂未给出",
+    "无法判断",
+    "无法给出",
+    "尚未",
+    "请重新",
+    "请重跑",
+)
+_TODO_TOKENS_EN = (
+    "tbd",
+    "todo",
+    "pending",
+    "unknown",
+    "not available",
+    "n/a",
+    "no data",
+    "no conclusion",
+)
+
+
+def _is_todo_value(value: Any) -> bool:
+    """Return True if value is empty / placeholder / failure marker."""
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    trimmed = value.strip()
+    if not trimmed:
+        return True
+    if trimmed in ("—", "-", "--"):
+        return True
+    lowered = trimmed.lower()
+    if any(token in lowered for token in _TODO_TOKENS_EN):
+        return True
+    return any(token in trimmed for token in _TODO_TOKENS_ZH)
+
+
 def collect_metrics(
     db: DatabaseManager,
     days: int,
@@ -96,6 +139,29 @@ def collect_metrics(
 
         algo_signals_total = sum(algo_count_by_market.values())
         long_signals_total = sum(long_count_by_market.values())
+
+        # P0-1 — "待补充率": fraction of recent records whose LLM output is a placeholder.
+        # Inspect ALL recent records (not just those with algorithm_signal) so unrun /
+        # failed LLM calls are visible.
+        recent_for_todo = list(
+            session.execute(
+                select(AnalysisHistory).where(
+                    func.date(AnalysisHistory.created_at) >= cutoff_date
+                )
+            ).scalars().all()
+        )
+        todo_total = 0
+        todo_by_market: Dict[str, int] = defaultdict(int)
+        record_count_by_market: Dict[str, int] = defaultdict(int)
+        for r in recent_for_todo:
+            market = _market_for(r.code or "")
+            record_count_by_market[market] += 1
+            if any(
+                _is_todo_value(v)
+                for v in (r.operation_advice, r.trend_prediction, r.analysis_summary)
+            ):
+                todo_total += 1
+                todo_by_market[market] += 1
 
         # Most-recent algorithm_signal timestamp
         most_recent = session.execute(
@@ -141,6 +207,15 @@ def collect_metrics(
         if m in algo_count_by_market
     }
 
+    todo_records_total = sum(record_count_by_market.values())
+    todo_rate_pct = (
+        round(todo_total / todo_records_total * 100, 2) if todo_records_total else 0.0
+    )
+    todo_rate_by_market = {
+        m: round(todo_by_market[m] / max(record_count_by_market[m], 1) * 100, 2)
+        for m in record_count_by_market
+    }
+
     return {
         "window_days": days,
         "kelly_min_samples": kelly_min_samples,
@@ -148,6 +223,13 @@ def collect_metrics(
             "total": algo_signals_total,
             "by_market": dict(algo_count_by_market),
             "most_recent_at": most_recent.isoformat() if most_recent else None,
+        },
+        "todo_rate": {
+            "records_total": todo_records_total,
+            "todo_count": todo_total,
+            "rate_pct": todo_rate_pct,
+            "by_market": dict(todo_by_market),
+            "rate_by_market_pct": todo_rate_by_market,
         },
         "long_trigger": {
             "total": long_signals_total,
@@ -184,6 +266,15 @@ def staleness_check(metrics: Dict[str, Any], staleness_days: int) -> int:
     return 2 if age > timedelta(days=staleness_days) else 0
 
 
+def todo_rate_check(metrics: Dict[str, Any], max_pct: float) -> int:
+    """P0-1 — return 3 when "待补充率" exceeds the configured ceiling."""
+    todo = metrics.get("todo_rate") or {}
+    if not todo.get("records_total"):
+        return 0
+    rate = todo.get("rate_pct", 0.0) or 0.0
+    return 3 if rate > max_pct else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Q3.3/Q3.4 — metrics dashboard + staleness")
     parser.add_argument("--days", type=int, default=30, help="Trend window in days")
@@ -192,6 +283,10 @@ def main() -> int:
                         help="Exit 2 when no new algorithm_signal in this many days")
     parser.add_argument("--enforce-staleness", action="store_true",
                         help="Exit non-zero on staleness (default: only warn)")
+    parser.add_argument("--max-todo-rate-pct", type=float, default=10.0,
+                        help="P0-1 — '待补充率' ceiling; exceed → trip the gate")
+    parser.add_argument("--enforce-todo-rate", action="store_true",
+                        help="Exit non-zero when 待补充率 exceeds --max-todo-rate-pct")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
@@ -215,6 +310,11 @@ def main() -> int:
         lt = metrics["long_trigger"]
         print(f"  long_trigger:      total={lt['total']} ({lt['rate_pct_total']}%)")
         print(f"                     rate_by_market={lt['rate_by_market_pct']}")
+        todo = metrics["todo_rate"]
+        print(
+            f"  todo_rate:         {todo['todo_count']}/{todo['records_total']}"
+            f"  ({todo['rate_pct']}%)  by_market={todo['rate_by_market_pct']}"
+        )
         kelly = metrics["kelly_inputs"]
         print(f"  kelly_inputs:      switched={kelly['switched_to_data_driven']}/{kelly['summaries_total']}"
               f"  ({kelly['switch_rate_pct']}%)")
@@ -224,15 +324,28 @@ def main() -> int:
               else "  provider_success:  no snapshots in window")
         print(f"  computed_at:       {metrics['computed_at']}")
 
+    algo_for_msg = metrics["algorithm_signals"]
     rc_stale = staleness_check(metrics, args.staleness_days)
     if rc_stale == 2:
         message = (
             f"*** Staleness alert: no new algorithm_signal in "
-            f"{args.staleness_days}+ days (most_recent={algo['most_recent_at']}) ***"
+            f"{args.staleness_days}+ days (most_recent={algo_for_msg['most_recent_at']}) ***"
         )
         if args.enforce_staleness:
             print(message, file=sys.stderr)
             return 2
+        print(message)
+
+    rc_todo = todo_rate_check(metrics, args.max_todo_rate_pct)
+    if rc_todo == 3:
+        todo = metrics["todo_rate"]
+        message = (
+            f"*** TODO-rate breach: 待补充率={todo['rate_pct']}% "
+            f"(records={todo['records_total']}, threshold={args.max_todo_rate_pct}%) ***"
+        )
+        if args.enforce_todo_rate:
+            print(message, file=sys.stderr)
+            return 3
         print(message)
     return 0
 

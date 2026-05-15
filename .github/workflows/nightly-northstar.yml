@@ -66,6 +66,40 @@ jobs:
           echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
           exit 0
 
+      - name: P0-1 — todo-rate gate (待补充率)
+        id: todo_gate
+        continue-on-error: true
+        run: |
+          set +e
+          python scripts/metrics_dashboard.py \
+            --days 7 \
+            --max-todo-rate-pct 10 \
+            --enforce-todo-rate | tee /tmp/todo-rate-report.log
+          STATUS=$?
+          echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Open issue when todo-rate gate trips
+        if: steps.todo_gate.outputs.exit_code == '3'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '';
+            try {
+              body = fs.readFileSync('/tmp/todo-rate-report.log', 'utf8');
+            } catch (e) {
+              body = 'No log captured.';
+            }
+            const title = `Nightly todo-rate breach: 待补充率 > 10% (${new Date().toISOString().slice(0,10)})`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body: '## 待补充率告警\n\nLLM 输出失败占位率超过 10%，请检查最近一批分析任务是否存在 LLM 失败或 prompt 回归。\n\n```\n' + body.slice(0, 8000) + '\n```\n',
+              labels: ['northstar', 'automated', 'p0'],
+            });
+
       - name: Open issue when gate fails
         if: steps.gate.outputs.exit_code != '0' && steps.gate.outputs.skipped != 'true'
         uses: actions/github-script@v7

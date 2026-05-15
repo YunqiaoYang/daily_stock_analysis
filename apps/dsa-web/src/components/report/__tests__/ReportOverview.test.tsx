@@ -72,6 +72,29 @@ describe('ReportOverview', () => {
     expect(screen.queryByText('关联板块')).not.toBeInTheDocument();
   });
 
+  it('renders red llm-failure badge when summary fields contain placeholders', () => {
+    render(
+      <ReportOverview
+        meta={baseMeta}
+        summary={{
+          analysisSummary: '趋势维持强势',
+          operationAdvice: '待补充',
+          trendPrediction: '震荡偏强',
+          sentimentScore: 50,
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('llm-failure-badge')).toHaveTextContent('决策未生成 · 请重跑');
+    expect(screen.getByTestId('report-operation-advice').className).toContain('text-danger');
+    expect(screen.getByTestId('report-trend-prediction').className).not.toContain('text-danger');
+  });
+
+  it('does not render llm-failure badge for clean summaries', () => {
+    render(<ReportOverview meta={baseMeta} summary={baseSummary} />);
+    expect(screen.queryByTestId('llm-failure-badge')).not.toBeInTheDocument();
+  });
+
   it('fails open on malformed ranking payloads', () => {
     render(
       <ReportOverview

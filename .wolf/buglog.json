@@ -576,6 +576,101 @@
       "related_bugs": [],
       "occurrences": 2,
       "last_seen": "2026-05-15T13:31:46.269Z"
+    },
+    {
+      "id": "bug-037",
+      "timestamp": "2026-05-15T14:15:02.844Z",
+      "error_message": "Significant refactor of ",
+      "file": "src/core/pipeline.py",
+      "root_cause": "2 lines replaced/restructured",
+      "fix": "Rewrote 3→12 lines (2 removed) | Also: under decision.sentiment_interpretation / decision; instead of the canonical key. | Also: 3. dash.decision.verdict (when human-readable); 4. dash.momentum_summary.label / dash.momentum_sum",
+      "tags": [
+        "auto-detected",
+        "refactor",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 3,
+      "last_seen": "2026-05-15T14:18:42.614Z"
+    },
+    {
+      "id": "bug-038",
+      "timestamp": "2026-05-15T14:55:27.103Z",
+      "error_message": "CSS fix: color",
+      "file": "apps/dsa-web/src/components/report/ReportStrategy.tsx",
+      "root_cause": "color: 'var(--text-muted-text)' → 'var(--home-strategy-stop)'",
+      "fix": "Changed color: 'var(--text-muted-text)' → 'var(--home-strategy-stop)'",
+      "tags": [
+        "auto-detected",
+        "style-fix",
+        "tsx"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T14:55:27.103Z"
+    },
+    {
+      "id": "bug-039",
+      "timestamp": "2026-05-15T14:55:51.145Z",
+      "error_message": "Type error",
+      "file": "apps/dsa-web/src/components/report/__tests__/ReportOverview.test.tsx",
+      "root_cause": "Missing or incorrect type annotation",
+      "fix": "Added type assertion/annotation",
+      "tags": [
+        "auto-detected",
+        "type-fix",
+        "tsx"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T14:55:51.145Z"
+    },
+    {
+      "id": "bug-040",
+      "timestamp": "2026-05-15T14:56:01.150Z",
+      "error_message": "Type error",
+      "file": "apps/dsa-web/src/components/report/__tests__/ReportStrategy.test.tsx",
+      "root_cause": "Missing or incorrect type annotation",
+      "fix": "Added type assertion/annotation",
+      "tags": [
+        "auto-detected",
+        "type-fix",
+        "tsx"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T14:56:01.150Z"
+    },
+    {
+      "id": "bug-041",
+      "timestamp": "2026-05-15T14:59:40.894Z",
+      "error_message": "Missing error handling in unknown",
+      "file": ".github/workflows/nightly-northstar.yml",
+      "root_cause": "Code path had no error handling — exceptions would propagate uncaught",
+      "fix": "Added try/catch block",
+      "tags": [
+        "auto-detected",
+        "error-handling",
+        "yml"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T14:59:40.894Z"
+    },
+    {
+      "id": "bug-042",
+      "date": "2026-05-15",
+      "tags": [
+        "p0",
+        "frontend",
+        "observability",
+        "llm-failure",
+        "northstar"
+      ],
+      "error_message": "LLM 输出 \"待补充/未知/空\" 时前端仍然静默展示，用户无法识别决策未生成",
+      "root_cause": "ReportOverview / ReportStrategy / HistoryListItem 仅在字段完全为空时回退到默认占位文案，但 LLM 返回 \"待补充\" / \"未知\" 等占位串时无任何视觉警示；northstar gate 也没有针对待补充率的熔断",
+      "fix": "P0-1: 新增 apps/dsa-web/src/utils/llmFailure.ts 统一识别失败占位；在 ReportOverview/ReportStrategy/HistoryListItem 渲染红色 \"决策未生成 · 请重跑\" Badge；scripts/metrics_dashboard.py 增加 todo_rate 指标与 --enforce-todo-rate 选项，>10% 退出码 3；.github/workflows/nightly-northstar.yml 加入 todo-rate gate + 自动开 issue",
+      "verification": "vitest 18 cases pass; pytest tests/test_metrics_dashboard_todo_rate.py 7 cases pass; npm run lint && npm run build 通过；python -m py_compile scripts/metrics_dashboard.py 通过"
     }
   ]
 }
