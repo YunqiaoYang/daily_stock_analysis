@@ -94,3 +94,118 @@ def test_alignment_keeps_battle_plan_when_only_algo_stop_available():
     sp = aligned.dashboard["battle_plan"]["sniper_points"]
     assert sp["stop_loss"] == 94.0
     assert "battle_plan_hidden_reason" not in aligned.dashboard
+
+
+# ── P0-3 — R:R gate integration ──────────────────────────────────────────────
+
+
+def test_rr_gate_block_strips_entry_and_target_when_rr_below_one():
+    # entry=100, stop=95 (risk=5), target=103 (reward=3) → R:R=0.6 < 1.0 → block
+    dash = {
+        "battle_plan": {
+            "sniper_points": {
+                "ideal_buy": 100.0,
+                "secondary_buy": 99.0,
+                "stop_loss": 95.0,
+                "take_profit": 103.0,
+            }
+        }
+    }
+    result = _base_result(dash)
+    aligned = align_result_with_algorithm(result, {
+        "direction": "long",
+        "entry_price": 100.0,
+        "stop_loss": 95.0,
+        "take_profit": 103.0,
+    })
+    sp = aligned.dashboard["battle_plan"]["sniper_points"]
+    assert sp.get("rr_gate") == "block"
+    assert sp.get("rr_ratio") == 0.6
+    # 突破买点和止盈位被清除
+    assert sp.get("ideal_buy") is None
+    assert sp.get("secondary_buy") is None
+    assert sp.get("take_profit") is None
+    assert sp.get("stop_loss") == 95.0
+    # 操作建议降级为观望
+    assert aligned.decision_type == "hold"
+    assert aligned.operation_advice == "观望"
+    # signal_override 写入 R:R 原因
+    assert aligned.signal_override is not None
+    assert "R:R=0.6" in aligned.signal_override.get("reason", "")
+
+
+def test_rr_gate_warn_keeps_prices_but_downgrades_advice():
+    # entry=100, stop=95 (risk=5), target=107 (reward=7) → R:R=1.4 → warn
+    dash = {
+        "battle_plan": {
+            "sniper_points": {
+                "ideal_buy": 100.0,
+                "stop_loss": 95.0,
+                "take_profit": 107.0,
+            }
+        }
+    }
+    result = _base_result(dash)
+    aligned = align_result_with_algorithm(result, {
+        "direction": "long",
+        "entry_price": 100.0,
+        "stop_loss": 95.0,
+        "take_profit": 107.0,
+    })
+    sp = aligned.dashboard["battle_plan"]["sniper_points"]
+    assert sp.get("rr_gate") == "warn"
+    assert sp.get("rr_ratio") == 1.4
+    # 价格保留
+    assert sp.get("ideal_buy") == 100.0
+    assert sp.get("take_profit") == 107.0
+    # 操作建议降级为减仓
+    assert aligned.decision_type == "hold"
+    assert aligned.operation_advice == "减仓"
+
+
+def test_rr_gate_ok_when_rr_ge_two():
+    # entry=100, stop=95, target=115 → R:R=3 → ok
+    dash = {
+        "battle_plan": {
+            "sniper_points": {
+                "ideal_buy": 100.0,
+                "stop_loss": 95.0,
+                "take_profit": 115.0,
+            }
+        }
+    }
+    result = _base_result(dash)
+    aligned = align_result_with_algorithm(result, {
+        "direction": "long",
+        "entry_price": 100.0,
+        "stop_loss": 95.0,
+        "take_profit": 115.0,
+    })
+    sp = aligned.dashboard["battle_plan"]["sniper_points"]
+    assert sp.get("rr_gate") == "ok"
+    assert sp.get("rr_ratio") == 3.0
+    assert sp.get("ideal_buy") == 100.0
+    assert aligned.decision_type == "buy"
+    assert aligned.operation_advice == "买入"
+
+
+def test_rr_alignment_stamps_account_risk_and_risk_per_share():
+    dash = {
+        "battle_plan": {
+            "sniper_points": {
+                "ideal_buy": 100.0,
+                "stop_loss": 95.0,
+                "take_profit": 115.0,
+            }
+        }
+    }
+    result = _base_result(dash)
+    aligned = align_result_with_algorithm(result, {
+        "direction": "long",
+        "entry_price": 100.0,
+        "stop_loss": 95.0,
+        "take_profit": 115.0,
+    })
+    sp = aligned.dashboard["battle_plan"]["sniper_points"]
+    assert sp.get("account_risk_pct") == 0.5
+    assert sp.get("risk_per_share") == 5.0

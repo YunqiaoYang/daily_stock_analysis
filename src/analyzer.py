@@ -50,7 +50,13 @@ from src.report_language import (
 from src.schemas.report_schema import AnalysisReportSchema
 from src.market_context import detect_market, get_market_role, get_market_guidelines
 from src.utils.analysis_output import round_numeric_payload
-from src.services.signal_engine import reconcile_stop_loss
+from src.services.signal_engine import (
+    ACCOUNT_RISK_PCT_DEFAULT,
+    classify_rr_gate,
+    compute_position_size_shares,
+    compute_rr_ratio,
+    reconcile_stop_loss,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1243,6 +1249,51 @@ def align_result_with_algorithm(
                                 f"algorithm take_profit={algo_tp}; using algorithm value"
                             )
                         updated_sp["take_profit"] = round(float(algo_tp), 2)
+
+                    # P0-3 — Compute R:R from the final reconciled levels and gate.
+                    rr_entry = algo_entry if algo_entry is not None and algo_entry > 0 else None
+                    rr_stop = updated_sp.get("stop_loss")
+                    rr_target = updated_sp.get("take_profit")
+                    rr_ratio = compute_rr_ratio(rr_entry, rr_stop, rr_target)
+                    rr_gate = classify_rr_gate(rr_ratio)
+                    if rr_ratio is not None:
+                        updated_sp["rr_ratio"] = rr_ratio
+                    updated_sp["rr_gate"] = rr_gate
+                    updated_sp["account_risk_pct"] = ACCOUNT_RISK_PCT_DEFAULT
+                    risk_per_share = None
+                    if rr_entry is not None and rr_stop is not None:
+                        try:
+                            rps = float(rr_entry) - float(rr_stop)
+                            risk_per_share = round(rps, 4) if rps > 0 else None
+                        except (TypeError, ValueError):
+                            risk_per_share = None
+                    if risk_per_share is not None:
+                        updated_sp["risk_per_share"] = risk_per_share
+
+                    if rr_gate == "block":
+                        override_entries.append(
+                            f"R:R={rr_ratio} < {1.0}; 禁止显示突破买点和目标位"
+                        )
+                        # 完全清除主动突破/回踩入场与止盈，仅保留止损作为风险参考。
+                        for key in ("ideal_buy", "secondary_buy", "take_profit", "breakout_price"):
+                            updated_sp[key] = None
+                        # 强制操作建议回到 hold/observe
+                        rl_local = result.report_language
+                        result = _replace_attrs(result, dict(
+                            operation_advice=("观望" if rl_local == "zh" else "Hold"),
+                            decision_type="hold",
+                        ))
+                    elif rr_gate == "warn":
+                        override_entries.append(
+                            f"R:R={rr_ratio} ∈ [1.0, 2.0)，仅允许持仓减仓/观察"
+                        )
+                        rl_local = result.report_language
+                        if result.decision_type == "buy":
+                            result = _replace_attrs(result, dict(
+                                operation_advice=("减仓" if rl_local == "zh" else "Reduce"),
+                                decision_type="hold",
+                            ))
+
                     if updated_sp != dict(sp):
                         updated_bp = dict(bp)
                         updated_bp["sniper_points"] = updated_sp

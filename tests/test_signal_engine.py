@@ -8,9 +8,15 @@ from unittest import TestCase
 
 from src.core.pnl_simulator import TradeSignal
 from src.services.signal_engine import (
+    ACCOUNT_RISK_PCT_DEFAULT,
+    RR_BLOCK_THRESHOLD,
+    RR_WARN_THRESHOLD,
     STOP_LOSS_CONFLICT_THRESHOLD_PCT,
     SignalContext,
     SignalEngine,
+    classify_rr_gate,
+    compute_position_size_shares,
+    compute_rr_ratio,
     reconcile_stop_loss,
 )
 
@@ -337,3 +343,65 @@ class ReconcileStopLossTestCase(TestCase):
         out = reconcile_stop_loss(94.0, 96.5, entry_price=None)
         self.assertAlmostEqual(out["final_stop"], 94.0)
         self.assertFalse(out["is_conflict"])
+
+
+class RrGateAndPositionTestCase(TestCase):
+    """P0-3 — R:R gating + 仓位股数."""
+
+    def test_compute_rr_ratio_ok(self):
+        # entry=100, stop=95 (risk=5), target=115 (reward=15) → R:R=3.0
+        rr = compute_rr_ratio(100.0, 95.0, 115.0)
+        self.assertAlmostEqual(rr, 3.0)
+
+    def test_compute_rr_ratio_block_when_target_below_entry(self):
+        rr = compute_rr_ratio(100.0, 95.0, 99.0)
+        # reward = -1, risk = 5 → R:R = -0.2 < 1.0 → block
+        self.assertAlmostEqual(rr, -0.2)
+        self.assertEqual(classify_rr_gate(rr), "block")
+
+    def test_compute_rr_ratio_returns_none_when_inputs_invalid(self):
+        self.assertIsNone(compute_rr_ratio(None, 95.0, 105.0))
+        self.assertIsNone(compute_rr_ratio(100.0, None, 105.0))
+        self.assertIsNone(compute_rr_ratio(100.0, 95.0, None))
+        # entry <= stop
+        self.assertIsNone(compute_rr_ratio(100.0, 100.0, 110.0))
+        self.assertIsNone(compute_rr_ratio(100.0, 105.0, 110.0))
+
+    def test_classify_rr_gate_thresholds(self):
+        self.assertEqual(classify_rr_gate(None), "unknown")
+        self.assertEqual(classify_rr_gate(0.5), "block")
+        self.assertEqual(classify_rr_gate(RR_BLOCK_THRESHOLD - 0.01), "block")
+        # exactly 1.0 — should be 'warn' (1.0 <= rr < 2.0)
+        self.assertEqual(classify_rr_gate(RR_BLOCK_THRESHOLD), "warn")
+        self.assertEqual(classify_rr_gate(1.5), "warn")
+        # boundary 2.0 — 'ok'
+        self.assertEqual(classify_rr_gate(RR_WARN_THRESHOLD), "ok")
+        self.assertEqual(classify_rr_gate(3.0), "ok")
+
+    def test_compute_position_size_shares_basic(self):
+        # account=100,000；risk=0.5% → budget=500. risk_per_share = 100-95 = 5 → 100 股
+        shares = compute_position_size_shares(
+            account_value=100_000.0,
+            account_risk_pct=ACCOUNT_RISK_PCT_DEFAULT,
+            entry_price=100.0,
+            stop_loss=95.0,
+        )
+        self.assertEqual(shares, 100)
+
+    def test_compute_position_size_shares_floors_to_int(self):
+        # account=10,000；risk=0.5% → budget=50. risk_per_share = 3.2 → 50/3.2 ≈ 15.625 → 15 股
+        shares = compute_position_size_shares(
+            account_value=10_000.0,
+            account_risk_pct=0.5,
+            entry_price=100.0,
+            stop_loss=96.8,
+        )
+        self.assertEqual(shares, 15)
+
+    def test_compute_position_size_shares_returns_none_on_bad_inputs(self):
+        self.assertIsNone(compute_position_size_shares(None, 0.5, 100, 95))
+        self.assertIsNone(compute_position_size_shares(10_000, 0, 100, 95))
+        self.assertIsNone(compute_position_size_shares(10_000, 0.5, None, 95))
+        self.assertIsNone(compute_position_size_shares(10_000, 0.5, 100, None))
+        # entry <= stop
+        self.assertIsNone(compute_position_size_shares(10_000, 0.5, 100, 100))

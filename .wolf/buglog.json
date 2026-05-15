@@ -693,6 +693,32 @@
         "tests/test_algorithm_alignment.py"
       ],
       "verification": "pytest test_signal_engine.py 22 cases pass; test_stop_loss_alignment.py 3 cases pass; test_algorithm_alignment.py 13 cases pass after stop_loss fixture update; 全量 not network 套件 59 failed/2079 passed，与 baseline 一致（pre-existing failures）"
+    },
+    {
+      "id": "bug-044",
+      "date": "2026-05-15",
+      "tags": [
+        "p0",
+        "risk-management",
+        "signal-engine",
+        "frontend",
+        "position-sizing"
+      ],
+      "error_message": "SignalEngine 输出突破/回踩买点时不做 R:R 守门，报告里会展示 R:R<1 的赔率劣势交易；前端也没有按账户 × 0.5% portfolio risk 计算建议股数",
+      "root_cause": "align_result_with_algorithm 直接把算法 entry / stop / take_profit 写入 sniper_points，从来没用 (target-entry)/(entry-stop) 做 gating；前端 ReportStrategy 也只把 price 显示成字符串，没暴露任何 risk math 让用户对账",
+      "fix": "P0-3: src/services/signal_engine.py 新增 compute_rr_ratio / classify_rr_gate / compute_position_size_shares + RR_BLOCK_THRESHOLD/RR_WARN_THRESHOLD/ACCOUNT_RISK_PCT_DEFAULT；analyzer.align_result_with_algorithm 在 sniper alignment 末尾计算 R:R，block 时清除 ideal_buy/secondary_buy/take_profit 并强制 hold/观望，warn 时强制减仓；总是 stamp account_risk_pct + risk_per_share + rr_gate。前端：types/analysis.ts ReportStrategy 追加 rrRatio/rrGate/accountRiskPct/riskPerShare/positionSizeShares；utils/riskReward.ts 提供 computeRR/computePositionShares/classifyRrGate；ReportStrategy.tsx 新增 R:R 面板（block 红 / warn 黄 / ok 默认）+ 账户规模输入实时算建议股数",
+      "fix_files": [
+        "src/services/signal_engine.py",
+        "src/analyzer.py",
+        "tests/test_signal_engine.py",
+        "tests/test_stop_loss_alignment.py",
+        "apps/dsa-web/src/types/analysis.ts",
+        "apps/dsa-web/src/utils/riskReward.ts",
+        "apps/dsa-web/src/utils/__tests__/riskReward.test.ts",
+        "apps/dsa-web/src/components/report/ReportStrategy.tsx",
+        "apps/dsa-web/src/components/report/__tests__/ReportStrategy.test.tsx"
+      ],
+      "verification": "pytest test_signal_engine.py 29 cases pass (含 7 个新 R:R 测试)；test_stop_loss_alignment.py 8 cases pass (含 4 个 R:R gate 集成测试)；vitest 30 cases pass (含 riskReward 11 + ReportStrategy 4 个 R:R 测试)；npm run lint + npm run build clean"
     }
   ]
 }

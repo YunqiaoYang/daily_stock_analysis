@@ -611,3 +611,25 @@ SignalEngine 在 HK 完胜 LLM。
 - src/analyzer.py `align_result_with_algorithm`: 用 reconcile_stop_loss 写回 sniper_points.stop_loss；is_conflict 时把 battle_plan 从 dashboard 中剥离，复制 sniper_points 到 `battle_plan_hidden_sniper_points`，写 `battle_plan_hidden_reason` + `risk_alerts:[{type=stop_loss_conflict, severity=critical}]`，并把原因合并入 signal_override.reason。
 - tests: test_signal_engine.py +7 cases；新增 test_stop_loss_alignment.py 3 cases；调整 test_algorithm_alignment.py::test_algo_entry_overrides_llm_ideal_buy fixture（原 stop_loss=1350 与 algo=1450 差距 6.7% 现会触发 fail loud；改为 1455 走正常路径，并保留 P0-2 注释）。
 - Verification: targeted suite 45/45 pass；full non-network suite baseline-equal (59 failed/2079 passed)。
+| 23:19 | Edited src/services/signal_engine.py | modified compute_rr_ratio() | ~694 |
+| 23:19 | Edited tests/test_signal_engine.py | expanded (+6 lines) | ~85 |
+| 23:20 | Edited tests/test_signal_engine.py | modified test_no_entry_price_falls_back_to_min_without_conflict() | ~872 |
+| 23:20 | Edited src/analyzer.py | expanded (+6 lines) | ~50 |
+| 23:20 | Edited src/analyzer.py | modified except() | ~868 |
+| 23:21 | Edited tests/test_stop_loss_alignment.py | modified test_alignment_keeps_battle_plan_when_only_algo_stop_available() | ~1199 |
+| 23:21 | Edited apps/dsa-web/src/types/analysis.ts | expanded (+6 lines) | ~196 |
+| 23:22 | Created apps/dsa-web/src/utils/riskReward.ts | — | ~754 |
+| 23:22 | Created apps/dsa-web/src/utils/__tests__/riskReward.test.ts | — | ~709 |
+| 23:22 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | expanded (+8 lines) | ~174 |
+| 23:23 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | added nullish coalescing | ~480 |
+| 23:23 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | modified toFixed() | ~856 |
+| 23:23 | Edited apps/dsa-web/src/components/report/__tests__/ReportStrategy.test.tsx | expanded (+66 lines) | ~654 |
+| 23:24 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | added optional chaining | ~298 |
+| 23:24 | Edited apps/dsa-web/src/components/report/ReportStrategy.tsx | reduced (-13 lines) | ~232 |
+
+## 2026-05-15 — P0-3 R:R 守门 + 仓位股数
+- src/services/signal_engine.py: compute_rr_ratio / compute_position_size_shares / classify_rr_gate；常量 RR_BLOCK_THRESHOLD=1.0, RR_WARN_THRESHOLD=2.0, ACCOUNT_RISK_PCT_DEFAULT=0.5。
+- src/analyzer.py align_result_with_algorithm: 在 sniper alignment 末尾计算 R:R 与 risk_per_share、stamp rr_gate / account_risk_pct；block 时清除 ideal_buy / secondary_buy / take_profit / breakout_price 并强制 hold；warn 时把 decision_type=buy 降级为 hold + advice=减仓。所有 sniper_points 字段都通过追加（不删除现有字段）。
+- 前端：types/analysis.ts ReportStrategy 追加 5 个可选字段；utils/riskReward.ts 提供 computeRR / computePositionShares / classifyRrGate；ReportStrategy.tsx 在 sniper 网格下新增 R:R 面板（color-coded panel + ratio + warn/block badge）+ 账户规模输入实时算建议股数。
+- tests: signal_engine +7 R:R 单测；stop_loss_alignment +4 R:R 集成测；vitest riskReward +11 单测、ReportStrategy +4 panel 测试。
+- Verification: pytest signal_engine 29/29、stop_loss_alignment 8/8、algorithm_alignment 13/13；vitest 30/30；npm lint+build clean。

@@ -1,8 +1,74 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ReportStrategy } from '../ReportStrategy';
 
 describe('ReportStrategy', () => {
+  it('shows the R:R block badge when ratio < 1', () => {
+    render(
+      <ReportStrategy
+        strategy={{
+          idealBuy: '100',
+          stopLoss: '95',
+          takeProfit: '103',
+        }}
+        language="zh"
+      />,
+    );
+    const panel = screen.getByTestId('rr-panel');
+    expect(panel.dataset.rrGate).toBe('block');
+    expect(screen.getByTestId('rr-block-badge')).toBeInTheDocument();
+    expect(screen.getByTestId('rr-ratio-value').textContent).toContain('0.60');
+  });
+
+  it('shows the R:R warn badge when ratio in [1.0, 2.0)', () => {
+    render(
+      <ReportStrategy
+        strategy={{
+          idealBuy: '100',
+          stopLoss: '95',
+          takeProfit: '107',
+        }}
+        language="zh"
+      />,
+    );
+    expect(screen.getByTestId('rr-panel').dataset.rrGate).toBe('warn');
+    expect(screen.getByTestId('rr-warn-badge')).toBeInTheDocument();
+    expect(screen.getByTestId('rr-ratio-value').textContent).toContain('1.40');
+  });
+
+  it('shows ok state and no warning when ratio >= 2', () => {
+    render(
+      <ReportStrategy
+        strategy={{
+          idealBuy: '100',
+          stopLoss: '95',
+          takeProfit: '115',
+        }}
+        language="zh"
+      />,
+    );
+    expect(screen.getByTestId('rr-panel').dataset.rrGate).toBe('ok');
+    expect(screen.queryByTestId('rr-block-badge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('rr-warn-badge')).not.toBeInTheDocument();
+  });
+
+  it('computes suggested shares from account input using account_risk_pct', () => {
+    render(
+      <ReportStrategy
+        strategy={{
+          idealBuy: '100',
+          stopLoss: '95',
+          takeProfit: '115',
+        }}
+        language="zh"
+      />,
+    );
+    const input = screen.getByTestId('rr-account-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '100000' } });
+    // 100000 * 0.5% = 500; risk per share = 5 → 100 shares
+    expect(screen.getByTestId('rr-shares-value').textContent).toBe('100');
+  });
+
   it('shows red failure badge when any price field is a placeholder', () => {
     render(
       <ReportStrategy

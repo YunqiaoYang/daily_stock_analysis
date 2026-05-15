@@ -738,3 +738,78 @@ def reconcile_stop_loss(
         "conflict_pct": round(pct, 4),
         "reason": reason,
     }
+
+
+# ── P0-3 — Risk:Reward gating + position sizing ──────────────────────────────
+
+# R:R < RR_BLOCK_THRESHOLD → 禁止显示突破买点与止盈目标。
+RR_BLOCK_THRESHOLD = 1.0
+# RR_BLOCK_THRESHOLD ≤ R:R < RR_WARN_THRESHOLD → 仅"持仓减仓/观察"，不输出主动买入。
+RR_WARN_THRESHOLD = 2.0
+# 默认账户单笔风险占组合 0.5%。
+ACCOUNT_RISK_PCT_DEFAULT = 0.5
+
+
+def compute_rr_ratio(
+    entry_price: Optional[float],
+    stop_loss: Optional[float],
+    take_profit: Optional[float],
+) -> Optional[float]:
+    """计算 Risk:Reward 比 = (target - entry) / (entry - stop).
+
+    返回 None 当：
+    - 任一输入无效或缺失；
+    - entry <= stop（"风险"无定义）。
+    若 reward <= 0（目标在入场价以下），仍返回 (可能为负或零的) 比值，便于上层判定 'block'。
+    """
+    try:
+        e = float(entry_price) if entry_price is not None else None
+        s = float(stop_loss) if stop_loss is not None else None
+        t = float(take_profit) if take_profit is not None else None
+    except (TypeError, ValueError):
+        return None
+    if e is None or s is None or t is None:
+        return None
+    risk = e - s
+    if risk <= 0:
+        return None
+    reward = t - e
+    return round(reward / risk, 4)
+
+
+def compute_position_size_shares(
+    account_value: Optional[float],
+    account_risk_pct: float,
+    entry_price: Optional[float],
+    stop_loss: Optional[float],
+) -> Optional[int]:
+    """按 "账户 × account_risk_pct%" 反推建议股数.
+
+    shares = floor((account_value * account_risk_pct / 100) / (entry - stop)).
+    """
+    try:
+        av = float(account_value) if account_value is not None else None
+        rp = float(account_risk_pct)
+        e = float(entry_price) if entry_price is not None else None
+        s = float(stop_loss) if stop_loss is not None else None
+    except (TypeError, ValueError):
+        return None
+    if av is None or av <= 0 or rp <= 0 or e is None or s is None:
+        return None
+    risk_per_share = e - s
+    if risk_per_share <= 0:
+        return None
+    budget = av * rp / 100.0
+    shares = int(budget // risk_per_share)
+    return max(shares, 0)
+
+
+def classify_rr_gate(rr_ratio: Optional[float]) -> str:
+    """根据 R:R 给出闸门类别：'ok' / 'warn' / 'block' / 'unknown'."""
+    if rr_ratio is None:
+        return "unknown"
+    if rr_ratio < RR_BLOCK_THRESHOLD:
+        return "block"
+    if rr_ratio < RR_WARN_THRESHOLD:
+        return "warn"
+    return "ok"

@@ -86,6 +86,12 @@ export interface ReportStrategy {
   positionStrategy?: ReportPositionStrategy;
   actionChecklist?: string[];
   devilAdvocate?: DevilAdvocate;
+  // P0-3 — Risk:Reward gating + position sizing (optional, additive fields).
+  rrRatio?: number;
+  rrGate?: 'ok' | 'warn' | 'block' | 'unknown';
+  accountRiskPct?: number;
+  riskPerShare?: number;
+  positionSizeShares?: number;
 }
 
 export interface RelatedBoard {
