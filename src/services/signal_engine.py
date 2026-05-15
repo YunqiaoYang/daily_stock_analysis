@@ -157,10 +157,9 @@ class SignalEngine:
         rules = self._build_rules(market)
         ta = ctx.trend_analysis or {}
 
-        triggered: List[SignalRule] = []
-        total = 0.0
+        # Pass 1 — detect chop modifier and which rules fire.
+        fired: List[SignalRule] = []
         is_choppy = False
-
         for rule in rules:
             if rule.name == "ADX_CHOPPY":
                 if self._is_rule_enabled(rule, market) and rule.condition(ta, ctx):
@@ -170,15 +169,24 @@ class SignalEngine:
                 continue
             try:
                 if rule.condition(ta, ctx):
-                    weight = self._get_rule_weight(rule, market)
-                    if is_choppy and rule.category == "trend":
-                        weight *= 0.5
-                    total += weight
-                    triggered.append(rule)
+                    fired.append(rule)
             except Exception:
                 logger.debug("规则 %s 执行异常", rule.name, exc_info=True)
 
-        direction = "long" if total > self._long_threshold() else "cash"
+        # Q0.2 / Q0.3 — resolve mutex pairs (BB / KDJ / MA alignment).
+        fired = self._apply_mutex_exclusions(fired, ta)
+
+        # Pass 2 — score.
+        triggered: List[SignalRule] = []
+        total = 0.0
+        for rule in fired:
+            weight = self._get_rule_weight(rule, market)
+            if is_choppy and rule.category == "trend":
+                weight *= 0.5
+            total += weight
+            triggered.append(rule)
+
+        direction = "long" if total > self._long_threshold(market) else "cash"
         confidence = self._compute_confidence(abs(total)) if direction == "long" else 0.0
 
         entry_price = self._resolve_entry(ctx)
@@ -289,9 +297,87 @@ class SignalEngine:
 
         return rules
 
+    # ── mutex exclusions (Q0.2 / Q0.3) ───────────────────────────────────
+
+    def _apply_mutex_exclusions(
+        self,
+        fired: List[SignalRule],
+        ta: Dict[str, Any],
+    ) -> List[SignalRule]:
+        """Ensure at most one rule from each mutex group survives.
+
+        Groups:
+          - BOLLINGER_OVERSOLD vs BOLLINGER_OVERBOUGHT
+              (band-squeeze can satisfy both 5% bands; pick closer band)
+          - KDJ_OVERSOLD vs KDJ_OVERBOUGHT (impossible in clean data;
+              regression lock — keep whichever is more extreme on |j-50|)
+          - MA_BULLISH_ALIGNMENT vs MA_BEARISH_ALIGNMENT (likewise; drop both
+              when both fire to flag the inconsistency)
+        """
+        if not fired:
+            return fired
+
+        by_name = {r.name: r for r in fired}
+
+        # BB resolution — pick the band the price is closer to (smaller relative gap)
+        if "BOLLINGER_OVERSOLD" in by_name and "BOLLINGER_OVERBOUGHT" in by_name:
+            price = _to_float(_get_nested(ta, "current_price"))
+            lower = _to_float(_get_nested(ta, "bollinger_lower"))
+            upper = _to_float(_get_nested(ta, "bollinger_upper"))
+            keep_oversold = True
+            if price > 0 and lower > 0 and upper > 0:
+                # Smaller gap wins.
+                gap_lower = (price - lower) / lower
+                gap_upper = (upper - price) / upper
+                # Equal gap → keep neither, signal is ambiguous.
+                if abs(gap_lower - gap_upper) < 1e-9:
+                    fired = [r for r in fired if r.name not in (
+                        "BOLLINGER_OVERSOLD", "BOLLINGER_OVERBOUGHT",
+                    )]
+                    by_name = {r.name: r for r in fired}
+                else:
+                    keep_oversold = gap_lower <= gap_upper
+                    drop = "BOLLINGER_OVERBOUGHT" if keep_oversold else "BOLLINGER_OVERSOLD"
+                    fired = [r for r in fired if r.name != drop]
+                    by_name = {r.name: r for r in fired}
+            else:
+                # No band data — conservatively drop both
+                fired = [r for r in fired if r.name not in (
+                    "BOLLINGER_OVERSOLD", "BOLLINGER_OVERBOUGHT",
+                )]
+                by_name = {r.name: r for r in fired}
+
+        # KDJ resolution — keep whichever is more extreme on j vs 50
+        if "KDJ_OVERSOLD" in by_name and "KDJ_OVERBOUGHT" in by_name:
+            j = _to_float(_get_nested(ta, "kdj_j"), 50.0)
+            keep_oversold = j < 50.0
+            drop = "KDJ_OVERBOUGHT" if keep_oversold else "KDJ_OVERSOLD"
+            fired = [r for r in fired if r.name != drop]
+            by_name = {r.name: r for r in fired}
+
+        # MA alignment — both firing implies data inconsistency; drop both.
+        if "MA_BULLISH_ALIGNMENT" in by_name and "MA_BEARISH_ALIGNMENT" in by_name:
+            fired = [r for r in fired if r.name not in (
+                "MA_BULLISH_ALIGNMENT", "MA_BEARISH_ALIGNMENT",
+            )]
+
+        return fired
+
     # ── thresholds ───────────────────────────────────────────────────────
 
-    def _long_threshold(self) -> float:
+    def _long_threshold(self, market: Optional[str] = None) -> float:
+        """Per-market long_threshold (Q0.5).
+
+        Priority: market_profile[market].long_threshold > config.long_threshold > 1.5
+        """
+        if self.config and market:
+            profiles = getattr(self.config, "market_profiles", None)
+            if profiles:
+                profile = profiles.get(market.lower())
+                if profile is not None:
+                    val = getattr(profile, "long_threshold", None)
+                    if val is not None:
+                        return float(val)
         if self.config:
             return getattr(self.config, "long_threshold", 1.5)
         return 1.5

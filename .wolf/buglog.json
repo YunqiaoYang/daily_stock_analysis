@@ -464,6 +464,38 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-05-14T18:21:10.941Z"
+    },
+    {
+      "id": "bug-030",
+      "timestamp": "2026-05-14T20:07:30.999Z",
+      "error_message": "Significant refactor of ",
+      "file": "strategies/analysis_config.yaml",
+      "root_cause": "7 lines replaced/restructured",
+      "fix": "Rewrote 48→58 lines (7 removed) | Also: # P3 — 市场分层规则覆盖; # 用法：market_profile.<market>.rule_overrides.<RULE>",
+      "tags": [
+        "auto-detected",
+        "refactor",
+        "yaml"
+      ],
+      "related_bugs": [],
+      "occurrences": 2,
+      "last_seen": "2026-05-14T20:08:28.880Z"
+    },
+    {
+      "id": "bug-031",
+      "timestamp": "2026-05-14T20:16:54.884Z",
+      "error_message": "Significant refactor of ",
+      "file": "tests/test_market_profile.py",
+      "root_cause": "2 lines replaced/restructured",
+      "fix": "Rewrote 10→18 lines (2 removed)",
+      "tags": [
+        "auto-detected",
+        "refactor",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-14T20:16:54.884Z"
     }
   ]
 }

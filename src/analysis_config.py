@@ -546,11 +546,13 @@ class SignalEngineRuleConfig:
 
 @dataclass
 class MarketProfileConfig:
-    """P3 — 市场分层规则覆盖.
+    """P3 / Q0.5 — 市场分层规则覆盖 + 每市场 long_threshold.
 
     rule_overrides: {RULE_NAME: SignalEngineRuleConfig} — weight/enabled per market.
+    long_threshold: per-market 总分门槛；None 时回落到顶层 signal_engine.long_threshold.
     """
     rule_overrides: Dict[str, SignalEngineRuleConfig] = field(default_factory=dict)
+    long_threshold: Optional[float] = None
 
 
 @dataclass
@@ -621,7 +623,12 @@ def load_signal_engine_config(config_path: Optional[str] = None) -> SignalEngine
             for name, rule in overrides_raw.items()
             if isinstance(rule, dict)
         }
-        market_profiles[market_key.lower()] = MarketProfileConfig(rule_overrides=overrides)
+        lt_raw = profile_data.get("long_threshold")
+        long_threshold = float(lt_raw) if lt_raw is not None else None
+        market_profiles[market_key.lower()] = MarketProfileConfig(
+            rule_overrides=overrides,
+            long_threshold=long_threshold,
+        )
     config.market_profiles = market_profiles
 
     return config

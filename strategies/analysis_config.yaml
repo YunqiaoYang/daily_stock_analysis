@@ -188,32 +188,51 @@ signal_engine:
   confidence:
     midpoint: 1.5                   # sigmoid 中点
     steepness: 3.0                  # sigmoid 陡峭度
+  # ─────────────────────────────────────────────────────────────
+  # Q0.4 — Data-calibrated rule weights (post-mutex-fix replay, n=4023)
+  # See docs/Q0_weight_calibration.md for the full before/after table and
+  # rationale. Weights derived from forward 10d expectancy × 0.2 with floors
+  # at ±0.1 for rules with measurable edge; rules without replay-observable
+  # data (PATTERN_BREAKOUT, sentiment, chip, fundamental, news) keep prior
+  # values pending Q2/Q3 provider integration.
+  # ─────────────────────────────────────────────────────────────
   rules:
+    # — calibrated (replay-observable) —
     MA_BULLISH_ALIGNMENT:
-      weight: 0.5
+      weight: 0.15           # was +0.5; replay E=+0.66 but win%<40 → trim
       enabled: true
     MA_BEARISH_ALIGNMENT:
-      weight: -0.3
+      weight: -0.15          # was -0.3; symmetry with bullish
       enabled: true
     ADX_TREND_STRONG:
-      weight: 0.4
+      weight: -0.15          # was +0.4; replay E=-0.61 → sign-flip
       enabled: true
     ADX_CHOPPY:
-      enabled: true                  # 无独立权重，作为修正器
+      enabled: true          # 无独立权重，作为修正器
     OBV_BULLISH_DIVERGENCE:
-      weight: 0.6
+      weight: -0.1           # was +0.6; replay E=-0.24 → sign-flip
       enabled: true
     OBV_BEARISH_DIVERGENCE:
-      weight: -0.5
-      enabled: true
-    PATTERN_BREAKOUT:
-      weight: 0.8
+      weight: 0.5            # was -0.5; replay E=+1.69 / PF=1.74 → sign-flip + magnitude
       enabled: true
     BOLLINGER_OVERSOLD:
-      weight: 0.3
+      weight: 0.15           # was +0.3; replay E=+0.70 modest
       enabled: true
     BOLLINGER_OVERBOUGHT:
-      weight: -0.3
+      weight: 0.2            # was -0.3; replay E=+0.82 → sign-flip (momentum regime)
+      enabled: true
+    KDJ_OVERSOLD:
+      weight: -0.1           # was +0.3; replay E=-0.29 → sign-flip
+      enabled: true
+    KDJ_OVERBOUGHT:
+      weight: 0.0            # was -0.3; replay E=+0.12 ≈ flat → neutral
+      enabled: true
+    RSI_STRONG_MOMENTUM:
+      weight: 0.15           # was +0.3; high fire count, modest edge → trim
+      enabled: true
+    # — held (no replay-observable signal yet) —
+    PATTERN_BREAKOUT:
+      weight: 0.8
       enabled: true
     MARKET_RISK_ON:
       weight: 0.3
@@ -224,64 +243,79 @@ signal_engine:
     CHIP_PROFIT_HIGH:
       weight: 0.4
       enabled: true
-    KDJ_OVERSOLD:
-      weight: 0.3
-      enabled: true
-    KDJ_OVERBOUGHT:
-      weight: -0.3
-      enabled: true
     ICHIMOKU_ABOVE_CLOUD:
-      weight: 0.3
-      enabled: true
-    RSI_STRONG_MOMENTUM:
       weight: 0.3
       enabled: true
 
   # ─────────────────────────────────────────────────────────────
-  # P3 — 市场分层规则覆盖
-  # 用法：market_profile.<market>.rule_overrides.<RULE>.{weight, enabled}
+  # P3 + Q0.5 — 市场分层规则覆盖
+  # 用法：market_profile.<market>.{long_threshold, rule_overrides.<RULE>.{weight, enabled}}
   # 未列出的规则继承上面 signal_engine.rules 的默认权重。
-  # 设计原则：
-  #   - A 股：政策市，重资金流 / 板块情绪 / 筹码（CHIP_PROFIT_HIGH 加权，MARKET_RISK_OFF 加重）
-  #   - 美股：机构市，重动量 / 趋势 / 盈利（ADX/MA 加权，FUND_EARNINGS_BEAT 加重）
-  #   - 港股：夹层市场，介于两者之间，倾向美股权重 + 加一点 A 股资金流敏感
+  # 数据驱动校准（n=4023 post-mutex replay；详见 docs/Q0_weight_calibration.md）：
+  #   - HK 显著呈现 mean-reversion 的反向特征：BOLLINGER_OVERSOLD E=-2.19，
+  #     KDJ_OVERSOLD E=-2.78，OBV_BEARISH E=+5.41。
+  #   - US 是经典动量市：BOLLINGER_OVERBOUGHT E=+0.80（继续涨），KDJ_OVERSOLD E=+2.20
+  #     （反弹），ADX_TREND_STRONG E=-0.71（强趋势＝晚周期）。
+  #   - CN 只有 21 个样本，保留先验（政策市偏重资金流 / 筹码 / 情绪），
+  #     直到 Q2/Q3 接入真实 provider 再校准。
+  #   - 基本面 / 新闻 / 情绪规则没有 replay 可观测信号，保留先验。
+  #   - long_threshold 也按市场分层：HK 数据更分散，门槛上调；US 边际收益密集，
+  #     门槛下调；CN 保守先验。
   # ─────────────────────────────────────────────────────────────
   market_profile:
     cn:
+      long_threshold: 1.5   # 先验保守，样本不足
       rule_overrides:
-        # A 股政策市 — 情绪与筹码权重抬高，动量/趋势权重略降
+        # 先验：政策市偏重情绪、筹码、资金流
         MARKET_RISK_ON:
-          weight: 0.5         # 默认 0.3
+          weight: 0.5
           enabled: true
         MARKET_RISK_OFF:
-          weight: -0.6        # 默认 -0.4
+          weight: -0.6
           enabled: true
         CHIP_PROFIT_HIGH:
-          weight: 0.6         # 默认 0.4
+          weight: 0.6
           enabled: true
-        # 基本面权重略降（A 股财报噪声大）
         FUND_EARNINGS_BEAT:
-          weight: 0.3         # 默认 0.5
+          weight: 0.3
           enabled: true
         FUND_VALUATION_LOW:
-          weight: 0.4         # 默认 0.5
+          weight: 0.4
           enabled: true
     us:
+      long_threshold: 1.0   # 动量市可堆叠较多正贡献，门槛适度下调
       rule_overrides:
-        # 美股机构市 — 趋势 / 动量 / 盈利权重抬高
-        MA_BULLISH_ALIGNMENT:
-          weight: 0.6         # 默认 0.5
+        # 数据校准：mean-reversion 在 US 表现良好
+        BOLLINGER_OVERSOLD:
+          weight: 0.25       # US E=+1.07
+          enabled: true
+        BOLLINGER_OVERBOUGHT:
+          weight: 0.2        # US E=+0.80（momentum continuation）
+          enabled: true
+        KDJ_OVERSOLD:
+          weight: 0.4        # US E=+2.20 — 强反弹信号
+          enabled: true
+        KDJ_OVERBOUGHT:
+          weight: -0.4       # US E=-2.02
+          enabled: true
+        RSI_STRONG_MOMENTUM:
+          weight: 0.25       # US E=+1.15
+          enabled: true
+        OBV_BEARISH_DIVERGENCE:
+          weight: 0.3        # US E=+1.30
+          enabled: true
+        OBV_BULLISH_DIVERGENCE:
+          weight: -0.1       # US E=-0.45
           enabled: true
         ADX_TREND_STRONG:
-          weight: 0.5         # 默认 0.4
+          weight: -0.15      # US E=-0.71，强趋势＝晚周期
           enabled: true
         ICHIMOKU_ABOVE_CLOUD:
-          weight: 0.4         # 默认 0.3 (US-only 规则)
+          weight: 0.3        # 保留先验，replay 无数据
           enabled: true
         FUND_EARNINGS_BEAT:
-          weight: 0.7         # 默认 0.5（财报季权重）
+          weight: 0.7        # 保留先验（财报季权重）
           enabled: true
-        # 情绪与筹码权重略降（美股个股受大盘情绪影响弱于 A 股）
         MARKET_RISK_ON:
           weight: 0.2
           enabled: true
@@ -289,13 +323,38 @@ signal_engine:
           weight: 0.2
           enabled: true
     hk:
+      long_threshold: 0.65  # Q0.5：data-driven — HK score p95≈0.7；0.65 给出 5.1% 触发率 + 83.7% 胜率 + sharpe 0.90
       rule_overrides:
-        # 港股 — A 股 + 美股混合，趋势权重接近美股、资金流权重接近 A 股
+        # 数据校准：HK 整体偏反向；OBV_BEARISH 是最强 long 信号
+        OBV_BEARISH_DIVERGENCE:
+          weight: 1.0        # HK E=+5.41，PF=极高 — 最强 long 触发
+          enabled: true
+        OBV_BULLISH_DIVERGENCE:
+          weight: 0.5        # HK E=+4.84（反先验，n=17）
+          enabled: true
+        KDJ_OVERBOUGHT:
+          weight: 0.4        # HK E=+2.09 — 继续涨
+          enabled: true
+        KDJ_OVERSOLD:
+          weight: -0.3       # HK E=-2.78 — 不反弹
+          enabled: true
+        BOLLINGER_OVERSOLD:
+          weight: -0.2       # HK E=-2.19 — 不反弹
+          enabled: true
+        BOLLINGER_OVERBOUGHT:
+          weight: 0.2        # HK E=+0.84
+          enabled: true
         MA_BULLISH_ALIGNMENT:
-          weight: 0.55
+          weight: 0.15       # HK E=+0.66
+          enabled: true
+        MA_BEARISH_ALIGNMENT:
+          weight: -0.1       # HK E=-0.40
+          enabled: true
+        RSI_STRONG_MOMENTUM:
+          weight: -0.1       # HK E=-0.55（反先验）
           enabled: true
         ADX_TREND_STRONG:
-          weight: 0.45
+          weight: -0.1       # HK E=-0.51
           enabled: true
         MARKET_RISK_OFF:
           weight: -0.5

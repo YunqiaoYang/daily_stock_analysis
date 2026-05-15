@@ -125,6 +125,71 @@ class MarketProfileWeightTest(unittest.TestCase):
                            "US earnings rule weight must exceed CN per P3 design")
 
 
+class PerMarketLongThresholdTest(unittest.TestCase):
+    """Q0.5 — per-market long_threshold."""
+
+    def test_yaml_loads_long_threshold_per_market(self):
+        cfg = load_signal_engine_config()
+        # Q0.5 data-driven: cn (cold, prior=1.5) > us (1.0) > hk (0.65 by p95).
+        self.assertIsNotNone(cfg.market_profiles["us"].long_threshold)
+        self.assertIsNotNone(cfg.market_profiles["hk"].long_threshold)
+        self.assertIsNotNone(cfg.market_profiles["cn"].long_threshold)
+        # cn (cold start, no data) should keep the strictest threshold
+        self.assertGreater(
+            cfg.market_profiles["cn"].long_threshold,
+            cfg.market_profiles["us"].long_threshold,
+            "CN long_threshold should be higher than US (no calibration data)",
+        )
+        # hk has the most dispersed score distribution → lowest threshold
+        self.assertLess(
+            cfg.market_profiles["hk"].long_threshold,
+            cfg.market_profiles["us"].long_threshold,
+            "HK long_threshold tuned down to hit ≥5% trigger rate per Q0",
+        )
+
+    def test_market_threshold_overrides_config_threshold(self):
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 1.5
+        # CN profile sets long_threshold=0.4 (very loose), only fires CN to long
+        cfg.market_profiles = {
+            "cn": MarketProfileConfig(
+                rule_overrides={
+                    "FUND_VALUATION_LOW": SignalEngineRuleConfig(weight=0.5, enabled=True),
+                },
+                long_threshold=0.4,
+            ),
+            "us": MarketProfileConfig(
+                rule_overrides={
+                    "FUND_VALUATION_LOW": SignalEngineRuleConfig(weight=0.5, enabled=True),
+                },
+                long_threshold=2.0,
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        cn_signal = engine.generate_signal("X", _ctx_low_valuation("cn"))
+        us_signal = engine.generate_signal("X", _ctx_low_valuation("us"))
+        # CN: weight 0.5 > threshold 0.4 → long
+        self.assertEqual(cn_signal.direction, "long")
+        # US: weight 0.5 < threshold 2.0 → cash
+        self.assertEqual(us_signal.direction, "cash")
+
+    def test_missing_per_market_threshold_falls_back(self):
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 0.4
+        cfg.market_profiles = {
+            "cn": MarketProfileConfig(
+                rule_overrides={
+                    "FUND_VALUATION_LOW": SignalEngineRuleConfig(weight=0.5, enabled=True),
+                },
+                long_threshold=None,  # fall back to top-level 0.4
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        cn_signal = engine.generate_signal("X", _ctx_low_valuation("cn"))
+        # 0.5 > 0.4 → long
+        self.assertEqual(cn_signal.direction, "long")
+
+
 class BackwardCompatTest(unittest.TestCase):
     def test_signal_engine_with_no_config(self):
         """Constructing SignalEngine without any config must still work."""

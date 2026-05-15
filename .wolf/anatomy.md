@@ -1,11 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-14T19:33:32.687Z
-> Files: 534 tracked | Anatomy hits: 0 | Misses: 0
-
-## ../../../../tmp/
-
-- `p5_verdict.md` — ## Northstar enforcement verdict (final, Session 2026-05-15) (~217 tok)
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-14T22:00:00.428Z
+> Files: 515 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -114,8 +110,8 @@
 
 ## .pytest_cache/v/cache/
 
-- `lastfailed` (~280 tok)
-- `nodeids` (~5020 tok)
+- `lastfailed` (~2023 tok)
+- `nodeids` (~57874 tok)
 
 ## api/
 
@@ -530,10 +526,6 @@
 - `discord.py` — -*- coding: utf-8 -*- (~3479 tok)
 - `feishu_stream.py` — -*- coding: utf-8 -*- (~6414 tok)
 
-## data/
-
-- `stock_analysis.db-shm` (~8739 tok)
-
 ## data_provider/
 
 - `__init__.py` — -*- coding: utf-8 -*- (~620 tok)
@@ -582,6 +574,7 @@
 - `FUTU_API.md` — 富途 OpenAPI 功能文档 (~1822 tok)
 - `FUTU_UPGRADE.md` — 富途 API + 分析策略升级建议 (~2832 tok)
 - `image-extract-prompt.md` — Image Extract Prompt (Vision LLM) (~245 tok)
+- `IMPROVEMENT_PLAN.md` — DSA 改进计划 — 后 P0-P4 阶段 (~1371 tok)
 - `INDEX_EN.md` — English Documentation Index (~693 tok)
 - `LLM_CONFIG_GUIDE_EN.md` — LLM Configuration Guide (~6350 tok)
 - `LLM_CONFIG_GUIDE.md` — LLM (大模型) 配置指南 (~4082 tok)
@@ -590,6 +583,7 @@
 - `network-validation-boundaries.md` — 外部依赖与网络验证边界 (~1367 tok)
 - `openclaw-skill-integration.md` — openclaw Skill 集成指南 (~1219 tok)
 - `price-monitor-runbook.md` — 前端与价格监控运行说明 (~626 tok)
+- `Q0_weight_calibration.md` — Q0.4 — SignalEngine Rule Weight Calibration (~1070 tok)
 - `README_CHT.md` — 股票智能分析系統 (~2390 tok)
 - `README_EN.md` — AI Stock Analysis System (~3636 tok)
 - `report-contract.md` — 报告结构与消费方契约 (~2924 tok)
@@ -744,7 +738,6 @@
 - `report_20260310_0254.md` — 🎯 2026-03-10 决策仪表盘 (~7898 tok)
 - `report_20260310_0954.md` — 🎯 2026-03-10 决策仪表盘 (~3485 tok)
 - `report_20260310_2229.md` — 🎯 2026-03-10 决策仪表盘 (~8011 tok)
-- `report_20260310_2313.md` — 🎯 2026-03-10 决策仪表盘 (~8003 tok)
 
 ## reports/notifications/
 
@@ -755,36 +748,3 @@
 
 - `data_source.md` — ## 数据源有效性 (~161 tok)
 - `futu_assist.md` — 富途 OpenD 混合数据行情分析指导手册 (~1189 tok)
-
-## scripts/
-
-- `backtest_compare_v2.py` — 样本外回测对比工具 (T-022 Gate 1). (~13032 tok)
-- `replay_signal_engine.py` — 离线 SignalEngine 重放脚本 (P0.5 — DSA 信号质量重构). (~3653 tok)
-
-## src/
-
-- `analysis_config.py` — -*- coding: utf-8 -*- (~7094 tok)
-- `analyzer.py` — -*- coding: utf-8 -*- (~51889 tok)
-- `storage.py` — -*- coding: utf-8 -*- (~23208 tok)
-
-## src/services/
-
-- `fundamental_signal_service.py` — 基本面信号服务 — P2 (DSA 信号质量重构). (~1086 tok)
-- `news_signal_service.py` — 消息面信号服务 — P2 (DSA 信号质量重构). (~1559 tok)
-- `override_gate.py` — LLM override 降级 gate — DSA 信号质量重构 北极星 #3. (~2229 tok)
-- `position_sizer.py` — 仓位管理系统 — 凯利公式 + ATR 动态止损 (T-019). (~3636 tok)
-- `signal_engine.py` — 算法信号引擎 — Scorecard 规则模型替代 LLM 交易决策. (~5980 tok)
-
-## strategies/
-
-- `analysis_config.yaml` — 分析器配置文件 (~2705 tok)
-
-## tests/
-
-- `test_backtest_compare.py` — Tests for scripts/backtest_compare_v2.py (T-022 Gate 1). (~6481 tok)
-- `test_fundamental_news_signals.py` — P2 单元测试: FundamentalSignalService / NewsSignalService 及 SignalEngine 新规则. (~3002 tok)
-- `test_market_profile.py` — P3 单元测试: 市场分层规则权重 (market_profile). (~1773 tok)
-- `test_override_gate.py` — Northstar #3 tests: OverrideGate — LLM is demoted to explain-only when its (~2752 tok)
-- `test_portfolio_risk.py` — P4 单元测试: PositionSizer correlation matrix + VaR/CVaR. (~1281 tok)
-- `test_storage.py` — -*- coding: utf-8 -*- (~3978 tok)
-- `test_v1_legacy_isolation.py` — Northstar #4 enforcement: v1 keyword direction-accuracy must NOT enter (~1425 tok)
