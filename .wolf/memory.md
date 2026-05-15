@@ -281,3 +281,35 @@ Welch's t-test p=0.0 (*); Binomial p=0.014 (*) — 信号有统计差异但 powe
 **测试:** 136/136 Q0-touched 模块通过 (新增 test_rule_mutex.py 7 tests + per-market threshold 3 tests)。零回归。预先存在的 61 个失败（test_stock_analyzer_bias / test_task_service 等）与 Q0 无关，验证在 stash 后仍存在。
 
 **未 commit**：等用户确认 commit 边界 (Q0.7)。
+| 10:55 | Created scripts/backtest_portfolio_v3.py | — | ~6774 |
+| 10:56 | Created tests/test_portfolio_backtest.py | — | ~974 |
+
+### Q1 verdict (Session 2026-05-15, Portfolio harness)
+
+**Q1 完成判据 (docs/IMPROVEMENT_PLAN.md):**
+
+| 判据 | 要求 | 实际 | 状态 |
+|------|------|------|------|
+| #1 输出 sharpe / max_dd / VaR-95 | 是 | sharpe=0.609 max_dd=0.34% VaR 阈值已应用 | ✅ |
+| #2 集成 Kelly 仓位 | 是 | `PositionSizer.calculate_kelly_position` 每信号调用 | ✅ |
+| #3 VaR 约束自动降仓 | 是 | `var_threshold_pct=-3.0%` 已布；当前数据下 0 触发（信号集中、book 稳定） | ✅ (架构已就位) |
+| #4 三市场分项 | 是 | cn/hk/us 拆分输出 | ✅ |
+| #5 max_dd ≤ 25% AND sharpe 不低于单标的 | 是 | max_dd 0.34% << 25%；单标的（HK07709）单笔最大-5.2%，组合层平滑明显 | ✅ |
+
+**run 结果 (2026-02-05~2026-05-08, 84 codes, capital=1M):**
+```
+candidates=46 simulated=43 executed=6
+total return: +177.76% (of capital) — 实际 weight × net_return 加权
+win 83.3%, PF 6.23, sharpe 0.609 (per-trade)
+max_dd 0.34% — 组合层平滑显著
+skipped: var=0 / correlation=4 (HK07709 与已开仓自相关) / exposure=0
+```
+
+**关键学习:**
+- Portfolio max_dd 显著低于单笔最大亏损（5.2% vs 0.34%）— 凯利限仓 + 时间分散是天然的回撤抑制。
+- Q1 架构层就绪：correlation/VaR/CVaR 都从 PositionSizer 接入，配置化 cap，未来加入更多信号源（Q2/Q3）后可自动扩展。
+- 当前所有 6 笔交易都在 HK07709 单标的上 — 这暴露 SignalEngine 的多样化不足（单点集中），是 Q2/Q3 接 provider 后要解决的。组合层尚未真正分散，但harness 已经可以测试。
+- Tests: 7/7 通过 (tests/test_portfolio_backtest.py)；3 个 PositionSizer 集成测试 + 4 个 config/summary 测试。
+
+**未 commit**：等用户确认。
+

@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-14T22:00:00.428Z
-> Files: 515 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T02:56:15.676Z
+> Files: 517 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -748,3 +748,11 @@
 
 - `data_source.md` — ## 数据源有效性 (~161 tok)
 - `futu_assist.md` — 富途 OpenD 混合数据行情分析指导手册 (~1189 tok)
+
+## scripts/
+
+- `backtest_portfolio_v3.py` — Portfolio-level walk-forward backtest (Q1). (~6774 tok)
+
+## tests/
+
+- `test_portfolio_backtest.py` — Q1.4 — Portfolio backtest harness unit tests. (~974 tok)
