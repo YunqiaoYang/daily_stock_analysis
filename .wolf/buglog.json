@@ -496,6 +496,22 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-05-14T20:16:54.884Z"
+    },
+    {
+      "id": "bug-032",
+      "timestamp": "2026-05-15T03:22:23.382Z",
+      "error_message": "Significant refactor of ",
+      "file": "tests/test_fundamental_providers.py",
+      "root_cause": "4 lines replaced/restructured",
+      "fix": "Rewrote 21→31 lines (4 removed)",
+      "tags": [
+        "auto-detected",
+        "refactor",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-15T03:22:23.382Z"
     }
   ]
 }
