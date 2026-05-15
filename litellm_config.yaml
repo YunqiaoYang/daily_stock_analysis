@@ -13,14 +13,25 @@
 # ===================================
 
 model_list:
-  # --- MiniMax（主模型，复用现有 OpenAI-compatible Key/Base URL） ---
-  - model_name: minimax/MiniMax-M2.7
+  # --- senseaudio.cn 网关 / DeepSeek V4 Pro（OpenAI-compat 主模型） ---
+  # 2026-05-16 切换：从 MiniMax-M2.7 改为 senseaudio.cn → deepseek-v4-pro。
+  # senseaudio.cn 走 OpenAI 协议（POST /v1/chat/completions, Bearer），
+  # 因此 model 字段使用 openai/<model> 前缀；api_key/api_base 复用顶层环境变量。
+  - model_name: openai/deepseek-v4-pro
     litellm_params:
-      model: minimax/MiniMax-M2.7
+      model: openai/deepseek-v4-pro
       api_key: "os.environ/OPENAI_API_KEY"
       api_base: "os.environ/OPENAI_BASE_URL"
 
-  # --- DeepSeek 官方 API（第一 fallback） ---
+  # --- MiniMax M2.7（保留作为可手动切回的备选；默认不参与 fallback 链路） ---
+  # 如需回滚到 MiniMax，把 .env 的 LITELLM_MODEL / OPENAI_* 改回 MiniMax 配置即可。
+  # - model_name: minimax/MiniMax-M2.7
+  #   litellm_params:
+  #     model: minimax/MiniMax-M2.7
+  #     api_key: "os.environ/OPENAI_API_KEY"
+  #     api_base: "os.environ/OPENAI_BASE_URL"
+
+  # --- DeepSeek 官方 API（跨模型 fallback） ---
   - model_name: deepseek/deepseek-chat
     litellm_params:
       model: deepseek/deepseek-chat

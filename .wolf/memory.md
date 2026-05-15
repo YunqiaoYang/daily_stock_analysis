@@ -703,3 +703,17 @@ SignalEngine 在 HK 完胜 LLM。
 - Also tightened _build_fallback_sniper_points the same way as analysis_output.py _build_fallback_points: prefer atr_stop_loss; only fall back to support when support != ideal_buy.
 - New tests: tests/test_llm_failure.py (7 cases), tests/test_notification.py +2 cases (failure suppresses battle plan + WDC 358.47 collision; success keeps battle plan rendering).
 - P0 bundle: 154/154 pass. Full non-network: 2116 passed / 59 baseline failed.
+| 00:44 | Session end: 81 writes across 30 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 27 reads | ~213071 tok |
+| 01:25 | Edited litellm_config.yaml | expanded (+11 lines) | ~286 |
+
+## 2026-05-16 — LLM switch: MiniMax → senseaudio.cn / deepseek-v4-pro
+- 切换路径：senseaudio.cn 是 OpenAI-compat 中转（POST /v1/chat/completions, Bearer）。
+- .env（本地，gitignored）：
+  - `OPENAI_BASE_URL=https://api.senseaudio.cn/v1`
+  - `OPENAI_API_KEY=sk-9mqv52JpO...` (本地保密)
+  - `OPENAI_MODEL=deepseek-v4-pro` (不要带 openai/ 前缀；config.py 自动加，image_stock_extractor.py 字面拼接，否则会出现 openai/openai/... 双前缀)
+  - `LITELLM_MODEL=openai/deepseek-v4-pro`
+- litellm_config.yaml：新加 model_name `openai/deepseek-v4-pro` → 路由到 senseaudio.cn；旧 minimax/MiniMax-M2.7 注释保留以便一键回滚；DeepSeek 仍作 fallback。
+- 验证：直接 curl gateway 返回 SMOKE_OK；litellm.completion(model='openai/deepseek-v4-pro', ...) 返回 LITELLM_OK；通过项目 get_config() 推导后 litellm.completion 返回 PROJECT_OK。
+- 备份：旧 .env 留在 .env.bak.20260516（本地，未提交）。
+- 注意：原 ANTHROPIC_* 配置中 API_TIMEOUT_MS=3000000 在本项目无效——LLM 超时由 src/analyzer.py 硬编码 120s 控制；若需调大请直接改 analyzer.py。
