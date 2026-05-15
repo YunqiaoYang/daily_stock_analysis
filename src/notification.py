@@ -559,6 +559,433 @@ class NotificationService(
         return text.strip()
 
     @staticmethod
+    def _format_enhanced_indicators_block(
+        enhanced: Dict[str, Any],
+        report_language: str,
+    ) -> List[str]:
+        """Render MACD / RSI / ADX / OBV / Ichimoku / ATR from
+        `dashboard.data_perspective.enhanced_indicators`.
+
+        Returns markdown lines (empty list when there is nothing to render).
+        Section heading is added by the caller so it stays consistent with
+        the surrounding dashboard structure.
+        """
+        if not isinstance(enhanced, dict) or not enhanced:
+            return []
+        lines: List[str] = []
+
+        # MACD + RSI
+        macd_rsi = enhanced.get("macd_rsi") if isinstance(enhanced.get("macd_rsi"), dict) else {}
+        macd_lines: List[str] = []
+        if macd_rsi:
+            dif = macd_rsi.get("dif")
+            dea = macd_rsi.get("dea")
+            bar = macd_rsi.get("bar")
+            macd_status = macd_rsi.get("macd_status")
+            if any(v not in (None, "") for v in (dif, dea, bar)):
+                macd_lines.append(
+                    f"**📈 MACD**: DIF={dif} | DEA={dea} | BAR={bar}"
+                    + (f" | {macd_status}" if macd_status else "")
+                )
+            rsi_status = macd_rsi.get("rsi_status")
+            rsi_vals = [
+                ("RSI(6)", macd_rsi.get("rsi_6")),
+                ("RSI(12)", macd_rsi.get("rsi_12")),
+                ("RSI(24)", macd_rsi.get("rsi_24")),
+            ]
+            rsi_render = " | ".join(
+                f"{label} {val}" for label, val in rsi_vals if val not in (None, "")
+            )
+            if rsi_render or rsi_status:
+                rsi_line = "**📊 RSI**: "
+                if rsi_render:
+                    rsi_line += rsi_render
+                if rsi_status:
+                    rsi_line += (" | " if rsi_render else "") + str(rsi_status)
+                macd_lines.append(rsi_line)
+        lines.extend(macd_lines)
+
+        # ADX
+        adx = enhanced.get("adx") if isinstance(enhanced.get("adx"), dict) else {}
+        if adx:
+            value = adx.get("value")
+            regime = adx.get("regime")
+            di_plus = adx.get("di_plus")
+            di_minus = adx.get("di_minus")
+            signal = adx.get("signal")
+            if value not in (None, ""):
+                parts = [f"ADX={value}"]
+                if regime:
+                    parts.append(f"regime={regime}")
+                if di_plus not in (None, ""):
+                    parts.append(f"+DI={di_plus}")
+                if di_minus not in (None, ""):
+                    parts.append(f"-DI={di_minus}")
+                line = "**🎯 ADX**: " + " | ".join(parts)
+                if signal:
+                    line += f"  \n    {signal}"
+                lines.append(line)
+
+        # OBV
+        obv = enhanced.get("obv") if isinstance(enhanced.get("obv"), dict) else {}
+        if obv:
+            div = obv.get("divergence")
+            sig = obv.get("signal")
+            if div or sig:
+                lines.append(
+                    f"**📉 OBV**: divergence={div or 'none'}"
+                    + (f" | {sig}" if sig else "")
+                )
+
+        # Ichimoku (US-style; cloud may be zero when not yet computed)
+        ichi = enhanced.get("ichimoku") if isinstance(enhanced.get("ichimoku"), dict) else {}
+        if ichi and (ichi.get("tenkan") or ichi.get("kijun") or ichi.get("cloud_top")):
+            tenkan = ichi.get("tenkan")
+            kijun = ichi.get("kijun")
+            top = ichi.get("cloud_top")
+            bot = ichi.get("cloud_bottom")
+            sig = ichi.get("signal")
+            parts = []
+            if tenkan not in (None, ""):
+                parts.append(f"Tenkan={tenkan}")
+            if kijun not in (None, ""):
+                parts.append(f"Kijun={kijun}")
+            # Skip the cloud range entirely when both bounds are zero — it's
+            # the "数据不足" sentinel and prints as Cloud=[0.0, 0.0].
+            if (top not in (None, 0, 0.0)) or (bot not in (None, 0, 0.0)):
+                parts.append(f"Cloud=[{bot}, {top}]")
+            line = "**☁️ Ichimoku**: " + " | ".join(parts)
+            if sig:
+                line += f" | {sig}"
+            lines.append(line)
+
+        # ATR
+        atr = enhanced.get("atr") if isinstance(enhanced.get("atr"), dict) else {}
+        if atr:
+            atr_val = atr.get("atr")
+            ratio = atr.get("ratio")
+            if atr_val not in (None, "") or ratio not in (None, ""):
+                lines.append(
+                    f"**🌡️ ATR**: {atr_val}"
+                    + (f" (波动率比 {ratio}%)" if ratio not in (None, "") else "")
+                )
+
+        return lines
+
+    @staticmethod
+    def _format_chan_theory_block(
+        chan: Dict[str, Any],
+        report_language: str,
+    ) -> List[str]:
+        """Render Chan theory output from `dashboard.data_perspective.chan_theory`.
+
+        Skips entirely when there is no signal to show beyond defaults.
+        """
+        if not isinstance(chan, dict) or not chan:
+            return []
+        trend_status = chan.get("trend_status")
+        current_position = chan.get("current_position")
+        hub_count = chan.get("hub_count")
+        divergence_count = chan.get("divergence_count")
+        buy_signals = chan.get("buy_signals") or []
+        sell_signals = chan.get("sell_signals") or []
+
+        # Skip when literally nothing is interesting
+        meaningful = (
+            (trend_status and trend_status != "unknown")
+            or (hub_count and hub_count > 0)
+            or (divergence_count and divergence_count > 0)
+            or buy_signals
+            or sell_signals
+        )
+        if not meaningful:
+            return []
+
+        lines = []
+        summary_parts = []
+        if trend_status:
+            summary_parts.append(f"趋势={trend_status}")
+        if current_position:
+            summary_parts.append(f"位置={current_position}")
+        if hub_count is not None:
+            summary_parts.append(f"中枢数={hub_count}")
+        if divergence_count is not None:
+            summary_parts.append(f"背驰数={divergence_count}")
+        if summary_parts:
+            lines.append("**🌀 缠论**: " + " | ".join(summary_parts))
+        if buy_signals:
+            lines.append("- 买点信号:")
+            for item in buy_signals[:4]:
+                lines.append(f"  - {item}")
+        if sell_signals:
+            lines.append("- 卖点信号:")
+            for item in sell_signals[:4]:
+                lines.append(f"  - {item}")
+        return lines
+
+    @staticmethod
+    def _format_algorithm_signal_block(
+        result: AnalysisResult,
+        report_language: str,
+    ) -> List[str]:
+        """Render the SignalEngine algorithm signal (Q0/P1 — M5/M6 authority)."""
+        algo = getattr(result, "algorithm_signal", None)
+        if not isinstance(algo, dict) or not algo:
+            return []
+        direction = algo.get("direction") or "cash"
+        entry = algo.get("entry_price")
+        stop = algo.get("stop_loss")
+        tp = algo.get("take_profit")
+        conf = algo.get("confidence")
+        rules = algo.get("triggered_rules") or []
+        signal_source = algo.get("signal_source") or "algorithm"
+
+        direction_emoji = {
+            "long": "🟢",
+            "cash": "⚪",
+            "short": "🔴",
+        }.get(direction.lower(), "⚪")
+        header = (
+            f"**{direction_emoji} 算法方向**: {direction}"
+            + (f" | confidence={conf:.2f}" if isinstance(conf, (int, float)) else "")
+            + f" | source={signal_source}"
+        )
+        lines = [header]
+        if any(v not in (None, "") for v in (entry, stop, tp)):
+            entry_str = entry if entry not in (None, "") else "—"
+            stop_str = stop if stop not in (None, "") else "—"
+            tp_str = tp if tp not in (None, "") else "—"
+            lines.append(f"- 算法价位: entry={entry_str} | stop_loss={stop_str} | take_profit={tp_str}")
+        if rules:
+            lines.append(f"- 触发规则 ({len(rules)} 条):")
+            for r in rules[:8]:
+                if isinstance(r, dict):
+                    name = r.get("name") or "?"
+                    category = r.get("category") or "?"
+                    evidence = r.get("evidence") or ""
+                    if evidence:
+                        lines.append(f"  - `{name}` ({category}) — {evidence}")
+                    else:
+                        lines.append(f"  - `{name}` ({category})")
+                else:
+                    lines.append(f"  - `{r}`")
+
+        override = getattr(result, "signal_override", None)
+        if isinstance(override, dict) and override:
+            reason = override.get("reason") or ""
+            divergence = override.get("divergence_pct")
+            lines.append(
+                "- ⚠️ LLM override 请求: " + str(reason or "(no reason)")
+                + (f" | 偏离 {divergence}%" if divergence not in (None, "") else "")
+            )
+        return lines
+
+    @staticmethod
+    def _format_market_sentiment_block(
+        dashboard: Dict[str, Any],
+        result: AnalysisResult,
+    ) -> List[str]:
+        """Render market sentiment thermometer + sector sentiment when present.
+
+        Looks at `dashboard.market_sentiment`, falls back to result.market_sentiment
+        when only the string snapshot is available.
+        """
+        if not isinstance(dashboard, dict):
+            dashboard = {}
+        snap = dashboard.get("market_sentiment")
+        if not isinstance(snap, dict):
+            snap = {}
+        temperature = snap.get("temperature") or snap.get("regime")
+        score = snap.get("score") or snap.get("composite_score")
+        pct_1y = snap.get("percentile_1y") or snap.get("rolling_1y_pct")
+        pct_3y = snap.get("percentile_3y") or snap.get("rolling_3y_pct")
+        components = snap.get("components") if isinstance(snap.get("components"), dict) else {}
+        sector = snap.get("sector_sentiment") if isinstance(snap.get("sector_sentiment"), dict) else {}
+
+        lines: List[str] = []
+        if temperature or score is not None:
+            temp_emoji = {
+                "risk_on": "🔥",
+                "risk_off": "🥶",
+                "neutral": "🌤️",
+            }.get(str(temperature).lower(), "🌡️")
+            parts = []
+            if temperature:
+                parts.append(f"温度={temperature}")
+            if score is not None:
+                parts.append(f"score={score}")
+            if pct_1y is not None:
+                parts.append(f"1y分位={pct_1y}")
+            if pct_3y is not None:
+                parts.append(f"3y分位={pct_3y}")
+            lines.append(f"**{temp_emoji} 市场情绪**: " + " | ".join(parts))
+        if components:
+            component_render = " | ".join(
+                f"{k}={v}" for k, v in components.items() if v not in (None, "")
+            )
+            if component_render:
+                lines.append(f"- 子项: {component_render}")
+        if sector:
+            sector_name = sector.get("sector_name") or sector.get("name") or ""
+            sector_strength = sector.get("strength") or sector.get("score")
+            sector_signal = sector.get("signal") or sector.get("momentum")
+            sector_parts = []
+            if sector_name:
+                sector_parts.append(f"板块={sector_name}")
+            if sector_strength is not None:
+                sector_parts.append(f"强度={sector_strength}")
+            if sector_signal:
+                sector_parts.append(f"信号={sector_signal}")
+            if sector_parts:
+                lines.append("- 板块: " + " | ".join(sector_parts))
+
+        # Plain-text fallback only when no structured snapshot exists
+        if not lines:
+            text = getattr(result, "market_sentiment", "") or ""
+            if text and text.strip() and text != "待补充":
+                lines.append(f"**🌡️ 市场情绪**: {text}")
+        return lines
+
+    @staticmethod
+    def _format_fundamental_signal_block(
+        dashboard: Dict[str, Any],
+        result: AnalysisResult,
+    ) -> List[str]:
+        """Render Q2 FundamentalSignal: PE/PB/ROE/quality/valuation_zscore."""
+        if not isinstance(dashboard, dict):
+            dashboard = {}
+        fund = dashboard.get("fundamental_signal")
+        if not isinstance(fund, dict):
+            fund = {}
+        valuation_z = fund.get("valuation_zscore")
+        earnings = fund.get("earnings_surprise")
+        revision = fund.get("revision_momentum")
+        quality = fund.get("quality_score")
+        raw_pe = fund.get("raw_pe") or fund.get("pe")
+        raw_pb = fund.get("raw_pb") or fund.get("pb")
+        raw_roe = fund.get("raw_roe") or fund.get("roe")
+        source_notes = fund.get("source_notes")
+
+        if all(
+            v in (None, "") for v in (valuation_z, earnings, revision, quality, raw_pe, raw_pb, raw_roe)
+        ):
+            # Plain-text fallback when no structured fundamentals exist
+            text = getattr(result, "fundamental_analysis", "") or ""
+            if text and text.strip() and text != "待补充":
+                return [f"**🧮 基本面**: {text}"]
+            return []
+
+        lines = []
+        header_parts = []
+        if raw_pe not in (None, ""):
+            header_parts.append(f"PE={raw_pe}")
+        if raw_pb not in (None, ""):
+            header_parts.append(f"PB={raw_pb}")
+        if raw_roe not in (None, ""):
+            try:
+                roe_pct = float(raw_roe) * 100 if abs(float(raw_roe)) < 1.5 else float(raw_roe)
+                header_parts.append(f"ROE={roe_pct:.1f}%")
+            except (TypeError, ValueError):
+                header_parts.append(f"ROE={raw_roe}")
+        if header_parts:
+            lines.append("**🧮 基本面 (Fundamental)**: " + " | ".join(header_parts))
+        signal_parts = []
+        if valuation_z is not None:
+            signal_parts.append(f"估值z={valuation_z}")
+        if earnings is not None:
+            signal_parts.append(f"EPS surprise={earnings}%")
+        if revision is not None:
+            signal_parts.append(f"营收增长={revision}%")
+        if quality is not None:
+            signal_parts.append(f"质量分={quality}")
+        if signal_parts:
+            lines.append("- " + " | ".join(signal_parts))
+        if source_notes:
+            lines.append(f"- 数据源: `{source_notes}`")
+        return lines
+
+    @staticmethod
+    def _format_key_points_block(
+        result: AnalysisResult,
+        report_language: str,
+    ) -> List[str]:
+        """Render result.key_points + short/medium-term outlooks when present."""
+        lines: List[str] = []
+        key_points_raw = getattr(result, "key_points", "") or ""
+        if key_points_raw.strip() and key_points_raw.strip() != "待补充":
+            # Split on common delimiters: "\n", ";", "；", "•"
+            items = [
+                s.strip().lstrip("-•").strip()
+                for s in key_points_raw.replace("；", ";").replace("•", "\n").split("\n")
+                if s.strip()
+            ]
+            if len(items) <= 1 and ";" in key_points_raw:
+                items = [s.strip() for s in key_points_raw.split(";") if s.strip()]
+            if items:
+                lines.append("**✨ 关键看点**:")
+                for item in items[:6]:
+                    lines.append(f"- {item}")
+        short_out = getattr(result, "short_term_outlook", "") or ""
+        medium_out = getattr(result, "medium_term_outlook", "") or ""
+        if short_out.strip() and short_out.strip() != "待补充":
+            lines.append(f"- 🕐 短期 (1-3 日): {short_out.strip()}")
+        if medium_out.strip() and medium_out.strip() != "待补充":
+            lines.append(f"- 🗓️ 中期 (1-2 周): {medium_out.strip()}")
+        return lines
+
+    @staticmethod
+    def _format_risk_management_block(
+        dashboard: Dict[str, Any],
+    ) -> List[str]:
+        """Render LLM-provided risk_management / entry_signals / exit_signals /
+        avoid_signals from the dashboard root.
+        """
+        if not isinstance(dashboard, dict) or not dashboard:
+            return []
+        risk = dashboard.get("risk_management")
+        entry = dashboard.get("entry_signals")
+        exit_ = dashboard.get("exit_signals")
+        avoid = dashboard.get("avoid_signals")
+        lines: List[str] = []
+        if isinstance(risk, dict) and risk:
+            simple_pairs = []
+            nested_blocks = []
+            for k, v in risk.items():
+                if v in (None, ""):
+                    continue
+                if isinstance(v, dict):
+                    inner = " · ".join(
+                        f"{ik}={iv}" for ik, iv in v.items() if iv not in (None, "")
+                    )
+                    if inner:
+                        nested_blocks.append(f"  - {k}: {inner}")
+                else:
+                    simple_pairs.append(f"{k}: {v}")
+            if simple_pairs:
+                lines.append("**🛡️ 风险管理**: " + " | ".join(simple_pairs))
+                lines.extend(nested_blocks)
+            elif nested_blocks:
+                lines.append("**🛡️ 风险管理**:")
+                lines.extend(nested_blocks)
+        if isinstance(entry, dict) and entry:
+            lines.append("**🎯 LLM 入场信号**:")
+            for name, payload in entry.items():
+                if isinstance(payload, dict):
+                    snippet = " | ".join(f"{k}={v}" for k, v in payload.items() if v not in (None, ""))
+                    lines.append(f"- {name}: {snippet}")
+                else:
+                    lines.append(f"- {name}: {payload}")
+        if isinstance(exit_, dict) and exit_:
+            snippet = " | ".join(f"{k}={v}" for k, v in exit_.items() if v not in (None, ""))
+            if snippet:
+                lines.append(f"**🚪 LLM 出场信号**: {snippet}")
+        if isinstance(avoid, list) and avoid:
+            lines.append("**🚫 应避免**:")
+            for item in avoid[:6]:
+                lines.append(f"- {item}")
+        return lines
+
+    @staticmethod
     def _build_default_position_advice(result: AnalysisResult, report_language: str) -> Dict[str, str]:
         if report_language == "en":
             if getattr(result, "decision_type", "") == "buy":
@@ -1537,7 +1964,57 @@ class NotificationService(
                             f"{chip_data.get('concentration', 'N/A')} {chip_health}",
                             "",
                         ])
-                
+
+                    # 增强技术指标 (MACD / RSI / ADX / OBV / Ichimoku / ATR)
+                    enhanced = data_persp.get('enhanced_indicators', {}) if data_persp else {}
+                    enhanced_lines = self._format_enhanced_indicators_block(enhanced, report_language)
+                    if enhanced_lines:
+                        heading = "Enhanced Indicators" if report_language == "en" else "增强指标"
+                        report_lines.append(f"#### 🧪 {heading}")
+                        report_lines.append("")
+                        report_lines.extend(enhanced_lines)
+                        report_lines.append("")
+
+                    # 缠论
+                    chan = data_persp.get('chan_theory', {}) if data_persp else {}
+                    chan_lines = self._format_chan_theory_block(chan, report_language)
+                    if chan_lines:
+                        chan_heading = "Chan Theory" if report_language == "en" else "缠论分析"
+                        report_lines.append(f"#### 🌀 {chan_heading}")
+                        report_lines.append("")
+                        report_lines.extend(chan_lines)
+                        report_lines.append("")
+
+                # ========== 算法信号 + 市场情绪 + 基本面 + 关键看点 + 风险管理 ==========
+                # 这些块从结构化 dashboard 数据渲染，独立于 data_perspective 是否存在。
+                algo_lines = self._format_algorithm_signal_block(result, report_language)
+                sentiment_lines = self._format_market_sentiment_block(dashboard, result)
+                fundamental_lines = self._format_fundamental_signal_block(dashboard, result)
+                key_points_lines = self._format_key_points_block(result, report_language)
+                risk_mgmt_lines = self._format_risk_management_block(dashboard)
+
+                if algo_lines or sentiment_lines or fundamental_lines or key_points_lines or risk_mgmt_lines:
+                    quant_heading = "Quant Signals" if report_language == "en" else "量化信号与情境"
+                    report_lines.extend([
+                        f"### 🤖 {quant_heading}",
+                        "",
+                    ])
+                    if algo_lines:
+                        report_lines.extend(algo_lines)
+                        report_lines.append("")
+                    if sentiment_lines:
+                        report_lines.extend(sentiment_lines)
+                        report_lines.append("")
+                    if fundamental_lines:
+                        report_lines.extend(fundamental_lines)
+                        report_lines.append("")
+                    if key_points_lines:
+                        report_lines.extend(key_points_lines)
+                        report_lines.append("")
+                    if risk_mgmt_lines:
+                        report_lines.extend(risk_mgmt_lines)
+                        report_lines.append("")
+
                 # ========== 作战计划 ==========
                 battle = dashboard.get('battle_plan', {}) if dashboard else {}
                 sniper = battle.get('sniper_points', {}) if battle else {}

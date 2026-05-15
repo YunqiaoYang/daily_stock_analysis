@@ -508,3 +508,35 @@ SignalEngine 在 HK 完胜 LLM。
 
 **测试**: 180/180 后端 + dsa-web build 通过；前端测试与 baseline 一致 (380/405 — 23 个失败是 pre-existing，未引入新失败)。
 
+| 15:06 | Session end: 59 writes across 28 files (signal_rule_diagnostics.py, test_rule_mutex.py, signal_engine.py, Q0_weight_calibration.md, analysis_config.yaml) | 47 reads | ~185885 tok |
+| 21:28 | Edited src/notification.py | modified _format_enhanced_indicators_block() | ~4824 |
+| 21:28 | Edited src/notification.py | expanded (+50 lines) | ~970 |
+| 21:30 | Created tests/test_report_render_sections.py | — | ~2943 |
+| 21:31 | Edited src/notification.py | modified items() | ~239 |
+| 21:31 | Edited src/notification.py | added 1 condition(s) | ~306 |
+
+### Report render expansion (Session 2026-05-15)
+
+用户反馈：原 report 太简略，分析数据浪费。审计样本 `reports/report_20260515_2110.md` 发现 LLM 计算的丰富数据（MACD/RSI/ADX/OBV/Ichimoku/ATR/缠论 + risk_management/entry_signals/exit_signals/avoid_signals + algorithm_signal/market_sentiment/fundamental_signal/key_points）大部分被 markdown 渲染器丢弃。
+
+**新增 7 个 render 助手**（src/notification.py `NotificationService`）：
+- `_format_enhanced_indicators_block`: MACD/RSI/ADX/OBV/Ichimoku/ATR
+- `_format_chan_theory_block`: 缠论中枢/趋势/买卖信号
+- `_format_algorithm_signal_block`: SignalEngine direction/confidence/entry/stop/take_profit/triggered_rules + override
+- `_format_market_sentiment_block`: T-018 温度计/components/板块情绪 + 文本 fallback
+- `_format_fundamental_signal_block`: Q2 PE/PB/ROE/valuation_z/earnings_surprise/quality_score + 文本 fallback
+- `_format_key_points_block`: result.key_points + short/medium_term_outlook
+- `_format_risk_management_block`: risk_management + entry_signals + exit_signals + avoid_signals（嵌套 dict 用 · 展开）
+
+**在 generate_dashboard_report 注入两个新段**:
+- `#### 🧪 增强指标` (data_perspective 之内): MACD/RSI/ADX/OBV/Ichimoku/ATR
+- `### 🤖 量化信号与情境`: 算法信号 + 市场情绪 + 基本面 + 关键看点 + 风险管理
+
+**复跑结果** (2026-05-15, 22 stocks):
+- 原版报告: 1489 行 / 2110 时刻 ORCL section 只显示 EMA/SMA/VWAP/支撑/压力/量比/筹码
+- 新版: **2167 行 (+45.5%)**, ORCL 增加 MACD=2.45/0.49/3.92, RSI=57.8 中性偏强, ADX=15.2 ranging, ATR=7.96, +风险管理 (primary_stop=181.15, ATR×1.5 止损)
+- LUNL 增加 LLM 入场点 ($28.5-$31.4), LLM 出场 (止损位 $23.70), 应避免 (RSI>80 追入等)
+
+**测试**: 21 个新 unit test 全过 (helpers happy-path + empty + 部分输入 + 文本 fallback); 201/201 累计 Q0-Q4+RX backend regression。
+
+**保留 backward-compat**: 所有新块只在数据存在时渲染；空数据时短路返回 [], 不影响原版输出顺序与字段。

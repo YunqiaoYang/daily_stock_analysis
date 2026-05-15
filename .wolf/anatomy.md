@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T07:05:02.606Z
-> Files: 532 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T13:31:46.258Z
+> Files: 517 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -112,7 +112,7 @@
 ## .pytest_cache/v/cache/
 
 - `lastfailed` (~2023 tok)
-- `nodeids` (~57874 tok)
+- `nodeids` (~58975 tok)
 
 ## api/
 
@@ -412,7 +412,7 @@
 
 ## apps/dsa-web/src/pages/
 
-- `BacktestPage.tsx` — BACKTEST_INPUT_CLASS (~6903 tok)
+- `BacktestPage.tsx` — BACKTEST_INPUT_CLASS — uses useEffect, useState, useCallback (~6903 tok)
 - `ChatPage.tsx` — QUICK_QUESTIONS (~11534 tok)
 - `HomePage.tsx` — HomePage (~7097 tok)
 - `LoginPage.tsx` — LoginPage — renders form — uses useNavigate, useEffect, useSearchParams, useState (~3415 tok)
@@ -738,7 +738,6 @@
 - `report_20260306_1531.md` — 🎯 2026-03-06 决策仪表盘 (~2180 tok)
 - `report_20260310_0254.md` — 🎯 2026-03-10 决策仪表盘 (~7898 tok)
 - `report_20260310_0954.md` — 🎯 2026-03-10 决策仪表盘 (~3485 tok)
-- `report_20260310_2229.md` — 🎯 2026-03-10 决策仪表盘 (~8011 tok)
 
 ## reports/notifications/
 
@@ -750,36 +749,10 @@
 - `data_source.md` — ## 数据源有效性 (~161 tok)
 - `futu_assist.md` — 富途 OpenD 混合数据行情分析指导手册 (~1189 tok)
 
-## scripts/
-
-- `backtest_portfolio_v3.py` — Portfolio-level walk-forward backtest (Q1). (~6774 tok)
-- `config_audit.py` — Q4.3 — Config drift audit. (~2041 tok)
-- `daily_backtest_persistence.py` — Q3.2 — Daily backtest persistence job. (~850 tok)
-- `fundamental_smoke_test.py` — Q2.5 — Fundamental provider smoke test (live network). (~2201 tok)
-- `metrics_dashboard.py` — Q3.3 / Q3.4 — System health metrics + staleness gate. (~2490 tok)
-
 ## src/
 
-- `notification.py` — -*- coding: utf-8 -*- (~29318 tok)
-
-## src/repositories/
-
-- `backtest_repo.py` — Backtest repository. (~4075 tok)
-
-## src/services/
-
-- `backtest_persistence_service.py` — Q3.1 — Persist v2 backtest evaluations into the BacktestResult / (~3894 tok)
-- `fundamental_history.py` — Q2.4 — FundamentalHistoryStore for valuation_zscore. (~1702 tok)
-- `fundamental_providers.py` — Q2 — FundamentalProvider implementations. (~3828 tok)
-- `news_providers.py` — Q2.6 — NewsProvider Protocol + placeholder impl. (~521 tok)
-
-## strategies/
-
-- `analysis_config.yaml` — 分析器配置文件 (~3615 tok)
+- `notification.py` — -*- coding: utf-8 -*- (~35215 tok)
 
 ## tests/
 
-- `test_backtest_persistence.py` — Q3.* — BacktestPersistenceService + Kelly input adapter tests. (~1892 tok)
-- `test_fundamental_providers.py` — Q2.* — FundamentalProvider + History store + News stub tests. (~3268 tok)
-- `test_notification_metrics.py` — Q4.4 — Notification per-channel metrics tests. (~828 tok)
-- `test_portfolio_backtest.py` — Q1.4 — Portfolio backtest harness unit tests. (~974 tok)
+- `test_report_render_sections.py` — Tests for the new report render sections introduced after the audit. (~2943 tok)

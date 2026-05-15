@@ -560,6 +560,22 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-05-15T07:04:48.596Z"
+    },
+    {
+      "id": "bug-036",
+      "timestamp": "2026-05-15T13:31:38.732Z",
+      "error_message": "Significant refactor of ",
+      "file": "src/notification.py",
+      "root_cause": "3 lines replaced/restructured",
+      "fix": "Rewrote 4→20 lines (3 removed) | Also: # Ichimoku (US-style, may be all zeros when not ap; lines.append(",
+      "tags": [
+        "auto-detected",
+        "refactor",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 2,
+      "last_seen": "2026-05-15T13:31:46.269Z"
     }
   ]
 }
