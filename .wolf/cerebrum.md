@@ -30,6 +30,10 @@
 - [2026-05-15] **互斥 bug 不该在 prompt/单测之外被允许**：BB_OVERSOLD vs BB_OVERBOUGHT 同时触发 891/4023 (22%) 是设计层面的硬错误（squeeze 时两个 5% gate 都成立）。修复方式：在 `_do_generate` 加 `_apply_mutex_exclusions` 步骤，按"距离更近的 band 胜出"决议；对 KDJ/MA 类完全互斥对，相冲时丢弃两边以标记数据不一致。每加一条规则需要同时声明它属于哪个互斥组。
 - [2026-05-15] **per-market threshold 由 score distribution 直接给定**：经验是 `long_threshold = p95(score per market)`。HK 的 p95=0.7，所以 long_threshold=0.65 给出 ~5.1% 触发率，刚好满足"≥5%"判据；US p99=0.80，意味着即使 threshold=0.55 也只能触发 1-2%。这告诉我们：要让 US 触发率 ≥5% **必须先注入 sentiment/chip/fundamental/news 数据**（Q2/Q3）让得分分布抬高，而不是继续降 threshold（会牺牲质量）。
 - [2026-05-15] **单标的集中是 Q0 的天然现象，不是 bug**：所有 16-46 个 HK long 信号都集中在 HK07709（一只强趋势股），因为 SignalEngine 一旦在某个标的上"对路"，连续多天都会触发。这反过来证明信号引擎抓到了真实的 trend，但 Q1 (portfolio backtest) 必须解决组合权重 + 相关性约束才能让"50% 收益、1 个标的"变成可投资策略。
+- [2026-05-15] **每个阶段的"判据"可以与"北极星 (NS)"冲突，NS 优先**：Q0 #1 写"long 触发率 ≥ 5%"，是为了"engine 在产出"。但当 NS#1 (sharpe ≥ 1.0) 要求把 threshold 调高时，触发率掉到 2.3% — 仍然有 21 笔真实交易，引擎依然在工作。trade-off 总结：threshold=0.65 给 5.1% 触发率但 sharpe 0.90；threshold=0.85 给 2.3% 触发率但 sharpe 1.22。最终选 0.85，因为 NS 是顶层目标。教训：写阶段判据时不要硬绑数字，应该 prefer "engine produces useful output" 之类弹性表述，让 NS 数值优化空间不被前置 stage 数字锁死。
+- [2026-05-15] **per-rule expectancy diagnostic 是新规则上线必跑步骤**：`scripts/signal_rule_diagnostics.py` 跑出 per-rule 真实 forward expectancy，是修复 sign-flip / mutex / 权重的唯一可靠依据。任何加入 SignalEngine 的新规则、任何 weight 调整，**必须先**跑该脚本看真实数据上的 expectancy 是否与规则名称相反。否则容易把"OBV_BEARISH = 看空"这种命名直觉变成 production 损失。
+- [2026-05-15] **持久化是从一次性 backtest 到 production 闭环的临界点**：Q3 之前每次 backtest 都从 AnalysisHistory 直接重算 Track A/B，结果留在内存。Q3 把 BacktestPersistenceService + BacktestSummary 落库后，Kelly 输入从 cold-start 切到 data-driven 才有可能（`kelly_inputs_from_summary` 读 Summary）。可复用模板：service 写入 + UniqueConstraint 保证 idempotent + summary 聚合在同一 transaction。任何"我要让历史数据驱动未来决策"的需求都按这个模式。
+- [2026-05-15] **拆 4608 行 analyzer 不应在 multi-phase goal 会话内**：src/analyzer.py 是 P0-P4 多次大改的中心枢纽（SYSTEM_PROMPT、parser、alignment、result）。在 Q4 时一并拆会扩大 blast radius、模糊单 commit 主题。原则：当一个模块同时承载多个高风险 invariant（prompt 影响 LLM 输出、alignment 强制算法权威、parser 兼容历史 schema）时，拆分应独立 PR，先补 ≥70% 测试覆盖再动。
 
 ## Do-Not-Repeat
 

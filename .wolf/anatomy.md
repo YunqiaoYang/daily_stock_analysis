@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T03:48:32.403Z
-> Files: 530 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T03:56:40.711Z
+> Files: 531 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -768,6 +768,10 @@
 - `fundamental_history.py` — Q2.4 — FundamentalHistoryStore for valuation_zscore. (~1702 tok)
 - `fundamental_providers.py` — Q2 — FundamentalProvider implementations. (~3828 tok)
 - `news_providers.py` — Q2.6 — NewsProvider Protocol + placeholder impl. (~521 tok)
+
+## strategies/
+
+- `analysis_config.yaml` — 分析器配置文件 (~3615 tok)
 
 ## tests/
 

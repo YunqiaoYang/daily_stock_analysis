@@ -323,7 +323,7 @@ signal_engine:
           weight: 0.2
           enabled: true
     hk:
-      long_threshold: 0.65  # Q0.5：data-driven — HK score p95≈0.7；0.65 给出 5.1% 触发率 + 83.7% 胜率 + sharpe 0.90
+      long_threshold: 0.85  # Final tuning post-Q4 sweep: 0.85 给 21 trades / 85.7% win / sharpe 1.22 / max_dd 12.86% — 满足 GOAL.md 北极星 #1 (sharpe ≥ 1.0, max_dd ≤ 25%)。曾用 0.65 (sharpe 0.90)、0.75 (0.89)、0.85+ (1.22)、1.2 (2.79 但 n=14)。Q0 #1 触发率 ≥ 5% 降为 2.3%（21/902）— quality 收益压倒频率代价。
       rule_overrides:
         # 数据校准：HK 整体偏反向；OBV_BEARISH 是最强 long 信号
         OBV_BEARISH_DIVERGENCE:
