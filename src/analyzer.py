@@ -56,6 +56,7 @@ from src.services.signal_engine import (
     compute_position_size_shares,
     compute_rr_ratio,
     reconcile_stop_loss,
+    validate_levels,
 )
 
 logger = logging.getLogger(__name__)
@@ -1158,6 +1159,7 @@ def align_result_with_algorithm(
     algo_stop = algorithm_signal.get("stop_loss")
     algo_tp = algorithm_signal.get("take_profit")
     algo_confidence = algorithm_signal.get("confidence")
+    algo_breakout = algorithm_signal.get("breakout_price")
 
     override_entries: List[str] = []
     stop_conflict_alert: Optional[str] = None
@@ -1249,6 +1251,27 @@ def align_result_with_algorithm(
                                 f"algorithm take_profit={algo_tp}; using algorithm value"
                             )
                         updated_sp["take_profit"] = round(float(algo_tp), 2)
+
+                    # P0-4 — Stamp decoupled breakout_price + validate level coherence.
+                    if algo_breakout is not None:
+                        try:
+                            ab = float(algo_breakout)
+                            updated_sp["breakout_price"] = round(ab, 4) if ab > 0 else None
+                        except (TypeError, ValueError):
+                            updated_sp["breakout_price"] = None
+                    validation = validate_levels(
+                        entry_price=algo_entry if algo_entry is not None and algo_entry > 0 else None,
+                        stop_loss=updated_sp.get("stop_loss"),
+                        breakout_price=updated_sp.get("breakout_price"),
+                        take_profit=updated_sp.get("take_profit"),
+                    )
+                    if not validation["is_valid"]:
+                        updated_sp["level_violations"] = list(validation["violations"])
+                        # 借用 stop_conflict_alert 复用 fail-loud 路径，但区分原因。
+                        if stop_conflict_alert is None:
+                            stop_conflict_alert = "; ".join(validation["violations"])
+                        for v in validation["violations"]:
+                            override_entries.append(v)
 
                     # P0-3 — Compute R:R from the final reconciled levels and gate.
                     rr_entry = algo_entry if algo_entry is not None and algo_entry > 0 else None

@@ -633,3 +633,26 @@ SignalEngine 在 HK 完胜 LLM。
 - 前端：types/analysis.ts ReportStrategy 追加 5 个可选字段；utils/riskReward.ts 提供 computeRR / computePositionShares / classifyRrGate；ReportStrategy.tsx 在 sniper 网格下新增 R:R 面板（color-coded panel + ratio + warn/block badge）+ 账户规模输入实时算建议股数。
 - tests: signal_engine +7 R:R 单测；stop_loss_alignment +4 R:R 集成测；vitest riskReward +11 单测、ReportStrategy +4 panel 测试。
 - Verification: pytest signal_engine 29/29、stop_loss_alignment 8/8、algorithm_alignment 13/13；vitest 30/30；npm lint+build clean。
+| 23:27 | Edited src/services/signal_engine.py | added 1 condition(s) | ~1476 |
+| 23:28 | Edited src/services/signal_engine.py | modified _resolve_stop_loss() | ~690 |
+| 23:28 | Edited src/core/pnl_simulator.py | 11→13 lines | ~209 |
+| 23:28 | Edited src/services/signal_engine.py | 20→25 lines | ~286 |
+| 23:28 | Edited src/analyzer.py | 5→6 lines | ~93 |
+| 23:28 | Edited src/analyzer.py | 7→8 lines | ~56 |
+| 23:29 | Edited src/analyzer.py | modified except() | ~452 |
+| 23:29 | Edited tests/test_signal_engine.py | expanded (+7 lines) | ~136 |
+| 23:29 | Edited tests/test_signal_engine.py | modified test_compute_position_size_shares_returns_none_on_bad_inputs() | ~1330 |
+| 23:30 | Edited tests/test_stop_loss_alignment.py | modified test_alignment_stamps_breakout_price_from_algo_signal() | ~455 |
+
+## 2026-05-15 — P0-4 解耦止损 / 突破 / 目标
+- src/services/signal_engine.py 新增 4 个模块级算子（pure functions）:
+  - compute_atr_stop_loss(entry, atr, structural_low, ema21) — max of [entry-2×ATR, 结构位, EMA21]
+  - compute_breakout_price(swing_high, atr) — swing_high + 0.3×ATR
+  - compute_take_profit(entry, stop, atr, resistance) — min of [R:R≥2 target, entry+1.5×ATR, resistance]
+  - validate_levels(entry, stop, breakout, target) — 检查 breakout != stop / stop < entry / target > entry
+- SignalEngine._resolve_stop_loss 改用 compute_atr_stop_loss；新增 _resolve_breakout_price / _resolve_take_profit；_do_generate 一次性返回独立的 breakout_price 与 take_profit。
+- src/core/pnl_simulator.py TradeSignal 追加 breakout_price 可选字段（不删改既有字段）。
+- src/analyzer.py align_result_with_algorithm 写入 sniper_points.breakout_price，调用 validate_levels；违反时记入 sniper_points.level_violations + override_entries，并复用 stop_loss_conflict fail-loud 路径隐藏 battle_plan + 写 risk_alerts。
+- tests: signal_engine +14（atr_stop 4 + breakout 2 + take_profit 3 + validate_levels 5）；stop_loss_alignment +2（breakout stamping + breakout==stop fail loud）。
+- Verification: 72/72 targeted tests pass；full non-network 2106 passed/59 failed (baseline-equal)。
+- 未验证：report_20260515_2231.md 同批回归未跑（需真实 LLM 重运行）。

@@ -191,6 +191,10 @@ class SignalEngine:
 
         entry_price = self._resolve_entry(ctx)
         stop_loss = self._resolve_stop_loss(ctx, entry_price)
+        # P0-4 — Decoupled operators: breakout entry / target produced
+        # independently from entry/stop.
+        breakout_price = self._resolve_breakout_price(ctx)
+        take_profit = self._resolve_take_profit(ctx, entry_price, stop_loss)
 
         logger.info(
             "SignalEngine %s: score=%.2f dir=%s conf=%.2f rules=%d",
@@ -201,13 +205,14 @@ class SignalEngine:
             direction=direction,
             entry_price=entry_price,
             stop_loss=stop_loss,
-            take_profit=None,
+            take_profit=take_profit,
             signal_source="algorithm",
             confidence=confidence,
             triggered_rules=[
                 {"name": r.name, "category": r.category, "evidence": r.evidence}
                 for r in triggered
             ] if triggered else None,
+            breakout_price=breakout_price,
         )
 
     # ── rule builder ─────────────────────────────────────────────────────
@@ -444,18 +449,71 @@ class SignalEngine:
         return price if price > 0 else None
 
     def _resolve_stop_loss(self, ctx: SignalContext, entry: Optional[float]) -> Optional[float]:
-        """从形态止损或 ATR 估算止损."""
+        """P0-4 — 止损 = max(关键结构位, 入场价 - 2×ATR, EMA21 下沿).
+
+        结构位优先采用形态自带的 stop_loss（pattern.stop_loss），其次回退到 ATR×2 算子。
+        """
+        ta = ctx.trend_analysis or {}
+        structural_low = None
         for p in ctx.patterns:
             sl = getattr(p, "stop_loss", None)
             if sl is not None:
-                return float(sl)
-        ta = ctx.trend_analysis or {}
-        atr = _to_float(_get_nested(ta, "atr"), 0)
-        if atr > 0 and entry:
-            return round(entry - atr * 2.0, 2)
+                try:
+                    structural_low = float(sl)
+                    break
+                except (TypeError, ValueError):
+                    structural_low = None
+        atr = _to_float(_get_nested(ta, "atr"), 0) or None
+        ema21 = _to_float(_get_nested(ta, "ema21"), 0) or None
+        computed = compute_atr_stop_loss(
+            entry_price=entry,
+            atr=atr,
+            structural_low=structural_low,
+            ema21=ema21,
+        )
+        if computed is not None:
+            return computed
+        # 最终兜底：旧的 0.95×entry 静态回退，避免直接返回 None 破坏既有调用方契约。
         if entry:
             return round(entry * 0.95, 2)
         return None
+
+    def _resolve_breakout_price(self, ctx: SignalContext) -> Optional[float]:
+        """P0-4 — 突破买点 = 近期 swing high + 0.3×ATR.
+
+        swing_high 缺失时返回 None；上层 align 时回退到 entry_price。
+        """
+        ta = ctx.trend_analysis or {}
+        swing_high = (
+            _to_float(_get_nested(ta, "swing_high"), 0)
+            or _to_float(_get_nested(ta, "recent_high"), 0)
+            or _to_float(_get_nested(ta, "highest_high_20"), 0)
+            or None
+        )
+        atr = _to_float(_get_nested(ta, "atr"), 0) or None
+        return compute_breakout_price(swing_high=swing_high, atr=atr)
+
+    def _resolve_take_profit(
+        self,
+        ctx: SignalContext,
+        entry: Optional[float],
+        stop_loss: Optional[float],
+    ) -> Optional[float]:
+        """P0-4 — 目标 = min(R:R≥2 对应价, 1.5×ATR 扩展, 压力位)."""
+        ta = ctx.trend_analysis or {}
+        atr = _to_float(_get_nested(ta, "atr"), 0) or None
+        resistance = (
+            _to_float(_get_nested(ta, "resistance_level"), 0)
+            or _to_float(_get_nested(ta, "next_resistance"), 0)
+            or _to_float(_get_nested(ta, "swing_high"), 0)
+            or None
+        )
+        return compute_take_profit(
+            entry_price=entry,
+            stop_loss=stop_loss,
+            atr=atr,
+            resistance=resistance,
+        )
 
 
 # ── rule conditions (pure functions, no side effects) ────────────────────────
@@ -813,3 +871,159 @@ def classify_rr_gate(rr_ratio: Optional[float]) -> str:
     if rr_ratio < RR_WARN_THRESHOLD:
         return "warn"
     return "ok"
+
+
+# ── P0-4 — Decoupled level operators (stop / breakout / target) ──────────────
+
+ATR_STOP_MULTIPLIER = 2.0      # 止损 = entry - 2 × ATR（向上取 max 与结构位、EMA21）
+ATR_BREAKOUT_BUFFER = 0.3      # 突破买点 = swing_high + 0.3 × ATR
+ATR_TARGET_EXTENSION = 1.5     # 目标位 = entry + 1.5 × ATR（再与 R:R≥2 + 压力位取 min）
+TARGET_RR_REQUIREMENT = 2.0    # R:R≥2 对应的目标下限
+LEVEL_EQUIVALENCE_EPS = 1e-6   # breakout_price 与 stop_loss 视为相等的容差
+
+
+def compute_atr_stop_loss(
+    entry_price: Optional[float],
+    atr: Optional[float],
+    structural_low: Optional[float] = None,
+    ema21: Optional[float] = None,
+    multiplier: float = ATR_STOP_MULTIPLIER,
+) -> Optional[float]:
+    """止损 = max(关键结构位, 入场价 - multiplier×ATR, EMA21 下沿).
+
+    所有候选取最大值（最贴近入场价），让止损位距离入场最短，避免承担更多风险。
+    任意一个候选无效则被忽略；全部缺失或 entry/atr 缺失时返回 None。
+    """
+    candidates: List[float] = []
+    if entry_price is not None and atr is not None:
+        try:
+            e = float(entry_price)
+            a = float(atr)
+            if e > 0 and a > 0:
+                candidates.append(e - multiplier * a)
+        except (TypeError, ValueError):
+            pass
+    if structural_low is not None:
+        try:
+            sl = float(structural_low)
+            if sl > 0:
+                candidates.append(sl)
+        except (TypeError, ValueError):
+            pass
+    if ema21 is not None:
+        try:
+            em = float(ema21)
+            if em > 0:
+                candidates.append(em)
+        except (TypeError, ValueError):
+            pass
+    if not candidates:
+        return None
+    return round(max(candidates), 4)
+
+
+def compute_breakout_price(
+    swing_high: Optional[float],
+    atr: Optional[float],
+    buffer_mult: float = ATR_BREAKOUT_BUFFER,
+) -> Optional[float]:
+    """突破买点 = 近期 swing high + buffer_mult × ATR.
+
+    swing high 或 ATR 缺失时返回 None；为避免与入场结构混淆，buffer 仅基于 ATR。
+    """
+    try:
+        sh = float(swing_high) if swing_high is not None else None
+        a = float(atr) if atr is not None else None
+    except (TypeError, ValueError):
+        return None
+    if sh is None or sh <= 0 or a is None or a <= 0:
+        return None
+    return round(sh + buffer_mult * a, 4)
+
+
+def compute_take_profit(
+    entry_price: Optional[float],
+    stop_loss: Optional[float],
+    atr: Optional[float],
+    resistance: Optional[float] = None,
+    rr_min: float = TARGET_RR_REQUIREMENT,
+    atr_extension: float = ATR_TARGET_EXTENSION,
+) -> Optional[float]:
+    """目标 = min(R:R≥rr_min 对应价, entry + atr_extension×ATR, 压力位).
+
+    候选必须严格高于 entry；同时全部缺失或 entry 缺失时返回 None。
+    """
+    if entry_price is None:
+        return None
+    try:
+        e = float(entry_price)
+    except (TypeError, ValueError):
+        return None
+    if e <= 0:
+        return None
+    candidates: List[float] = []
+    if stop_loss is not None:
+        try:
+            s = float(stop_loss)
+            if 0 < s < e:
+                # R:R ≥ rr_min → target ≥ entry + rr_min × (entry - stop)
+                candidates.append(e + rr_min * (e - s))
+        except (TypeError, ValueError):
+            pass
+    if atr is not None:
+        try:
+            a = float(atr)
+            if a > 0:
+                candidates.append(e + atr_extension * a)
+        except (TypeError, ValueError):
+            pass
+    if resistance is not None:
+        try:
+            r = float(resistance)
+            if r > e:
+                candidates.append(r)
+        except (TypeError, ValueError):
+            pass
+    valid = [c for c in candidates if c > e]
+    if not valid:
+        return None
+    return round(min(valid), 4)
+
+
+def validate_levels(
+    entry_price: Optional[float],
+    stop_loss: Optional[float],
+    breakout_price: Optional[float],
+    take_profit: Optional[float],
+    eps: float = LEVEL_EQUIVALENCE_EPS,
+) -> Dict[str, Any]:
+    """检查四个价位的内部一致性，返回 violations 列表与 is_valid 标志.
+
+    硬规则：
+    - breakout_price 与 stop_loss 必须显著不相等（差 > eps）。
+    - stop_loss 必须严格小于 entry_price。
+    - take_profit 必须严格大于 entry_price。
+
+    缺失值视为软警告（unknown），不计入 violations。
+    """
+    violations: List[str] = []
+    if (
+        breakout_price is not None
+        and stop_loss is not None
+        and abs(float(breakout_price) - float(stop_loss)) <= eps
+    ):
+        violations.append(
+            f"breakout_price ({breakout_price}) 与 stop_loss ({stop_loss}) 相同 — 突破买点等于止损位将导致 R:R 无定义"
+        )
+    if entry_price is not None and stop_loss is not None and float(stop_loss) >= float(entry_price):
+        violations.append(
+            f"stop_loss ({stop_loss}) ≥ entry_price ({entry_price}) — 止损位必须严格低于入场价"
+        )
+    if entry_price is not None and take_profit is not None and float(take_profit) <= float(entry_price):
+        violations.append(
+            f"take_profit ({take_profit}) ≤ entry_price ({entry_price}) — 止盈位必须严格高于入场价"
+        )
+    return {
+        "is_valid": not violations,
+        "violations": violations,
+    }

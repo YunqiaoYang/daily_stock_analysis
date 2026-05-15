@@ -55,6 +55,8 @@ class TradeSignal:
     signal_source: str = "llm"              # "algorithm" / "llm" / "hybrid"
     confidence: Optional[float] = None
     triggered_rules: Optional[List[Dict[str, Any]]] = None  # rules that fired (SignalEngine)
+    # P0-4 — Decoupled breakout entry (swing high + 0.3×ATR), independent of entry_price/stop_loss.
+    breakout_price: Optional[float] = None
 
 
 @dataclass(frozen=True)

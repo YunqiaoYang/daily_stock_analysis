@@ -9,15 +9,22 @@ from unittest import TestCase
 from src.core.pnl_simulator import TradeSignal
 from src.services.signal_engine import (
     ACCOUNT_RISK_PCT_DEFAULT,
+    ATR_BREAKOUT_BUFFER,
+    ATR_STOP_MULTIPLIER,
+    ATR_TARGET_EXTENSION,
     RR_BLOCK_THRESHOLD,
     RR_WARN_THRESHOLD,
     STOP_LOSS_CONFLICT_THRESHOLD_PCT,
     SignalContext,
     SignalEngine,
     classify_rr_gate,
+    compute_atr_stop_loss,
+    compute_breakout_price,
     compute_position_size_shares,
     compute_rr_ratio,
+    compute_take_profit,
     reconcile_stop_loss,
+    validate_levels,
 )
 
 
@@ -405,3 +412,90 @@ class RrGateAndPositionTestCase(TestCase):
         self.assertIsNone(compute_position_size_shares(10_000, 0.5, 100, None))
         # entry <= stop
         self.assertIsNone(compute_position_size_shares(10_000, 0.5, 100, 100))
+
+
+class DecoupledLevelOperatorsTestCase(TestCase):
+    """P0-4 — decouple stop / breakout / target operators."""
+
+    # ── compute_atr_stop_loss ────────────────────────────────────────────
+
+    def test_atr_stop_picks_max_of_candidates(self):
+        # entry=100, atr=2 → 100-4=96; structural=97; ema21=95 → max=97
+        out = compute_atr_stop_loss(entry_price=100.0, atr=2.0,
+                                    structural_low=97.0, ema21=95.0)
+        self.assertEqual(out, 97.0)
+
+    def test_atr_stop_uses_atr_when_only_atr_available(self):
+        out = compute_atr_stop_loss(entry_price=100.0, atr=2.5)
+        self.assertEqual(out, 100.0 - ATR_STOP_MULTIPLIER * 2.5)
+
+    def test_atr_stop_returns_none_when_no_inputs(self):
+        self.assertIsNone(compute_atr_stop_loss(None, None))
+        self.assertIsNone(compute_atr_stop_loss(100.0, None))
+
+    def test_atr_stop_skips_invalid_candidates(self):
+        out = compute_atr_stop_loss(entry_price=100.0, atr=2.0,
+                                    structural_low=0, ema21=-5)
+        self.assertEqual(out, 96.0)  # only the ATR candidate is valid
+
+    # ── compute_breakout_price ────────────────────────────────────────────
+
+    def test_breakout_price_uses_swing_high_plus_atr_buffer(self):
+        out = compute_breakout_price(swing_high=110.0, atr=2.0)
+        self.assertAlmostEqual(out, 110.0 + ATR_BREAKOUT_BUFFER * 2.0)
+
+    def test_breakout_price_returns_none_when_inputs_missing(self):
+        self.assertIsNone(compute_breakout_price(None, 2.0))
+        self.assertIsNone(compute_breakout_price(110.0, None))
+        self.assertIsNone(compute_breakout_price(0, 2.0))
+
+    # ── compute_take_profit ──────────────────────────────────────────────
+
+    def test_take_profit_picks_min_of_candidates(self):
+        # entry=100, stop=95 (risk=5) → R:R≥2 ⇒ 110; atr=4 → entry+1.5×ATR=106;
+        # resistance=112 ⇒ min(110, 106, 112)=106
+        out = compute_take_profit(entry_price=100.0, stop_loss=95.0,
+                                  atr=4.0, resistance=112.0)
+        self.assertEqual(out, 100.0 + ATR_TARGET_EXTENSION * 4.0)
+
+    def test_take_profit_filters_candidates_below_entry(self):
+        # resistance below entry should be ignored
+        out = compute_take_profit(entry_price=100.0, stop_loss=95.0,
+                                  atr=4.0, resistance=99.0)
+        self.assertEqual(out, 106.0)
+
+    def test_take_profit_returns_none_when_no_valid_candidate(self):
+        # entry missing or all candidates invalid
+        self.assertIsNone(compute_take_profit(None, 95.0, 4.0, 110.0))
+        self.assertIsNone(compute_take_profit(100.0, 100.0, None, None))
+
+    # ── validate_levels ─────────────────────────────────────────────────
+
+    def test_validate_levels_passes_for_coherent_set(self):
+        out = validate_levels(entry_price=100, stop_loss=95,
+                              breakout_price=105, take_profit=115)
+        self.assertTrue(out["is_valid"])
+        self.assertEqual(out["violations"], [])
+
+    def test_validate_levels_flags_equal_breakout_and_stop(self):
+        out = validate_levels(entry_price=100, stop_loss=95,
+                              breakout_price=95, take_profit=115)
+        self.assertFalse(out["is_valid"])
+        self.assertTrue(any("breakout_price" in v for v in out["violations"]))
+
+    def test_validate_levels_flags_stop_above_entry(self):
+        out = validate_levels(entry_price=100, stop_loss=101,
+                              breakout_price=105, take_profit=115)
+        self.assertFalse(out["is_valid"])
+        self.assertTrue(any("stop_loss" in v for v in out["violations"]))
+
+    def test_validate_levels_flags_target_below_entry(self):
+        out = validate_levels(entry_price=100, stop_loss=95,
+                              breakout_price=105, take_profit=99)
+        self.assertFalse(out["is_valid"])
+        self.assertTrue(any("take_profit" in v for v in out["violations"]))
+
+    def test_validate_levels_tolerates_missing_fields(self):
+        out = validate_levels(entry_price=None, stop_loss=None,
+                              breakout_price=None, take_profit=None)
+        self.assertTrue(out["is_valid"])

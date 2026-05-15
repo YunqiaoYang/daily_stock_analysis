@@ -719,6 +719,28 @@
         "apps/dsa-web/src/components/report/__tests__/ReportStrategy.test.tsx"
       ],
       "verification": "pytest test_signal_engine.py 29 cases pass (含 7 个新 R:R 测试)；test_stop_loss_alignment.py 8 cases pass (含 4 个 R:R gate 集成测试)；vitest 30 cases pass (含 riskReward 11 + ReportStrategy 4 个 R:R 测试)；npm run lint + npm run build clean"
+    },
+    {
+      "id": "bug-045",
+      "date": "2026-05-15",
+      "tags": [
+        "p0",
+        "signal-engine",
+        "levels",
+        "atr",
+        "fail-loud"
+      ],
+      "error_message": "止损位与突破买点共用同一个数字（如 NVDA/MU/MRAM 类报告 breakout_price == stop_loss），目标位也常常被等同于 entry 推算，没有独立算子",
+      "root_cause": "SignalEngine _resolve_stop_loss 仅靠 pattern.stop_loss 或 entry-2×ATR，缺少 EMA21 / 结构位的 max；entry/stop/target 全部共用 pattern.pivot_price，没有独立的 swing-high+0.3×ATR 突破算子和 1.5×ATR 目标算子；alignment 层也不校验 breakout_price ≠ stop_loss",
+      "fix": "P0-4: src/services/signal_engine.py 新增 compute_atr_stop_loss(max of [entry-2×ATR, 结构位, EMA21]) / compute_breakout_price(swing_high + 0.3×ATR) / compute_take_profit(min of [R:R≥2 target, entry+1.5×ATR, resistance]) / validate_levels；SignalEngine._do_generate 用三个独立 _resolve_* 接口产出 breakout_price/take_profit；TradeSignal 追加 breakout_price 可选字段；analyzer.align 把 algo_breakout 写入 sniper_points.breakout_price 并 validate_levels，违反时复用 stop_loss_conflict fail-loud 路径隐藏 battle_plan",
+      "fix_files": [
+        "src/services/signal_engine.py",
+        "src/analyzer.py",
+        "src/core/pnl_simulator.py",
+        "tests/test_signal_engine.py",
+        "tests/test_stop_loss_alignment.py"
+      ],
+      "verification": "pytest signal_engine 43/43 (含 14 新 P0-4 测试)；stop_loss_alignment 11/11 (含 2 新 breakout/violation 集成)；algorithm_alignment 13/13 无回归；非 network 全套 59 failed/2106 passed (baseline 一致)；report_20260515_2231.md 真实数据回归未执行（依赖 LLM + 数据源）"
     }
   ]
 }

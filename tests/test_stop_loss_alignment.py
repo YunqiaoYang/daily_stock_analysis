@@ -189,6 +189,54 @@ def test_rr_gate_ok_when_rr_ge_two():
     assert aligned.operation_advice == "买入"
 
 
+def test_alignment_stamps_breakout_price_from_algo_signal():
+    dash = {
+        "battle_plan": {
+            "sniper_points": {
+                "ideal_buy": 100.0,
+                "stop_loss": 95.0,
+                "take_profit": 115.0,
+            }
+        }
+    }
+    result = _base_result(dash)
+    aligned = align_result_with_algorithm(result, {
+        "direction": "long",
+        "entry_price": 100.0,
+        "stop_loss": 95.0,
+        "take_profit": 115.0,
+        "breakout_price": 110.3,
+    })
+    sp = aligned.dashboard["battle_plan"]["sniper_points"]
+    assert sp.get("breakout_price") == 110.3
+
+
+def test_alignment_fails_loud_when_breakout_equals_stop():
+    dash = {
+        "battle_plan": {
+            "sniper_points": {
+                "ideal_buy": 100.0,
+                "stop_loss": 95.0,
+                "take_profit": 115.0,
+            }
+        }
+    }
+    result = _base_result(dash)
+    aligned = align_result_with_algorithm(result, {
+        "direction": "long",
+        "entry_price": 100.0,
+        "stop_loss": 95.0,
+        "take_profit": 115.0,
+        "breakout_price": 95.0,  # 与 stop_loss 相同 → 违反 P0-4 校验
+    })
+    # battle_plan must be hidden when level violation fires
+    assert "battle_plan" not in aligned.dashboard
+    assert "battle_plan_hidden_reason" in aligned.dashboard
+    assert "breakout_price" in aligned.dashboard["battle_plan_hidden_reason"]
+    alerts = aligned.dashboard.get("risk_alerts") or []
+    assert any(a.get("type") == "stop_loss_conflict" for a in alerts)
+
+
 def test_rr_alignment_stamps_account_risk_and_risk_per_share():
     dash = {
         "battle_plan": {
