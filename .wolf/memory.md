@@ -594,3 +594,20 @@ SignalEngine 在 HK 完胜 LLM。
 - scripts/metrics_dashboard.py: new `todo_rate` metric + `--enforce-todo-rate` (exit 3 on > 10%).
 - .github/workflows/nightly-northstar.yml: extra step runs the todo-rate gate and opens a P0-labelled issue when the gate trips.
 - Verification: 18 vitest cases + 7 pytest cases pass; npm lint+build green; ci_gate.sh blocked by **pre-existing** test collection errors (test_mini_max / test_report / tests/test_discord_platform — unrelated to P0-1).
+| 23:05 | Edited src/services/signal_engine.py | modified _rule_news_negative_catalyst() | ~771 |
+| 23:05 | Edited tests/test_signal_engine.py | 10→15 lines | ~99 |
+| 23:05 | Edited tests/test_signal_engine.py | modified test_signal_source_is_always_algorithm() | ~819 |
+| 23:06 | Edited src/analyzer.py | added 1 import(s) | ~75 |
+| 23:06 | Edited src/analyzer.py | modified isinstance() | ~644 |
+| 23:06 | Edited src/analyzer.py | modified isinstance() | ~508 |
+| 23:06 | Edited src/analyzer.py | 3→4 lines | ~32 |
+| 23:06 | Edited src/analyzer.py | modified isinstance() | ~35 |
+| 23:07 | Edited src/analyzer.py | 2→2 lines | ~32 |
+| 23:07 | Created tests/test_stop_loss_alignment.py | — | ~844 |
+| 23:09 | Edited tests/test_algorithm_alignment.py | modified test_algo_entry_overrides_llm_ideal_buy() | ~255 |
+
+## 2026-05-15 — P0-2 止损口径单源（MU 三套冲突）
+- src/services/signal_engine.py: 新增模块级 `reconcile_stop_loss(algo, llm, entry, threshold_pct=1.0)`；返回 `final_stop = min(...)` + `is_conflict` + `conflict_pct` + `reason`。
+- src/analyzer.py `align_result_with_algorithm`: 用 reconcile_stop_loss 写回 sniper_points.stop_loss；is_conflict 时把 battle_plan 从 dashboard 中剥离，复制 sniper_points 到 `battle_plan_hidden_sniper_points`，写 `battle_plan_hidden_reason` + `risk_alerts:[{type=stop_loss_conflict, severity=critical}]`，并把原因合并入 signal_override.reason。
+- tests: test_signal_engine.py +7 cases；新增 test_stop_loss_alignment.py 3 cases；调整 test_algorithm_alignment.py::test_algo_entry_overrides_llm_ideal_buy fixture（原 stop_loss=1350 与 algo=1450 差距 6.7% 现会触发 fail loud；改为 1455 走正常路径，并保留 P0-2 注释）。
+- Verification: targeted suite 45/45 pass；full non-network suite baseline-equal (59 failed/2079 passed)。

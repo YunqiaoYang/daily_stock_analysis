@@ -7,7 +7,12 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from src.core.pnl_simulator import TradeSignal
-from src.services.signal_engine import SignalContext, SignalEngine
+from src.services.signal_engine import (
+    STOP_LOSS_CONFLICT_THRESHOLD_PCT,
+    SignalContext,
+    SignalEngine,
+    reconcile_stop_loss,
+)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -280,3 +285,55 @@ class SignalEngineTestCase(TestCase):
                    sentiment=_make_sentiment(temperature="risk_on"))
         signal = self.engine.generate_signal("600519", ctx)
         self.assertEqual(signal.signal_source, "algorithm")
+
+
+class ReconcileStopLossTestCase(TestCase):
+    """P0-2 — single-source 止损合并 + 冲突 fail loud."""
+
+    def test_returns_none_when_both_inputs_missing(self):
+        out = reconcile_stop_loss(None, None, entry_price=100.0)
+        self.assertIsNone(out["final_stop"])
+        self.assertFalse(out["is_conflict"])
+
+    def test_takes_algorithm_only_when_llm_missing(self):
+        out = reconcile_stop_loss(95.0, None, entry_price=100.0)
+        self.assertAlmostEqual(out["final_stop"], 95.0)
+        self.assertFalse(out["is_conflict"])
+        self.assertEqual(out["conflict_pct"], 0.0)
+
+    def test_takes_llm_only_when_algorithm_missing(self):
+        out = reconcile_stop_loss(None, 96.0, entry_price=100.0)
+        self.assertAlmostEqual(out["final_stop"], 96.0)
+        self.assertFalse(out["is_conflict"])
+
+    def test_within_threshold_picks_more_conservative_min(self):
+        # 算法止损 95.0、LLM 止损 95.5 — 差距 0.5% ≤ 1%，不冲突，取 min。
+        out = reconcile_stop_loss(95.0, 95.5, entry_price=100.0)
+        self.assertAlmostEqual(out["final_stop"], 95.0)
+        self.assertFalse(out["is_conflict"])
+        self.assertLess(out["conflict_pct"], STOP_LOSS_CONFLICT_THRESHOLD_PCT)
+
+    def test_above_threshold_fails_loud(self):
+        # MU 类型场景：算法止损 94.0、LLM 止损 96.5，入场 100；差距 2.5% > 1%。
+        out = reconcile_stop_loss(94.0, 96.5, entry_price=100.0)
+        self.assertTrue(out["is_conflict"])
+        self.assertAlmostEqual(out["conflict_pct"], 2.5, places=4)
+        self.assertIn("止损口径冲突", out["reason"])
+        # 即使冲突，final_stop 仍取保守者，便于回退展示。
+        self.assertAlmostEqual(out["final_stop"], 94.0)
+
+    def test_exactly_at_threshold_is_not_conflict(self):
+        # 差距正好 1.0% — 阈值是严格 >，所以不冲突。
+        out = reconcile_stop_loss(95.0, 96.0, entry_price=100.0)
+        self.assertFalse(out["is_conflict"])
+        self.assertAlmostEqual(out["conflict_pct"], 1.0)
+
+    def test_negative_and_zero_inputs_treated_as_missing(self):
+        out = reconcile_stop_loss(-5.0, 0.0, entry_price=100.0)
+        self.assertIsNone(out["final_stop"])
+        self.assertFalse(out["is_conflict"])
+
+    def test_no_entry_price_falls_back_to_min_without_conflict(self):
+        out = reconcile_stop_loss(94.0, 96.5, entry_price=None)
+        self.assertAlmostEqual(out["final_stop"], 94.0)
+        self.assertFalse(out["is_conflict"])

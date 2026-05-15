@@ -671,6 +671,28 @@
       "root_cause": "ReportOverview / ReportStrategy / HistoryListItem 仅在字段完全为空时回退到默认占位文案，但 LLM 返回 \"待补充\" / \"未知\" 等占位串时无任何视觉警示；northstar gate 也没有针对待补充率的熔断",
       "fix": "P0-1: 新增 apps/dsa-web/src/utils/llmFailure.ts 统一识别失败占位；在 ReportOverview/ReportStrategy/HistoryListItem 渲染红色 \"决策未生成 · 请重跑\" Badge；scripts/metrics_dashboard.py 增加 todo_rate 指标与 --enforce-todo-rate 选项，>10% 退出码 3；.github/workflows/nightly-northstar.yml 加入 todo-rate gate + 自动开 issue",
       "verification": "vitest 18 cases pass; pytest tests/test_metrics_dashboard_todo_rate.py 7 cases pass; npm run lint && npm run build 通过；python -m py_compile scripts/metrics_dashboard.py 通过"
+    },
+    {
+      "id": "bug-043",
+      "date": "2026-05-15",
+      "tags": [
+        "p0",
+        "backend",
+        "signal-engine",
+        "stop-loss",
+        "mu-conflict"
+      ],
+      "error_message": "MU 报告显示三套互不一致的止损口径（算法止损 / LLM 止损 / 作战计划止损），用户被迫去猜应该照哪一个执行",
+      "root_cause": "align_result_with_algorithm 只是把 algo_stop 覆盖到 sniper_points.stop_loss，没有显式 reconcile 两个来源；当 LLM 提交的 stop_loss 与算法止损差距很大时也不报警，作战计划继续向前端输出",
+      "fix": "P0-2: src/services/signal_engine.py 新增 reconcile_stop_loss() 单源合并器（取 min，>1% 入场价时 is_conflict=True）；analyzer.py align_result_with_algorithm 使用 reconcile 结果写回 stop_loss 并在冲突时隐藏 battle_plan、注入 risk_alerts 与 stop_loss_conflict marker、把冲突原因记录到 signal_override.reason",
+      "fix_files": [
+        "src/services/signal_engine.py",
+        "src/analyzer.py",
+        "tests/test_signal_engine.py",
+        "tests/test_stop_loss_alignment.py",
+        "tests/test_algorithm_alignment.py"
+      ],
+      "verification": "pytest test_signal_engine.py 22 cases pass; test_stop_loss_alignment.py 3 cases pass; test_algorithm_alignment.py 13 cases pass after stop_loss fixture update; 全量 not network 套件 59 failed/2079 passed，与 baseline 一致（pre-existing failures）"
     }
   ]
 }

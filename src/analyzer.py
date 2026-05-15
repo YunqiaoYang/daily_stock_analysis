@@ -50,6 +50,7 @@ from src.report_language import (
 from src.schemas.report_schema import AnalysisReportSchema
 from src.market_context import detect_market, get_market_role, get_market_guidelines
 from src.utils.analysis_output import round_numeric_payload
+from src.services.signal_engine import reconcile_stop_loss
 
 logger = logging.getLogger(__name__)
 
@@ -1153,6 +1154,7 @@ def align_result_with_algorithm(
     algo_confidence = algorithm_signal.get("confidence")
 
     override_entries: List[str] = []
+    stop_conflict_alert: Optional[str] = None
 
     if algo_dir == "cash":
         # Algorithm says cash: LLM must not output buy-side advice
@@ -1211,8 +1213,28 @@ def align_result_with_algorithm(
                                 f"algorithm entry={algo_entry}; using algorithm entry"
                             )
                         updated_sp["ideal_buy"] = round(float(algo_entry), 2)
-                    if algo_stop is not None and algo_stop > 0:
-                        updated_sp["stop_loss"] = round(float(algo_stop), 2)
+                    # P0-2 — single-source stop reconciliation
+                    llm_stop_raw = sp.get("stop_loss")
+                    try:
+                        llm_stop_f = float(llm_stop_raw) if llm_stop_raw is not None else None
+                    except (TypeError, ValueError):
+                        llm_stop_f = None
+                    reco = reconcile_stop_loss(
+                        algorithmic_stop=algo_stop,
+                        llm_stop_loss=llm_stop_f,
+                        entry_price=algo_entry if algo_entry is not None and algo_entry > 0 else None,
+                    )
+                    if reco["final_stop"] is not None:
+                        updated_sp["stop_loss"] = round(float(reco["final_stop"]), 2)
+                    if reco["is_conflict"]:
+                        stop_conflict_alert = reco["reason"]
+                        override_entries.append(reco["reason"])
+                        updated_sp["stop_loss_conflict"] = {
+                            "algorithmic_stop": round(float(algo_stop), 4),
+                            "llm_stop_loss": round(float(llm_stop_f), 4),
+                            "conflict_pct": reco["conflict_pct"],
+                            "reason": reco["reason"],
+                        }
                     if algo_tp is not None and algo_tp > 0:
                         llm_tp = sp.get("take_profit")
                         if llm_tp is not None and _pct_diff(algo_tp, float(llm_tp)) > 5.0:
@@ -1275,6 +1297,27 @@ def align_result_with_algorithm(
                             updated_dash = dict(dash)
                             updated_dash["battle_plan"] = updated_bp
                             result = _replace_attrs(result, dict(dashboard=updated_dash))
+
+    # P0-2 — Fail loud on stop-loss conflict: hide battle_plan and surface alert.
+    if stop_conflict_alert:
+        current_dash = result.dashboard
+        if isinstance(current_dash, dict):
+            updated_dash = dict(current_dash)
+            current_bp = updated_dash.get("battle_plan")
+            if isinstance(current_bp, dict):
+                # Preserve sniper_points (with stop_loss_conflict marker) for downstream
+                # diagnostics, but hide the inner action plan so users cannot trade off it.
+                updated_dash["battle_plan_hidden_reason"] = stop_conflict_alert
+                updated_dash["battle_plan_hidden_sniper_points"] = dict(current_bp.get("sniper_points") or {})
+                updated_dash.pop("battle_plan", None)
+            alerts = list(updated_dash.get("risk_alerts") or [])
+            alerts.append({
+                "type": "stop_loss_conflict",
+                "severity": "critical",
+                "message": stop_conflict_alert,
+            })
+            updated_dash["risk_alerts"] = alerts
+            result = _replace_attrs(result, dict(dashboard=updated_dash))
 
     # Record llm_override if conflicts were resolved
     if override_entries:

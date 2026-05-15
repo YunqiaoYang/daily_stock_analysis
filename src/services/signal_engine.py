@@ -669,3 +669,72 @@ def _rule_news_negative_catalyst(ta: dict, ctx: SignalContext) -> bool:
         return float(pol) < -0.5 and float(age) <= 30
     except (TypeError, ValueError):
         return False
+
+
+# ── P0-2 — single-source stop-loss reconciliation ────────────────────────────
+
+# 当算法止损与 LLM 止损的距离超过入场价的此比例（百分比）时，视为口径冲突，
+# 由上层（_apply_algorithm_signal_authority）隐藏 battle_plan 并提交告警。
+STOP_LOSS_CONFLICT_THRESHOLD_PCT = 1.0
+
+
+def reconcile_stop_loss(
+    algorithmic_stop: Optional[float],
+    llm_stop_loss: Optional[float],
+    entry_price: Optional[float],
+    threshold_pct: float = STOP_LOSS_CONFLICT_THRESHOLD_PCT,
+) -> Dict[str, Any]:
+    """合并算法止损与 LLM 止损为单源 final_stop。
+
+    规则：
+    - final_stop = min(algorithmic_stop, llm_stop_loss) — 双方都给出有效值时取更保守者。
+    - 仅一方有效时直接取该值。
+    - 当 |algorithmic_stop - llm_stop_loss| / entry_price > threshold_pct% 时
+      视为冲突（is_conflict=True），上层应隐藏作战计划并输出告警。
+
+    返回:
+        {
+            "final_stop": Optional[float],
+            "is_conflict": bool,
+            "conflict_pct": float,        # 0 当任一方缺失
+            "reason": Optional[str],      # 当 is_conflict 时填充
+        }
+    """
+    a = algorithmic_stop if isinstance(algorithmic_stop, (int, float)) and algorithmic_stop > 0 else None
+    l = llm_stop_loss if isinstance(llm_stop_loss, (int, float)) and llm_stop_loss > 0 else None
+
+    if a is None and l is None:
+        return {"final_stop": None, "is_conflict": False, "conflict_pct": 0.0, "reason": None}
+
+    if a is None:
+        return {"final_stop": float(l), "is_conflict": False, "conflict_pct": 0.0, "reason": None}
+
+    if l is None:
+        return {"final_stop": float(a), "is_conflict": False, "conflict_pct": 0.0, "reason": None}
+
+    a_f = float(a)
+    l_f = float(l)
+    entry = entry_price if isinstance(entry_price, (int, float)) and entry_price > 0 else None
+    if entry is None:
+        # 没有入场价无法计算冲突百分比，但仍以保守者为准。
+        return {
+            "final_stop": round(min(a_f, l_f), 4),
+            "is_conflict": False,
+            "conflict_pct": 0.0,
+            "reason": None,
+        }
+
+    pct = abs(a_f - l_f) / float(entry) * 100.0
+    is_conflict = pct > threshold_pct
+    reason = None
+    if is_conflict:
+        reason = (
+            f"止损口径冲突: 算法止损={a_f:.4f} vs LLM 止损={l_f:.4f}，"
+            f"差距={pct:.2f}% > {threshold_pct}% (入场价={float(entry):.4f})"
+        )
+    return {
+        "final_stop": round(min(a_f, l_f), 4),
+        "is_conflict": is_conflict,
+        "conflict_pct": round(pct, 4),
+        "reason": reason,
+    }

@@ -103,12 +103,15 @@ class AlignmentSniperPointsTest(unittest.TestCase):
     """Tests for sniper_points enforcement."""
 
     def test_algo_entry_overrides_llm_ideal_buy(self):
-        """When algo entry differs from LLM ideal_buy by >3%, use algo value."""
+        """When algo entry differs from LLM ideal_buy by >3%, use algo value.
+
+        P0-2 — keep LLM stop within the 1% reconcile window so battle_plan is not hidden.
+        """
         result = _make_result(dashboard={
             "battle_plan": {
                 "sniper_points": {
-                    "ideal_buy": 1400.0,  # 6.7% below algo entry 1500
-                    "stop_loss": 1350.0,
+                    "ideal_buy": 1400.0,    # 6.7% below algo entry 1500
+                    "stop_loss": 1455.0,    # within 1% of algo stop 1450
                     "take_profit": 1700.0,
                 }
             }
@@ -116,6 +119,7 @@ class AlignmentSniperPointsTest(unittest.TestCase):
         aligned = align_result_with_algorithm(result, _make_algo(entry_price=1500.0))
         sp = aligned.dashboard["battle_plan"]["sniper_points"]
         self.assertEqual(sp["ideal_buy"], 1500.0)
+        # P0-2 — final stop = min(algorithmic_stop, llm_stop_loss)
         self.assertEqual(sp["stop_loss"], 1450.0)
 
     def test_algo_entry_within_3pct_not_overridden(self):
