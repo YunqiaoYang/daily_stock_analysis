@@ -37,6 +37,11 @@ from src.report_language import (
 from bot.models import BotMessage
 from src.utils.analysis_output import extract_strategy_payload
 from src.utils.data_processing import normalize_model_used
+from src.utils.llm_failure import (
+    get_failure_label,
+    is_llm_failure_value,
+    is_report_llm_failure,
+)
 from src.notification_sender import (
     AstrbotSender,
     CustomWebhookSender,
@@ -1061,6 +1066,14 @@ class NotificationService(
 
     @classmethod
     def _build_fallback_sniper_points(cls, price_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Synthesize a sniper-points dict from price_position data.
+
+        P0-4 follow-up — refuses to emit ``ideal_buy == stop_loss``. When the
+        only available reference is ``support_level``, ``stop_loss`` is left as
+        ``"N/A"`` so the renderer surfaces "—" / 待补充 instead of a
+        misleading matching pair (root cause of report_20260515_2356 regression
+        where 突破买点 == 止损位 = support).
+        """
         support = (
             price_data.get("support_level")
             or price_data.get("ma10")
@@ -1070,9 +1083,18 @@ class NotificationService(
         )
         current_price = price_data.get("current_price", "N/A")
         resistance = price_data.get("resistance_level", "N/A")
-        stop_loss = support if support not in (None, "", "N/A") else "数据缺失，无法判断"
+        # P0-4 — Prefer an independent ATR-based stop. Only fall back to
+        # `support` when it would NOT collide with ideal_buy.
+        atr_stop = price_data.get("atr_stop_loss")
+        ideal_buy = support or current_price or "N/A"
+        if atr_stop not in (None, "", "N/A"):
+            stop_loss = atr_stop
+        elif support not in (None, "", "N/A") and str(support) != str(ideal_buy):
+            stop_loss = support
+        else:
+            stop_loss = "N/A"
         return {
-            "ideal_buy": support or current_price or "N/A",
+            "ideal_buy": ideal_buy,
             "secondary_buy": current_price or "N/A",
             "stop_loss": stop_loss,
             "take_profit": resistance or "N/A",
@@ -1864,7 +1886,39 @@ class NotificationService(
                     result,
                     report_language,
                 )
-                
+
+                # P0-1 follow-up — Markdown fail-loud: when any of the four
+                # core LLM fields reads as a placeholder, replace 核心结论 with
+                # a 决策未生成 warning block and suppress 作战计划 emission
+                # downstream. Matches the Web Badge behavior in
+                # apps/dsa-web/src/utils/llmFailure.ts so md / web stay aligned.
+                report_failure = is_report_llm_failure(
+                    analysis_summary=result.analysis_summary,
+                    operation_advice=result.operation_advice,
+                    trend_prediction=result.trend_prediction,
+                    one_sentence=one_sentence,
+                )
+                if report_failure:
+                    failure_label = get_failure_label(report_language)
+                    if report_language == "en":
+                        rerun_hint = (
+                            "Rerun this analysis: the LLM left core decision "
+                            "fields empty or as placeholders, so the action plan "
+                            "has been suppressed to prevent acting on a missing "
+                            "decision."
+                        )
+                    else:
+                        rerun_hint = (
+                            "请重新运行本次分析：LLM 未给出核心决策字段，"
+                            "为避免基于缺失结论做出操作，作战计划已自动隐藏。"
+                        )
+                    report_lines.extend([
+                        f"### ⚠️ {failure_label}",
+                        "",
+                        f"> {rerun_hint}",
+                        "",
+                    ])
+
                 report_lines.extend([
                     f"### 📌 {labels['core_conclusion_heading']}",
                     "",
@@ -2021,24 +2075,37 @@ class NotificationService(
                         report_lines.append("")
 
                 # ========== 作战计划 ==========
-                battle = dashboard.get('battle_plan', {}) if dashboard else {}
-                sniper = battle.get('sniper_points', {}) if battle else {}
-                if price_data:
-                    fallback_sniper = self._build_fallback_sniper_points(price_data)
-                    merged_sniper = dict(sniper) if isinstance(sniper, dict) else {}
-                    for key, fallback_value in fallback_sniper.items():
-                        if merged_sniper.get(key) in (None, "", "-", "N/A", "待补充"):
-                            merged_sniper[key] = fallback_value
-                    sniper = merged_sniper
-                position = battle.get('position_strategy', {}) if battle else {}
-                if price_data or getattr(result, 'buy_reason', None) or getattr(result, 'risk_warning', None):
-                    fallback_position = self._build_fallback_position_strategy(result, report_language)
-                    merged_position = dict(position) if isinstance(position, dict) else {}
-                    for key, fallback_value in fallback_position.items():
-                        if merged_position.get(key) in (None, "", "-", "N/A", "待补充"):
-                            merged_position[key] = fallback_value
-                    position = merged_position
-                checklist = battle.get('action_checklist', []) if battle else []
+                # P0-1 follow-up — Suppress 作战计划 entirely when the LLM
+                # output is a placeholder; the warning block emitted above
+                # tells the user to rerun. This prevents the renderer fallback
+                # from synthesizing misleading 突破买点/止损位 pairs (e.g. the
+                # report_20260515_2356 WDC 358.47/358.47 regression).
+                if report_failure:
+                    battle = {}
+                    sniper = {}
+                else:
+                    battle = dashboard.get('battle_plan', {}) if dashboard else {}
+                    sniper = battle.get('sniper_points', {}) if battle else {}
+                    if price_data:
+                        fallback_sniper = self._build_fallback_sniper_points(price_data)
+                        merged_sniper = dict(sniper) if isinstance(sniper, dict) else {}
+                        for key, fallback_value in fallback_sniper.items():
+                            if merged_sniper.get(key) in (None, "", "-", "N/A", "待补充"):
+                                merged_sniper[key] = fallback_value
+                        sniper = merged_sniper
+                if report_failure:
+                    position = {}
+                    checklist = []
+                else:
+                    position = battle.get('position_strategy', {}) if battle else {}
+                    if price_data or getattr(result, 'buy_reason', None) or getattr(result, 'risk_warning', None):
+                        fallback_position = self._build_fallback_position_strategy(result, report_language)
+                        merged_position = dict(position) if isinstance(position, dict) else {}
+                        for key, fallback_value in fallback_position.items():
+                            if merged_position.get(key) in (None, "", "-", "N/A", "待补充"):
+                                merged_position[key] = fallback_value
+                        position = merged_position
+                    checklist = battle.get('action_checklist', []) if battle else []
                 if sniper or position or checklist:
                     report_lines.extend([
                         f"### 🎯 {labels['battle_plan_heading']}",

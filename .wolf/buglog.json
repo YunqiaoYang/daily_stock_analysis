@@ -782,6 +782,27 @@
       ],
       "verification": "pytest test_analysis_output_utils.py 7/7、test_analysis_history.py::falls_back_to_price_position 1/1、test_signal_engine + alignment 共 79/79 pass；全量 non-network 2107 passed/59 baseline failed（无回归）；regression_p0_4_levels.py 跑 NVDA/MU/MRAM/WDC/SNDK 0 violations",
       "unverified": "未触发真实 LLM 重跑 report — 2356 是 cash 信号 + LLM 空值合谋的产物，无法在不调 LLM 的前提下完全复现 2356 的渲染链；理论修复路径已通过 fallback 单测 + history 集成测验证"
+    },
+    {
+      "id": "bug-048",
+      "date": "2026-05-16",
+      "tags": [
+        "p0-1",
+        "markdown-renderer",
+        "fail-loud",
+        "cash-signal"
+      ],
+      "error_message": "P0-1 web Badge 拦得住前端，但 markdown 报告（notification.generate_dashboard_report）在 LLM 输出 \"待补充/未知\" 时仍然继续渲染 核心结论 + 作战计划，并触发 _build_fallback_sniper_points 把 ideal_buy 和 stop_loss 同时设成 support_level (WDC/SNDK 等 358.47/358.47 等 922.38/922.38)",
+      "root_cause": "notification.py 没有像 web 端 llmFailure.ts 那样统一的 placeholder 校验；并且 _build_fallback_sniper_points 与 src/utils/analysis_output.py _build_fallback_points 两处都允许 stop_loss=support 同时 ideal_buy=support，alignment 又只在 long 分支跑",
+      "fix": "新增 src/utils/llm_failure.py (Python twin of llmFailure.ts): is_llm_failure_value + is_report_llm_failure + get_failure_label；notification.generate_dashboard_report 在 核心结论 之前调用 is_report_llm_failure(analysis_summary/operation_advice/trend_prediction/one_sentence)，命中时插入 \"### ⚠️ 决策未生成 · 请重跑\" 块并把 battle/sniper/position/checklist 全置空，跳过整段 作战计划 渲染。同时修 _build_fallback_sniper_points 拒绝 stop=support==ideal_buy 的 collision。",
+      "fix_files": [
+        "src/utils/llm_failure.py",
+        "src/notification.py",
+        "tests/test_llm_failure.py",
+        "tests/test_notification.py"
+      ],
+      "verification": "pytest test_llm_failure 7/7、test_notification ReportGeneration 26/26 (+2 new failure tests)；P0 bundle 154/154 pass；全量 non-network 2116 passed/59 baseline failed (无回归)",
+      "unverified": "没跑真实 LLM 重跑 report — 但 markdown 渲染链已用 generate_dashboard_report 集成测覆盖（包含 WDC 358.47/358.47 反例与 AAPL 完整路径正例）"
     }
   ]
 }

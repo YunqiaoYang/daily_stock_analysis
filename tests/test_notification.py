@@ -465,6 +465,95 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         self.assertIn("Hold", out)
 
     @mock.patch("src.notification.get_config")
+    def test_generate_dashboard_report_suppresses_battle_plan_when_llm_failed(
+        self, mock_get_config: mock.MagicMock
+    ):
+        """P0-1 follow-up — When the LLM left core decision fields as
+        placeholders (待补充 / 未知), the dashboard report must emit a
+        ⚠️ 决策未生成 warning block and refuse to render 作战计划.
+        """
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="WDC",
+            name="Western Digital",
+            sentiment_score=68,
+            trend_prediction="未知",        # placeholder
+            operation_advice="观望",
+            analysis_summary="待补充",       # placeholder
+            decision_type="hold",
+            report_language="zh",
+            dashboard={
+                "core_conclusion": {
+                    "one_sentence": "待补充",   # placeholder
+                },
+                "data_perspective": {
+                    "price_position": {
+                        "current_price": "478.1",
+                        "support_level": "358.47",
+                        "resistance_level": "525.15",
+                    }
+                },
+                # battle_plan is empty in the LLM output — the renderer would
+                # normally synthesize 突破买点 == 止损位 from support_level.
+                "battle_plan": {},
+            },
+        )
+
+        out = service.generate_dashboard_report([result], report_date="2026-05-15")
+
+        # ⚠️ 决策未生成 banner is emitted.
+        self.assertIn("决策未生成 · 请重跑", out)
+        # 作战计划 block must not appear.
+        self.assertNotIn("🎯 作战计划", out)
+        # And critically: the WDC 358.47/358.47 collision must not be rendered.
+        self.assertNotIn("| 🎯 突破买点 | 358.47 |", out)
+        self.assertNotIn("| 🛑 止损位 | 358.47 |", out)
+
+    @mock.patch("src.notification.get_config")
+    def test_generate_dashboard_report_keeps_battle_plan_when_decision_is_present(
+        self, mock_get_config: mock.MagicMock
+    ):
+        """Sanity counter-test: a complete LLM result still renders 作战计划."""
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="AAPL",
+            name="Apple",
+            sentiment_score=72,
+            trend_prediction="看多",
+            operation_advice="买入",
+            analysis_summary="趋势延续，量价配合改善。",
+            decision_type="buy",
+            report_language="zh",
+            dashboard={
+                "core_conclusion": {
+                    "one_sentence": "回踩 EMA8 分批买入。",
+                },
+                "data_perspective": {
+                    "price_position": {
+                        "current_price": "180.0",
+                        "support_level": "172.0",
+                        "resistance_level": "195.0",
+                    }
+                },
+                "battle_plan": {
+                    "sniper_points": {
+                        "ideal_buy": "178.2",
+                        "stop_loss": "171.8",
+                        "take_profit": "188.6",
+                    }
+                },
+            },
+        )
+
+        out = service.generate_dashboard_report([result], report_date="2026-05-15")
+
+        self.assertNotIn("决策未生成 · 请重跑", out)
+        self.assertIn("作战计划", out)
+        self.assertIn("178.2", out)
+
+    @mock.patch("src.notification.get_config")
     def test_history_compare_context_uses_cache(self, mock_get_config: mock.MagicMock):
         mock_get_config.return_value = _make_config(report_history_compare_n=3)
         service = NotificationService()

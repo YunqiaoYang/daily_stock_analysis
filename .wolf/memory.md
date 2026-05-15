@@ -687,3 +687,19 @@ SignalEngine 在 HK 完胜 LLM。
   3) Cosmetic: history_service.py + notification.py 量能行 "💡 *meaning*" 当 volume_meaning 为空时直接不渲染。
 - Existing test (test_history_detail_falls_back_to_price_position_for_strategy_points) was codifying the broken behavior; updated fixture to include atr_stop_loss and added an explicit assertNotEqual(ideal_buy, stop_loss) guard.
 - Full non-network suite back to baseline (2107 passed / 59 pre-existing failed). regression_p0_4_levels.py still 0/5 violations on NVDA/MU/MRAM/WDC/SNDK.
+| 00:28 | Session end: 73 writes across 27 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 26 reads | ~172588 tok |
+| 00:34 | Created src/utils/llm_failure.py | — | ~621 |
+| 00:34 | Created tests/test_llm_failure.py | — | ~732 |
+| 00:35 | Edited src/notification.py | modified _build_fallback_sniper_points() | ~441 |
+| 00:35 | Edited src/notification.py | 2→7 lines | ~68 |
+| 00:36 | Edited src/notification.py | expanded (+32 lines) | ~756 |
+| 00:36 | Edited src/notification.py | modified items() | ~339 |
+| 00:36 | Edited src/notification.py | modified getattr() | ~273 |
+| 00:38 | Edited tests/test_notification.py | modified test_generate_dashboard_report_suppresses_battle_plan_when_llm_failed() | ~1030 |
+
+## 2026-05-16 — P0-1 follow-up: markdown 决策未生成 fail-loud
+- Added src/utils/llm_failure.py — Python twin of apps/dsa-web/src/utils/llmFailure.ts. Same token list (待补充/未知/尚未/TBD/N/A/...), same is_report_llm_failure(analysis_summary, operation_advice, trend_prediction, one_sentence).
+- src/notification.py generate_dashboard_report: before 核心结论, run is_report_llm_failure on the four core fields. On hit, emit "### ⚠️ 决策未生成 · 请重跑" block + rerun hint, and force battle={}/sniper={}/position={}/checklist=[] so the 作战计划 block is fully suppressed.
+- Also tightened _build_fallback_sniper_points the same way as analysis_output.py _build_fallback_points: prefer atr_stop_loss; only fall back to support when support != ideal_buy.
+- New tests: tests/test_llm_failure.py (7 cases), tests/test_notification.py +2 cases (failure suppresses battle plan + WDC 358.47 collision; success keeps battle plan rendering).
+- P0 bundle: 154/154 pass. Full non-network: 2116 passed / 59 baseline failed.
