@@ -355,3 +355,39 @@ zscore: 0% — 历史 PE 表为空 (首次运行)；Q3 cron 跑足 30+ 天后会
 - Q2.5 实测 fill rate 77.4% — 远超 50% gate
 
 **Note**：CN 数据集 0% 是 dataset 问题（异类码），不是 provider 问题。实测 600519.SS / 000858.SZ 在 yfinance 拿到完整 PE/PB；待后续接 production A-share universe 后会自然解决。
+| 11:41 | Created src/services/backtest_persistence_service.py | — | ~3894 |
+| 11:42 | Created scripts/daily_backtest_persistence.py | — | ~850 |
+| 11:42 | Created scripts/metrics_dashboard.py | — | ~2490 |
+| 11:43 | Created tests/test_backtest_persistence.py | — | ~1892 |
+
+### Q3 verdict (Session 2026-05-15)
+
+**Q3 完成判据 (docs/IMPROVEMENT_PLAN.md):**
+
+| 判据 | 要求 | 实际 | 状态 |
+|------|------|------|------|
+| #1 algorithm_signal 持续积累 | 是 | 4023 条 algorithm_signal 已落库；replay 脚本就绪 | ✅ |
+| #2 v2 backtest 写 BacktestResult | 是 | daily_backtest_persistence.py 跑出 155 rows + 31 summaries（overall + per-code） | ✅ |
+| #3 Kelly inputs 从 real data 切换 | min_samples=20 后切换 | kelly_inputs_from_summary 已对接 BacktestSummary；overall scope 已切换 | ✅ |
+| #4 metrics_dashboard 输出 4 指标 | 是 | algorithm_signal, long_trigger, kelly_switched, provider_success | ✅ |
+
+**新增组件:**
+- `src/services/backtest_persistence_service.py` — Idempotent upsert，UniqueConstraint (analysis_history_id, eval_window_days, engine_version)
+- `scripts/daily_backtest_persistence.py` — Cron entry，--days-back/--start/--end
+- `scripts/metrics_dashboard.py` — Q3.3 dashboard + Q3.4 staleness gate（--enforce-staleness exit 2）
+- `tests/test_backtest_persistence.py` — 7 测试，SQLite in-memory，idempotent + Kelly inputs threshold
+
+**关键运行结果 (real DB):**
+```
+daily_backtest_persistence.py --start 2026-02-05 --end 2026-05-08:
+  scanned=4064 persisted=155 inserted=155 upserted=0 errors=0
+
+metrics_dashboard.py --days 120:
+  algorithm_signal:  total=4023 by_market={cn:21 us:3100 hk:902}
+  long_trigger:      5.1% in HK (matches Q0 baseline)
+  kelly_inputs:      1/31 switched (3.23%) — overall scope ≥20 samples
+  provider_success:  no snapshots yet (Q2 history needs cron)
+```
+
+**测试**: 7/7 新增 + 168/168 累计 Q0-Q3 模块测试绿。
+

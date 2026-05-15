@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T03:22:23.373Z
-> Files: 522 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-15T03:43:25.309Z
+> Files: 526 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ./
 
@@ -752,15 +752,19 @@
 ## scripts/
 
 - `backtest_portfolio_v3.py` — Portfolio-level walk-forward backtest (Q1). (~6774 tok)
+- `daily_backtest_persistence.py` — Q3.2 — Daily backtest persistence job. (~850 tok)
 - `fundamental_smoke_test.py` — Q2.5 — Fundamental provider smoke test (live network). (~2201 tok)
+- `metrics_dashboard.py` — Q3.3 / Q3.4 — System health metrics + staleness gate. (~2490 tok)
 
 ## src/services/
 
+- `backtest_persistence_service.py` — Q3.1 — Persist v2 backtest evaluations into the BacktestResult / (~3894 tok)
 - `fundamental_history.py` — Q2.4 — FundamentalHistoryStore for valuation_zscore. (~1702 tok)
 - `fundamental_providers.py` — Q2 — FundamentalProvider implementations. (~3828 tok)
 - `news_providers.py` — Q2.6 — NewsProvider Protocol + placeholder impl. (~521 tok)
 
 ## tests/
 
+- `test_backtest_persistence.py` — Q3.* — BacktestPersistenceService + Kelly input adapter tests. (~1892 tok)
 - `test_fundamental_providers.py` — Q2.* — FundamentalProvider + History store + News stub tests. (~3268 tok)
 - `test_portfolio_backtest.py` — Q1.4 — Portfolio backtest harness unit tests. (~974 tok)
