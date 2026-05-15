@@ -492,7 +492,14 @@ def _build_fallback_points(
     payload: Mapping[str, Any],
     price_position: Mapping[str, Any],
 ) -> Dict[str, Any]:
-    """Build fallback sniper points, trying text extraction first then price_position data."""
+    """Build fallback sniper points, trying text extraction first then price_position data.
+
+    P0-4 — Refuses to fabricate matching ideal_buy / stop_loss out of the same
+    support level. When the only available stop reference is the support level
+    that would also drive ideal_buy, ``stop_loss`` is emitted as ``None`` so
+    the renderer surfaces a 待补充 placeholder instead of a misleading
+    breakout_price == stop_loss pair (see report_20260515_2356 regression).
+    """
     # First, try to extract from free-form text (operation_advice, analysis_summary)
     text_fields = [
         payload.get("operation_advice"),
@@ -517,25 +524,29 @@ def _build_fallback_points(
         price_position.get("resistance_level"),
         price_position.get("breakout_level"),
     )
-    stop_loss = _first_non_placeholder(
-        price_position.get("atr_stop_loss"),
-        support,
-    )
+    # P0-4 — Prefer an independent ATR-based stop reference. When unavailable,
+    # we deliberately drop back to None rather than reusing `support` (which
+    # would make stop_loss == ideal_buy whenever the latter also collapsed to
+    # the support level).
+    atr_stop = _first_non_placeholder(price_position.get("atr_stop_loss"))
+
+    ideal_buy = text_levels.get("ideal_buy") or support or current_price
+    # P0-4 — Resolve stop_loss with collision guard.
+    candidate_stop = text_levels.get("stop_loss") or atr_stop
+    if candidate_stop is None:
+        # Last resort: only use `support` as stop when it would NOT clash with
+        # ideal_buy. Otherwise leave stop_loss empty so the renderer surfaces
+        # 待补充 / "—" instead of fabricating breakout==stop.
+        if support is not None and str(support) != str(ideal_buy):
+            candidate_stop = support
 
     return {
-        "ideal_buy": (
-            text_levels.get("ideal_buy")
-            or support
-            or current_price
-        ),
+        "ideal_buy": ideal_buy,
         "secondary_buy": (
             text_levels.get("secondary_buy")
             or current_price
         ),
-        "stop_loss": (
-            text_levels.get("stop_loss")
-            or stop_loss
-        ),
+        "stop_loss": candidate_stop,
         "take_profit": (
             text_levels.get("take_profit")
             or resistance
@@ -766,6 +777,19 @@ def extract_strategy_payload(payload: Optional[Mapping[str, Any]]) -> Dict[str, 
             fallback_points.get("take_profit"),
         ),
     }
+
+    # P0-4 — Cross-cutting guard: if ideal_buy collapses to stop_loss after the
+    # 3-tier resolution, refuse to emit the colliding fields. Suppresses both
+    # ideal_buy and stop_loss so the renderer surfaces 待补充 instead of a
+    # misleading breakout_price == stop_loss pair (root cause of
+    # report_20260515_2356 regression).
+    if (
+        point_values.get("ideal_buy") is not None
+        and point_values.get("stop_loss") is not None
+        and str(point_values["ideal_buy"]).strip() == str(point_values["stop_loss"]).strip()
+    ):
+        point_values["ideal_buy"] = None
+        point_values["stop_loss"] = None
 
     extracted: Dict[str, Any] = {}
     for point_key, raw_value in point_values.items():

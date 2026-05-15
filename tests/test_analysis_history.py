@@ -885,7 +885,13 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         self.assertEqual(report.strategy.action_checklist, ["✅ 均线多头排列", "⚠️ 量能需要继续放大"])
 
     def test_history_detail_falls_back_to_price_position_for_strategy_points(self) -> None:
-        """History detail should reuse dashboard price-position data when sniper points are missing."""
+        """History detail should reuse dashboard price-position data when sniper points are missing.
+
+        P0-4 follow-up — the fallback must produce a *distinct* stop_loss
+        (ATR-based) so the renderer does not emit ideal_buy == stop_loss. The
+        original fixture omitted ``atr_stop_loss`` and asserted the broken
+        behavior; this revision provides it explicitly.
+        """
         if get_history_detail is None:
             self.skipTest("fastapi is not installed in this test environment")
 
@@ -897,6 +903,8 @@ class AnalysisHistoryTestCase(unittest.TestCase):
                     "current_price": "123.4567",
                     "support_level": "120.234",
                     "resistance_level": "130.987",
+                    # P0-4 — independent ATR stop reference
+                    "atr_stop_loss": "118.000",
                 }
             },
             "battle_plan": {
@@ -931,11 +939,16 @@ class AnalysisHistoryTestCase(unittest.TestCase):
 
         self.assertEqual(report.strategy.ideal_buy, "120.23")
         self.assertEqual(report.strategy.secondary_buy, "123.46")
-        self.assertEqual(report.strategy.stop_loss, "120.23")
+        self.assertEqual(report.strategy.stop_loss, "118.00")
         self.assertEqual(report.strategy.take_profit, "130.99")
+        self.assertNotEqual(
+            report.strategy.ideal_buy,
+            report.strategy.stop_loss,
+            "P0-4: ideal_buy must not collapse to stop_loss in the fallback path",
+        )
         self.assertIn("关键支撑位", report.strategy.ideal_buy_reason)
         self.assertIn("当前价", report.strategy.secondary_buy_reason)
-        self.assertIn("120.23", report.strategy.position_strategy.risk_control)
+        self.assertIn("118.00", report.strategy.position_strategy.risk_control)
 
         markdown = HistoryService(self.db).get_markdown_report(str(record_id))
         self.assertIn("120.23", markdown)

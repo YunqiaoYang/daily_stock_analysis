@@ -122,6 +122,12 @@ class AnalysisOutputUtilsTestCase(unittest.TestCase):
         )
 
     def test_extract_strategy_payload_falls_back_to_price_position(self) -> None:
+        """When ATR stop is available, the fallback path remains usable.
+
+        P0-4 follow-up: support-only fallback (no atr_stop_loss) is covered by
+        ``test_extract_strategy_payload_blocks_breakout_eq_stop_fallback`` —
+        that case must not produce ``ideal_buy == stop_loss``.
+        """
         payload = {
             "report_language": "zh",
             "dashboard": {
@@ -130,6 +136,8 @@ class AnalysisOutputUtilsTestCase(unittest.TestCase):
                         "current_price": "123.4567",
                         "support_level": "120.234",
                         "resistance_level": "130.987",
+                        # P0-4 — independent ATR stop avoids the support-collapse.
+                        "atr_stop_loss": "118.000",
                     }
                 },
                 "battle_plan": {
@@ -148,11 +156,49 @@ class AnalysisOutputUtilsTestCase(unittest.TestCase):
 
         self.assertEqual(strategy["ideal_buy"], "120.23")
         self.assertEqual(strategy["secondary_buy"], "123.46")
-        self.assertEqual(strategy["stop_loss"], "120.23")
+        self.assertEqual(strategy["stop_loss"], "118.00")
         self.assertEqual(strategy["take_profit"], "130.99")
         self.assertIn("关键支撑位", strategy["ideal_buy_reason"])
         self.assertIn("当前价", strategy["secondary_buy_reason"])
-        self.assertIn("120.23", strategy["position_strategy"]["risk_control"])
+        self.assertIn("118.00", strategy["position_strategy"]["risk_control"])
+
+    def test_extract_strategy_payload_blocks_breakout_eq_stop_fallback(self) -> None:
+        """P0-4 — when the only support data would make ideal_buy == stop_loss,
+        the renderer must NOT fabricate matching levels; it must mark them as
+        待补充 instead so users see a clear failure (not silent garbage).
+        """
+        payload = {
+            "report_language": "zh",
+            "dashboard": {
+                "data_perspective": {
+                    "price_position": {
+                        "current_price": "478.1",
+                        "support_level": "358.47",
+                        "resistance_level": "525.15",
+                        # No atr_stop_loss → previously ideal_buy and stop_loss
+                        # both collapsed to support_level (358.47).
+                    }
+                },
+                "battle_plan": {
+                    "sniper_points": {
+                        "ideal_buy": "N/A",
+                        "secondary_buy": "",
+                        "stop_loss": "待补充",
+                        "take_profit": None,
+                    }
+                },
+            },
+        }
+
+        strategy = extract_strategy_payload(payload)
+
+        # Either both are placeholder, or they must differ.
+        if strategy["ideal_buy"] not in (None, "", "—", "待补充") and strategy["stop_loss"] not in (None, "", "—", "待补充"):
+            self.assertNotEqual(
+                strategy["ideal_buy"],
+                strategy["stop_loss"],
+                "ideal_buy must not equal stop_loss when both are present",
+            )
 
 
 if __name__ == "__main__":

@@ -670,3 +670,20 @@ SignalEngine 在 HK 完胜 LLM。
 - 修复 pipeline 注入 swing_high (last-20 high) + recent_high + resistance_level (min of resistance_levels)，并把 breakout_price 加入 algorithm_signal payload。
 - 新增 scripts/regression_p0_4_levels.py — 离线复现 SignalEngine 决策（不走 LLM），对任意 ticker 校验四级位的 validate_levels；exit 1 on any violation。
 - 真实数据回归：16 只（NVDA/MU/MRAM/AMD/AAPL/TSLA/WDC/SNDK/INTC/QQQ/ORCL/XOM/FLNC/LUNR/RKLB/ASTS）0/16 violation，全部 breakout_price != stop_loss。
+| 23:51 | Session end: 67 writes across 22 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 19 reads | ~160793 tok |
+| 00:17 | Edited tests/test_analysis_output_utils.py | modified test_extract_strategy_payload_falls_back_to_price_position() | ~950 |
+| 00:18 | Edited src/utils/analysis_output.py | modified _build_fallback_points() | ~757 |
+| 00:18 | Edited src/utils/analysis_output.py | added 1 condition(s) | ~246 |
+| 00:18 | Edited src/services/history_service.py | expanded (+6 lines) | ~276 |
+| 00:19 | Edited src/notification.py | 10→15 lines | ~301 |
+| 00:24 | Edited tests/test_analysis_history.py | modified test_history_detail_falls_back_to_price_position_for_strategy_points() | ~842 |
+
+## 2026-05-16 — P0-4 follow-up: cash-signal rendering bypass
+- Diagnosed report_20260515_2356.md 10/10 stocks 突破买点 == 止损位 + "💡 **" empty template + "综合决策：待补充" propagation.
+- Root cause: analyzer.align_result_with_algorithm only writes sniper_points + runs validate_levels when algo_dir == "long". All 10 stocks were dir=cash → alignment skipped → LLM left sniper_points empty → renderer fell back to _build_fallback_points which sets `ideal_buy = stop_loss = support_level` whenever atr_stop_loss is missing.
+- Fix layers:
+  1) src/utils/analysis_output.py _build_fallback_points — refuse to reuse `support` as stop when it equals ideal_buy; leave stop_loss=None so renderer surfaces 待补充/—.
+  2) extract_strategy_payload — final-stage collision guard: if point_values["ideal_buy"] == point_values["stop_loss"] after 3-tier resolution, suppress BOTH fields.
+  3) Cosmetic: history_service.py + notification.py 量能行 "💡 *meaning*" 当 volume_meaning 为空时直接不渲染。
+- Existing test (test_history_detail_falls_back_to_price_position_for_strategy_points) was codifying the broken behavior; updated fixture to include atr_stop_loss and added an explicit assertNotEqual(ideal_buy, stop_loss) guard.
+- Full non-network suite back to baseline (2107 passed / 59 pre-existing failed). regression_p0_4_levels.py still 0/5 violations on NVDA/MU/MRAM/WDC/SNDK.

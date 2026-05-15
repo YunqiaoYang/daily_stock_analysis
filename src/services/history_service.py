@@ -820,12 +820,18 @@ class HistoryService:
             if vol_data:
                 volume_ratio_display = self._format_metric_value(vol_data.get('volume_ratio'))
                 turnover_rate_display = self._format_metric_value(vol_data.get('turnover_rate'), "%")
-                report_lines.extend([
+                volume_lines = [
                     f"**{labels['volume_label']}**: {labels['volume_ratio_label']} {volume_ratio_display} "
                     f"({vol_data.get('volume_status', '')}) | {labels['turnover_rate_label']} {turnover_rate_display}",
-                    f"💡 *{vol_data.get('volume_meaning', '')}*",
-                    "",
-                ])
+                ]
+                # P0-1 follow-up: drop the 💡 line entirely when meaning is empty
+                # to avoid rendering a dangling "💡 **" placeholder in the
+                # markdown report.
+                volume_meaning = (vol_data.get('volume_meaning') or '').strip()
+                if volume_meaning:
+                    volume_lines.append(f"💡 *{volume_meaning}*")
+                volume_lines.append("")
+                report_lines.extend(volume_lines)
             # 筹码结构
             if chip_data:
                 raw_chip_health = chip_data.get('chip_health', 'N/A')

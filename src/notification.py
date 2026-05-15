@@ -1950,12 +1950,17 @@ class NotificationService(
                     if vol_data:
                         volume_ratio_display = self._format_metric_value(vol_data.get('volume_ratio'))
                         turnover_rate_display = self._format_metric_value(vol_data.get('turnover_rate'), "%")
-                        report_lines.extend([
+                        volume_lines = [
                             f"**{labels['volume_label']}**: {labels['volume_ratio_label']} {volume_ratio_display} ({vol_data.get('volume_status', '')}) | "
                             f"{labels['turnover_rate_label']} {turnover_rate_display}",
-                            f"💡 *{vol_data.get('volume_meaning', '')}*",
-                            "",
-                        ])
+                        ]
+                        # P0-1 follow-up: skip the 💡 line when meaning is empty
+                        # so the markdown does not render a dangling "💡 **".
+                        volume_meaning = (vol_data.get('volume_meaning') or '').strip()
+                        if volume_meaning:
+                            volume_lines.append(f"💡 *{volume_meaning}*")
+                        volume_lines.append("")
+                        report_lines.extend(volume_lines)
                     # 筹码结构
                     if chip_data:
                         chip_health = localize_chip_health(chip_data.get('chip_health', 'N/A'), report_language)
