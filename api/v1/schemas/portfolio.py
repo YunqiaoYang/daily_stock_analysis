@@ -101,6 +101,11 @@ class PortfolioTradeListItem(BaseModel):
     tax: float
     note: Optional[str] = None
     created_at: Optional[str] = None
+    # P1-B — Senior Trader Persona M1 links each trade back to the
+    # analysis_history row that informed it. Surfacing both lets the
+    # frontend jump to the originating report without an extra round-trip.
+    analysis_history_id: Optional[int] = None
+    analysis_query_id: Optional[str] = None
 
 
 class PortfolioTradeListResponse(BaseModel):

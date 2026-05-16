@@ -1554,6 +1554,10 @@ class PortfolioService:
 
     @staticmethod
     def _trade_row_to_dict(row: Any) -> Dict[str, Any]:
+        # P1-B — surface the M1 analysis link so the web "查看分析" jump
+        # works without an extra round-trip.
+        history_id = getattr(row, "analysis_history_id", None)
+        query_id = getattr(row, "analysis_query_id", None)
         return {
             "id": int(row.id),
             "account_id": int(row.account_id),
@@ -1569,6 +1573,8 @@ class PortfolioService:
             "tax": float(row.tax),
             "note": row.note,
             "created_at": row.created_at.isoformat() if row.created_at else None,
+            "analysis_history_id": int(history_id) if history_id is not None else None,
+            "analysis_query_id": query_id if query_id else None,
         }
 
     @staticmethod
