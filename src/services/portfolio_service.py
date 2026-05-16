@@ -1014,6 +1014,15 @@ class PortfolioService:
                     to_currency=account.base_currency,
                     as_of_date=as_of_date,
                 )
+                # Convert the unit price with the same FX path used for the
+                # market value so the position table can display a base
+                # currency price consistent with market_value_base.
+                last_price_base_value, _, _ = self._convert_amount(
+                    amount=float(last_price),
+                    from_currency=currency,
+                    to_currency=account.base_currency,
+                    as_of_date=as_of_date,
+                )
                 unrealized_base = market_base - cost_base
                 fx_stale = fx_stale or stale_market or stale_cost
                 market_base_reliable = self._is_conversion_reliable(
@@ -1032,6 +1041,7 @@ class PortfolioService:
                 market_base = 0.0
                 cost_base = 0.0
                 unrealized_base = 0.0
+                last_price_base_value = 0.0
                 market_base_reliable = False
                 cost_base_reliable = False
 
@@ -1048,6 +1058,7 @@ class PortfolioService:
                     "avg_cost": round(avg_cost, 8),
                     "total_cost": round(total_cost, 8),
                     "last_price": round(float(last_price), 8),
+                    "last_price_base": round(float(last_price_base_value), 8),
                     "market_value_base": round(market_base, 8),
                     "unrealized_pnl_base": round(unrealized_base, 8),
                     "unrealized_pnl_pct": round(unrealized_pct, 8) if unrealized_pct is not None else None,
