@@ -33,6 +33,12 @@ vi.mock('../../api/analysis', async () => {
     ...actual,
     analysisApi: {
       analyzeAsync: vi.fn(),
+      // HomePage queries persona defaults on mount to initialise the toggle;
+      // resolve to a sane default so the legacy test suite keeps working.
+      getPersonaDefaults: vi.fn().mockResolvedValue({
+        enabled: false,
+        defaultAccountIdConfigured: true,
+      }),
     },
   };
 });
@@ -311,5 +317,104 @@ describe('HomePage', () => {
       originalQuery: '600519',
       forceRefresh: true,
     }));
+  });
+
+  describe('Senior Trader Persona toggle', () => {
+    beforeEach(() => {
+      vi.mocked(historyApi.getList).mockResolvedValue({
+        total: 0,
+        page: 1,
+        limit: 20,
+        items: [],
+      });
+      vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({
+        taskId: 'task-persona',
+        status: 'pending',
+      });
+    });
+
+    it('initialises the toggle from the server-side PERSONA_ENABLED default', async () => {
+      vi.mocked(analysisApi.getPersonaDefaults).mockResolvedValue({
+        enabled: true,
+        defaultAccountIdConfigured: true,
+      });
+
+      render(
+        <MemoryRouter>
+          <HomePage />
+        </MemoryRouter>,
+      );
+
+      const toggle = await screen.findByTestId('home-persona-toggle');
+      const checkbox = toggle.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      await waitFor(() => expect(checkbox.checked).toBe(true));
+      expect(checkbox.disabled).toBe(false);
+    });
+
+    it('disables the toggle when no PERSONA_DEFAULT_ACCOUNT_ID is configured', async () => {
+      vi.mocked(analysisApi.getPersonaDefaults).mockResolvedValue({
+        enabled: false,
+        defaultAccountIdConfigured: false,
+      });
+
+      render(
+        <MemoryRouter>
+          <HomePage />
+        </MemoryRouter>,
+      );
+
+      const toggle = await screen.findByTestId('home-persona-toggle');
+      const checkbox = toggle.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      await waitFor(() => expect(checkbox.disabled).toBe(true));
+    });
+
+    it('passes the toggle value through to analyzeAsync as personaEnabled', async () => {
+      vi.mocked(analysisApi.getPersonaDefaults).mockResolvedValue({
+        enabled: false,
+        defaultAccountIdConfigured: true,
+      });
+
+      render(
+        <MemoryRouter>
+          <HomePage />
+        </MemoryRouter>,
+      );
+
+      const toggle = await screen.findByTestId('home-persona-toggle');
+      const checkbox = toggle.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      await waitFor(() => expect(checkbox.disabled).toBe(false));
+      fireEvent.click(checkbox);
+      expect(checkbox.checked).toBe(true);
+
+      const input = screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+      fireEvent.change(input, { target: { value: '600519' } });
+      const submit = screen.getByRole('button', { name: '分析' });
+      fireEvent.click(submit);
+
+      await waitFor(() =>
+        expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ personaEnabled: true }),
+        ),
+      );
+    });
+
+    it('survives a failed persona defaults fetch by falling back to off + disabled', async () => {
+      vi.mocked(analysisApi.getPersonaDefaults).mockRejectedValue(
+        new Error('persona endpoint unavailable'),
+      );
+
+      render(
+        <MemoryRouter>
+          <HomePage />
+        </MemoryRouter>,
+      );
+
+      const toggle = await screen.findByTestId('home-persona-toggle');
+      const checkbox = toggle.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      await waitFor(() => {
+        expect(checkbox.checked).toBe(false);
+        expect(checkbox.disabled).toBe(true);
+      });
+    });
   });
 });

@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { analysisApi } from '../api/analysis';
 import { ApiErrorAlert, ConfirmDialog, Button, EmptyState, InlineAlert } from '../components/common';
 import { DashboardStateBlock } from '../components/dashboard';
 import { ActionableSignalsPanel } from '../components/home/ActionableSignalsPanel';
@@ -31,6 +32,34 @@ const HomePage: React.FC = () => {
     candidates: StockListCandidate[];
   } | null>(null);
   const [selectedBatchCodes, setSelectedBatchCodes] = useState<string[]>([]);
+  // Senior Trader Persona per-request override. Initialised from the
+  // server's PERSONA_ENABLED env so the UI starts in sync with the
+  // backend default; user can flip it for any individual run.
+  const [personaEnabled, setPersonaEnabled] = useState<boolean>(false);
+  const [personaToggleAvailable, setPersonaToggleAvailable] = useState<boolean>(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    analysisApi
+      .getPersonaDefaults()
+      .then((defaults) => {
+        if (cancelled) return;
+        setPersonaEnabled(defaults.enabled);
+        // Without an account id the backend will skip persona anyway —
+        // surface that by disabling (but not hiding) the toggle.
+        setPersonaToggleAvailable(defaults.defaultAccountIdConfigured);
+      })
+      .catch(() => {
+        // Persona endpoint missing or backend unavailable — fall back to
+        // off + disabled so submitting still works the same as before.
+        if (cancelled) return;
+        setPersonaEnabled(false);
+        setPersonaToggleAvailable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const {
     query,
@@ -212,9 +241,10 @@ const HomePage: React.FC = () => {
         stockName,
         originalQuery: query,
         selectionSource: selectionSource ?? 'manual',
+        personaEnabled,
       });
     },
-    [query, submitAnalysis],
+    [personaEnabled, query, submitAnalysis],
   );
 
   const handleAskFollowUp = useCallback(() => {
@@ -239,8 +269,9 @@ const HomePage: React.FC = () => {
       originalQuery: selectedReport.meta.stockCode,
       selectionSource: 'manual',
       forceRefresh: true,
+      personaEnabled,
     });
-  }, [selectedReport, submitAnalysis]);
+  }, [personaEnabled, selectedReport, submitAnalysis]);
 
   const handleDeleteSelectedHistory = useCallback(() => {
     void deleteSelectedHistory();
@@ -347,8 +378,9 @@ const HomePage: React.FC = () => {
       stockCodes: activeListCandidates.map((item) => item.stockCode),
       originalQuery: activeListLabel,
       selectionSource: 'manual',
+      personaEnabled,
     });
-  }, [activeListCandidates, activeListLabel, canAnalyzeActiveList, submitBatchAnalysis]);
+  }, [activeListCandidates, activeListLabel, canAnalyzeActiveList, personaEnabled, submitBatchAnalysis]);
 
   const handleOpenBatchAnalyzeDrawer = useCallback(() => {
     if (!canAnalyzeActiveList) {
@@ -371,9 +403,10 @@ const HomePage: React.FC = () => {
       stockCodes: selectedBatchCodes,
       originalQuery: batchAnalyzeLabel,
       selectionSource: 'manual',
+      personaEnabled,
     });
     setBatchAnalyzeDrawer(null);
-  }, [batchAnalyzeLabel, selectedBatchCodes, submitBatchAnalysis]);
+  }, [batchAnalyzeLabel, personaEnabled, selectedBatchCodes, submitBatchAnalysis]);
 
   const handleToggleBatchCode = useCallback((stockCode: string) => {
     setSelectedBatchCodes((current) => (
@@ -548,6 +581,28 @@ const HomePage: React.FC = () => {
                 className="h-3.5 w-3.5 rounded border-border accent-primary"
               />
               推送通知
+            </label>
+            <label
+              data-testid="home-persona-toggle"
+              title={
+                personaToggleAvailable
+                  ? '勾选后本次分析会调用资深交易员锐评（消耗 LLM 调用）'
+                  : '尚未配置 PERSONA_DEFAULT_ACCOUNT_ID，无法生成锐评'
+              }
+              className={`flex h-10 flex-shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-subtle bg-surface/60 px-3 text-xs select-none transition-colors hover:border-subtle-hover ${
+                personaToggleAvailable
+                  ? 'text-secondary-text hover:text-foreground'
+                  : 'cursor-not-allowed text-disabled hover:text-disabled'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={personaEnabled}
+                disabled={!personaToggleAvailable}
+                onChange={(e) => setPersonaEnabled(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-primary"
+              />
+              资深交易员锐评
             </label>
             <button
               type="button"
