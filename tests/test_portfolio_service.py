@@ -1112,5 +1112,179 @@ class PortfolioServiceTestCase(unittest.TestCase):
                         pass
 
 
+class PortfolioServiceFxLastPriceBaseTestCase(unittest.TestCase):
+    """Snapshot must expose last_price converted into the account base currency.
+
+    Without this, a HKD-base account holding US stocks renders the raw USD
+    price next to a HKD-converted market value — making the position table
+    impossible to read. See P2-FX milestone notes.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.env_path = Path(self.temp_dir.name) / ".env"
+        self.db_path = Path(self.temp_dir.name) / "portfolio_fx_test.db"
+        self.env_path.write_text(
+            "\n".join(
+                [
+                    "STOCK_LIST=AAPL",
+                    "GEMINI_API_KEY=test",
+                    "ADMIN_AUTH_ENABLED=false",
+                    f"DATABASE_PATH={self.db_path}",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        os.environ["ENV_FILE"] = str(self.env_path)
+        os.environ["DATABASE_PATH"] = str(self.db_path)
+        Config.reset_instance()
+        DatabaseManager.reset_instance()
+
+        self.db = DatabaseManager.get_instance()
+        self.service = PortfolioService()
+
+    def tearDown(self) -> None:
+        DatabaseManager.reset_instance()
+        Config.reset_instance()
+        os.environ.pop("ENV_FILE", None)
+        os.environ.pop("DATABASE_PATH", None)
+        self.temp_dir.cleanup()
+
+    def _seed_fx(self, *, src: str, dst: str, rate: float, on: date, stale: bool = False) -> None:
+        self.service.repo.save_fx_rate(
+            from_currency=src,
+            to_currency=dst,
+            rate_date=on,
+            rate=rate,
+            source="unit-test",
+            is_stale=stale,
+        )
+
+    def test_us_position_hkd_account_exposes_converted_last_price(self) -> None:
+        today = date.today()
+        account = self.service.create_account(
+            name="Futu-us", broker="Futu", market="us", base_currency="HKD"
+        )
+        aid = account["id"]
+        self.service.record_cash_ledger(
+            account_id=aid,
+            event_date=today,
+            direction="in",
+            amount=100_000,
+            currency="HKD",
+        )
+        self.service.record_trade(
+            account_id=aid,
+            symbol="AMD",
+            trade_date=today,
+            side="buy",
+            quantity=10,
+            price=250.0,
+            market="us",
+            currency="USD",
+        )
+        self._seed_fx(src="USD", dst="HKD", rate=7.8, on=today)
+
+        with patch.object(
+            PortfolioService,
+            "_fetch_realtime_position_price",
+            return_value=(265.0, "unit-test"),
+        ):
+            snapshot = self.service.get_portfolio_snapshot(
+                account_id=aid, as_of=today, cost_method="fifo"
+            )
+
+        pos = snapshot["accounts"][0]["positions"][0]
+        self.assertAlmostEqual(pos["last_price"], 265.0, places=6)
+        # New invariant: last_price_base is FX-converted into the account
+        # base currency (HKD) so the price column matches market_value_base.
+        self.assertIn("last_price_base", pos)
+        self.assertAlmostEqual(pos["last_price_base"], 265.0 * 7.8, places=6)
+        # Round-trip: market_value_base must equal qty * last_price_base.
+        self.assertAlmostEqual(
+            pos["market_value_base"], pos["quantity"] * pos["last_price_base"], places=6
+        )
+        self.assertEqual(pos["valuation_currency"], "HKD")
+
+    def test_same_currency_position_last_price_base_equals_last_price(self) -> None:
+        today = date.today()
+        account = self.service.create_account(
+            name="Futu-hk", broker="Futu", market="hk", base_currency="HKD"
+        )
+        aid = account["id"]
+        self.service.record_cash_ledger(
+            account_id=aid,
+            event_date=today,
+            direction="in",
+            amount=100_000,
+            currency="HKD",
+        )
+        self.service.record_trade(
+            account_id=aid,
+            symbol="HK00700",
+            trade_date=today,
+            side="buy",
+            quantity=100,
+            price=300.0,
+            market="hk",
+            currency="HKD",
+        )
+
+        with patch.object(
+            PortfolioService,
+            "_fetch_realtime_position_price",
+            return_value=(320.0, "unit-test"),
+        ):
+            snapshot = self.service.get_portfolio_snapshot(
+                account_id=aid, as_of=today, cost_method="fifo"
+            )
+
+        pos = snapshot["accounts"][0]["positions"][0]
+        self.assertAlmostEqual(pos["last_price"], 320.0, places=6)
+        self.assertAlmostEqual(pos["last_price_base"], 320.0, places=6)
+
+    def test_unavailable_price_yields_zero_last_price_base(self) -> None:
+        today = date.today()
+        account = self.service.create_account(
+            name="Futu-us", broker="Futu", market="us", base_currency="HKD"
+        )
+        aid = account["id"]
+        self.service.record_cash_ledger(
+            account_id=aid,
+            event_date=today,
+            direction="in",
+            amount=100_000,
+            currency="HKD",
+        )
+        self.service.record_trade(
+            account_id=aid,
+            symbol="LUNR",
+            trade_date=today,
+            side="buy",
+            quantity=50,
+            price=20.0,
+            market="us",
+            currency="USD",
+        )
+        self._seed_fx(src="USD", dst="HKD", rate=7.8, on=today)
+
+        with patch.object(
+            PortfolioService,
+            "_fetch_realtime_position_price",
+            return_value=(None, "unit-test"),
+        ):
+            snapshot = self.service.get_portfolio_snapshot(
+                account_id=aid, as_of=today, cost_method="fifo"
+            )
+
+        pos = snapshot["accounts"][0]["positions"][0]
+        self.assertFalse(pos["price_available"])
+        self.assertAlmostEqual(pos["last_price"], 0.0, places=6)
+        self.assertAlmostEqual(pos["last_price_base"], 0.0, places=6)
+        self.assertAlmostEqual(pos["market_value_base"], 0.0, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()
