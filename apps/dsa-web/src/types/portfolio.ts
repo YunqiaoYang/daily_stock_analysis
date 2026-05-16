@@ -44,6 +44,9 @@ export interface PortfolioPositionItem {
   avgCost: number;
   totalCost: number;
   lastPrice: number;
+  // FX-converted unit price in the account base currency. Optional so the
+  // UI keeps working against pre-P2-FX backend responses.
+  lastPriceBase?: number;
   marketValueBase: number;
   unrealizedPnlBase: number;
   unrealizedPnlPct?: number | null;
