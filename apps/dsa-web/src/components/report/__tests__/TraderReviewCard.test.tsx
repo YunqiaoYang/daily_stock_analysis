@@ -90,4 +90,29 @@ describe('TraderReviewCard', () => {
     render(<TraderReviewCard section={section} />);
     expect(screen.queryByTestId('trader-stock-X')).not.toBeInTheDocument();
   });
+
+  // P2-1 — colour-coded tone rails per agreement / label.
+  it('stamps a data-tone attribute per agreement level and trade label', () => {
+    render(<TraderReviewCard section={fullSection()} />);
+
+    const muRow = screen.getByTestId('trader-stock-MU');
+    expect(muRow.getAttribute('data-tone')).toBe('neutral');
+    const nvdaRow = screen.getByTestId('trader-stock-NVDA');
+    expect(nvdaRow.getAttribute('data-tone')).toBe('dissent');
+
+    const goodTrade = screen.getByTestId('trader-trade-9');
+    expect(goodTrade.getAttribute('data-tone')).toBe('good');
+    const badTrade = screen.getByTestId('trader-trade-12');
+    expect(badTrade.getAttribute('data-tone')).toBe('bad');
+  });
+
+  it('surfaces a Chinese agreement/label hint next to each row', () => {
+    render(<TraderReviewCard section={fullSection()} />);
+    // Multiple rows may share "中立"; we only assert at least one exists
+    // alongside the deterministic "异议" / "可取" / "失误" labels.
+    expect(screen.getAllByText('中立').length).toBeGreaterThan(0);
+    expect(screen.getByText('异议')).toBeInTheDocument();
+    expect(screen.getByText('可取')).toBeInTheDocument();
+    expect(screen.getByText('失误')).toBeInTheDocument();
+  });
 });

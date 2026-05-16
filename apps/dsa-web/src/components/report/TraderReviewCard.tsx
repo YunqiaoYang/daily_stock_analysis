@@ -23,6 +23,34 @@ const LABEL_EMOJI: Record<TradeLabel, string> = {
   bad: '⚠️',
 };
 
+// P2-1 — pair each agreement / label with a left border colour and
+// subtle tinted background so the user can spot dissent / bad reviews
+// without parsing emoji. Tones reuse the existing --success / --warning
+// / --danger tokens so dark and light themes stay consistent.
+const AGREEMENT_TONE: Record<AgreementLevel, string> = {
+  agree: 'border-l-success/70 bg-success/[0.06]',
+  neutral: 'border-l-white/15 bg-foreground/[0.03]',
+  dissent: 'border-l-warning/70 bg-warning/[0.08]',
+};
+
+const LABEL_TONE: Record<TradeLabel, string> = {
+  good: 'border-l-success/70 bg-success/[0.06]',
+  neutral: 'border-l-white/15 bg-foreground/[0.03]',
+  bad: 'border-l-danger/70 bg-danger/[0.08]',
+};
+
+const AGREEMENT_LABEL: Record<AgreementLevel, string> = {
+  agree: '认同',
+  neutral: '中立',
+  dissent: '异议',
+};
+
+const LABEL_TEXT: Record<TradeLabel, string> = {
+  good: '可取',
+  neutral: '一般',
+  bad: '失误',
+};
+
 const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-muted-text">
     {children}
@@ -30,7 +58,7 @@ const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 );
 
 const QuoteBlock: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <div className="rounded-lg border border-white/10 bg-black/10 p-3 text-sm leading-6 text-foreground">
+  <div className="rounded-lg border border-white/10 bg-foreground/[0.04] p-3 text-sm leading-6 text-foreground">
     {children}
   </div>
 );
@@ -113,7 +141,7 @@ export const TraderReviewCard: React.FC<TraderReviewCardProps> = ({ section }) =
       </div>
 
       {coolDown && (
-        <div className="mb-3 rounded-lg border border-danger/30 bg-danger/10 p-3 text-sm text-danger">
+        <div className="mb-3 rounded-lg border border-l-4 border-danger/40 border-l-danger bg-danger/10 p-3 text-sm leading-6 text-foreground">
           最近一次亏损落地未满 24 小时，本次锐评切换到冷静期文案，建议暂停开新仓。
         </div>
       )}
@@ -147,7 +175,7 @@ export const TraderReviewCard: React.FC<TraderReviewCardProps> = ({ section }) =
       )}
 
       {visibleDissent && (
-        <div className="mb-3 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm leading-6 text-foreground">
+        <div className="mb-3 rounded-lg border border-l-4 border-warning/40 border-l-warning bg-warning/10 p-3 text-sm leading-6 text-foreground">
           <span className="font-semibold">⚠️ 异议：</span>
           {visibleDissent}
         </div>
@@ -156,20 +184,24 @@ export const TraderReviewCard: React.FC<TraderReviewCardProps> = ({ section }) =
       {perStock.length > 0 && (
         <div className="mb-3">
           <SectionTitle>持仓分股锐评</SectionTitle>
-          <ul className="space-y-1.5 text-sm leading-6 text-foreground">
+          <ul className="space-y-2 text-sm leading-6 text-foreground">
             {perStock.map((entry) => {
               const level = (entry.agreementLevel || 'neutral') as AgreementLevel;
               const emoji = AGREEMENT_EMOJI[level] ?? '⚖️';
               return (
                 <li
                   key={entry.code}
-                  className="flex items-start gap-2"
+                  className={`flex items-start gap-2 rounded-md border-l-4 px-3 py-2 ${AGREEMENT_TONE[level]}`}
                   data-testid={`trader-stock-${entry.code}`}
+                  data-tone={level}
                 >
                   <span aria-hidden="true">{emoji}</span>
-                  <span>
+                  <span className="flex-1">
                     <span className="font-mono font-semibold">{entry.code}</span>
-                    <span className="ml-2">{entry.review}</span>
+                    <span className="ml-2 text-[10px] uppercase tracking-wider text-muted-text">
+                      {AGREEMENT_LABEL[level]}
+                    </span>
+                    <span className="mt-1 block">{entry.review}</span>
                   </span>
                 </li>
               );
@@ -181,20 +213,24 @@ export const TraderReviewCard: React.FC<TraderReviewCardProps> = ({ section }) =
       {tradeReviews.length > 0 && (
         <div className="mb-3">
           <SectionTitle>近期交易复盘</SectionTitle>
-          <ul className="space-y-1.5 text-sm leading-6 text-foreground">
+          <ul className="space-y-2 text-sm leading-6 text-foreground">
             {tradeReviews.map((entry) => {
               const label = (entry.label || 'neutral') as TradeLabel;
               const emoji = LABEL_EMOJI[label] ?? '⚖️';
               return (
                 <li
                   key={entry.tradeId}
-                  className="flex items-start gap-2"
+                  className={`flex items-start gap-2 rounded-md border-l-4 px-3 py-2 ${LABEL_TONE[label]}`}
                   data-testid={`trader-trade-${entry.tradeId}`}
+                  data-tone={label}
                 >
                   <span aria-hidden="true">{emoji}</span>
-                  <span>
+                  <span className="flex-1">
                     <span className="font-mono">trade #{entry.tradeId}</span>
-                    <span className="ml-2">{entry.comment}</span>
+                    <span className="ml-2 text-[10px] uppercase tracking-wider text-muted-text">
+                      {LABEL_TEXT[label]}
+                    </span>
+                    <span className="mt-1 block">{entry.comment}</span>
                   </span>
                 </li>
               );
@@ -204,7 +240,7 @@ export const TraderReviewCard: React.FC<TraderReviewCardProps> = ({ section }) =
       )}
 
       {violations.length > 0 && (
-        <details className="mt-3 rounded-lg border border-white/10 bg-black/10 p-3 text-xs text-muted-text">
+        <details className="mt-3 rounded-lg border border-white/10 bg-foreground/[0.04] p-3 text-xs text-muted-text">
           <summary className="cursor-pointer font-semibold">校验日志</summary>
           <ul className="mt-2 list-disc space-y-1 pl-5">
             {violations.map((violation, idx) => (
