@@ -1349,98 +1349,158 @@ const PortfolioPage: React.FC = () => {
             <div className="text-[11px] text-secondary">
               {writeBlocked ? '删除修正仅在单账户视图可用。请先选择具体账户后再删除错误流水。' : '如有错误流水，可直接删除后重新录入。'}
             </div>
-            <div className="max-h-64 overflow-auto rounded-lg border border-white/10 p-2">
-              {eventType === 'trade' && tradeEvents.map((item) => (
-                <div key={`t-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
-                  <div className="min-w-0">
-                    {item.tradeDate} {formatSideLabel(item.side)} {item.symbol} 数量={item.quantity} 价格={item.price}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {item.analysisHistoryId ? (
-                      <button
-                        type="button"
-                        className="btn-secondary !px-3 !py-1 !text-[11px]"
-                        aria-label={`查看 ${item.symbol} ${item.tradeDate} 交易对应的分析报告`}
-                        data-testid={`trade-view-analysis-${item.id}`}
-                        onClick={() => handleOpenLinkedAnalysis(item.analysisHistoryId!)}
-                      >
-                        📊 查看分析
-                      </button>
-                    ) : (
-                      <span
-                        className="text-[11px] text-muted-text"
-                        aria-label="trade_date 前 7 天内没有匹配的分析记录"
-                        data-testid={`trade-no-analysis-${item.id}`}
-                      >
-                        — 无关联分析
+            {/* P2-4 — event ledger rows aligned into a grid. trade uses
+                  date / side / symbol / qty / price / link / 删除 columns;
+                  cash uses date / direction / amount / currency / 删除;
+                  corporate uses date / type / symbol / 删除. Header row
+                  matches the column template so the eye can scan columns
+                  instead of parsing prose. */}
+            <div className="max-h-64 overflow-auto rounded-lg border border-white/10">
+              {eventType === 'trade' ? (
+                <div className="grid grid-cols-[88px_44px_72px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)] items-center gap-2 border-b border-white/10 bg-foreground/[0.03] px-2 py-1 text-[10px] uppercase tracking-wider text-muted-text">
+                  <span>日期</span>
+                  <span>方向</span>
+                  <span>代码</span>
+                  <span className="text-right">数量</span>
+                  <span className="text-right">价格</span>
+                  <span className="text-right">操作</span>
+                </div>
+              ) : null}
+              {eventType === 'cash' ? (
+                <div className="grid grid-cols-[88px_56px_minmax(0,1fr)_64px_72px] items-center gap-2 border-b border-white/10 bg-foreground/[0.03] px-2 py-1 text-[10px] uppercase tracking-wider text-muted-text">
+                  <span>日期</span>
+                  <span>方向</span>
+                  <span className="text-right">金额</span>
+                  <span>币种</span>
+                  <span className="text-right">操作</span>
+                </div>
+              ) : null}
+              {eventType === 'corporate' ? (
+                <div className="grid grid-cols-[88px_88px_minmax(0,1fr)_72px] items-center gap-2 border-b border-white/10 bg-foreground/[0.03] px-2 py-1 text-[10px] uppercase tracking-wider text-muted-text">
+                  <span>日期</span>
+                  <span>类型</span>
+                  <span>代码</span>
+                  <span className="text-right">操作</span>
+                </div>
+              ) : null}
+              <div>
+                {eventType === 'trade' && tradeEvents.map((item) => {
+                  const sideTone = item.side === 'buy' ? 'text-success' : 'text-danger';
+                  return (
+                    <div
+                      key={`t-${item.id}`}
+                      className="grid grid-cols-[88px_44px_72px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)] items-center gap-2 border-b border-white/5 px-2 py-1.5 text-xs"
+                      data-testid={`trade-row-${item.id}`}
+                    >
+                      <span className="tabular-nums text-secondary">{item.tradeDate}</span>
+                      <span className={`font-semibold ${sideTone}`}>{formatSideLabel(item.side)}</span>
+                      <span className="truncate font-mono text-foreground">{item.symbol}</span>
+                      <span className="text-right tabular-nums text-foreground">{item.quantity}</span>
+                      <span className="text-right tabular-nums text-foreground">{item.price}</span>
+                      <span className="flex items-center justify-end gap-1.5">
+                        {item.analysisHistoryId ? (
+                          <button
+                            type="button"
+                            className="btn-secondary !px-2 !py-0.5 !text-[11px]"
+                            aria-label={`查看 ${item.symbol} ${item.tradeDate} 交易对应的分析报告`}
+                            data-testid={`trade-view-analysis-${item.id}`}
+                            onClick={() => handleOpenLinkedAnalysis(item.analysisHistoryId!)}
+                          >
+                            📊
+                          </button>
+                        ) : (
+                          <span
+                            className="text-[10px] text-muted-text"
+                            aria-label="trade_date 前 7 天内没有匹配的分析记录"
+                            data-testid={`trade-no-analysis-${item.id}`}
+                          >
+                            —
+                          </span>
+                        )}
+                        {!writeBlocked ? (
+                          <button
+                            type="button"
+                            className="btn-secondary !px-2 !py-0.5 !text-[11px]"
+                            onClick={() => openDeleteDialog({
+                              eventType: 'trade',
+                              id: item.id,
+                              message: `确认删除 ${item.tradeDate} 的${formatSideLabel(item.side)}流水 ${item.symbol}（数量 ${item.quantity}，价格 ${item.price}）吗？`,
+                            })}
+                          >
+                            删除
+                          </button>
+                        ) : null}
                       </span>
-                    )}
-                    {!writeBlocked ? (
-                      <button
-                        type="button"
-                        className="btn-secondary !px-3 !py-1 !text-[11px]"
-                        onClick={() => openDeleteDialog({
-                          eventType: 'trade',
-                          id: item.id,
-                          message: `确认删除 ${item.tradeDate} 的${formatSideLabel(item.side)}流水 ${item.symbol}（数量 ${item.quantity}，价格 ${item.price}）吗？`,
-                        })}
-                      >
-                        删除
-                      </button>
+                    </div>
+                  );
+                })}
+                {eventType === 'cash' && cashEvents.map((item) => {
+                  const dirTone = item.direction === 'in' ? 'text-success' : 'text-danger';
+                  return (
+                    <div
+                      key={`c-${item.id}`}
+                      className="grid grid-cols-[88px_56px_minmax(0,1fr)_64px_72px] items-center gap-2 border-b border-white/5 px-2 py-1.5 text-xs"
+                      data-testid={`cash-row-${item.id}`}
+                    >
+                      <span className="tabular-nums text-secondary">{item.eventDate}</span>
+                      <span className={`font-semibold ${dirTone}`}>{formatCashDirectionLabel(item.direction)}</span>
+                      <span className="text-right tabular-nums text-foreground">{item.amount}</span>
+                      <span className="font-mono text-foreground">{item.currency}</span>
+                      <span className="flex items-center justify-end gap-1.5">
+                        {!writeBlocked ? (
+                          <button
+                            type="button"
+                            className="btn-secondary !px-2 !py-0.5 !text-[11px]"
+                            onClick={() => openDeleteDialog({
+                              eventType: 'cash',
+                              id: item.id,
+                              message: `确认删除 ${item.eventDate} 的资金流水（${formatCashDirectionLabel(item.direction)} ${item.amount} ${item.currency}）吗？`,
+                            })}
+                          >
+                            删除
+                          </button>
+                        ) : null}
+                      </span>
+                    </div>
+                  );
+                })}
+                {eventType === 'corporate' && corporateEvents.map((item) => (
+                  <div
+                    key={`ca-${item.id}`}
+                    className="grid grid-cols-[88px_88px_minmax(0,1fr)_72px] items-center gap-2 border-b border-white/5 px-2 py-1.5 text-xs"
+                    data-testid={`corporate-row-${item.id}`}
+                  >
+                    <span className="tabular-nums text-secondary">{item.effectiveDate}</span>
+                    <span className="font-semibold text-foreground">{formatCorporateActionLabel(item.actionType)}</span>
+                    <span className="truncate font-mono text-foreground">{item.symbol}</span>
+                    <span className="flex items-center justify-end gap-1.5">
+                      {!writeBlocked ? (
+                        <button
+                          type="button"
+                          className="btn-secondary !px-2 !py-0.5 !text-[11px]"
+                          onClick={() => openDeleteDialog({
+                            eventType: 'corporate',
+                            id: item.id,
+                            message: `确认删除 ${item.effectiveDate} 的公司行为 ${formatCorporateActionLabel(item.actionType)}（${item.symbol}）吗？`,
+                          })}
+                        >
+                          删除
+                        </button>
+                      ) : null}
+                    </span>
+                  </div>
+                ))}
+                {!eventLoading
+                  && ((eventType === 'trade' && tradeEvents.length === 0)
+                    || (eventType === 'cash' && cashEvents.length === 0)
+                    || (eventType === 'corporate' && corporateEvents.length === 0)) ? (
+                      <EmptyState
+                        title="暂无流水"
+                        description="调整筛选条件或先录入一笔交易、资金流水或公司行为。"
+                        className="border-none bg-transparent px-3 py-6 shadow-none"
+                      />
                     ) : null}
-                  </div>
-                </div>
-              ))}
-              {eventType === 'cash' && cashEvents.map((item) => (
-                <div key={`c-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
-                  <div className="min-w-0">
-                    {item.eventDate} {formatCashDirectionLabel(item.direction)} {item.amount} {item.currency}
-                  </div>
-                  {!writeBlocked ? (
-                    <button
-                      type="button"
-                      className="btn-secondary shrink-0 !px-3 !py-1 !text-[11px]"
-                      onClick={() => openDeleteDialog({
-                        eventType: 'cash',
-                        id: item.id,
-                        message: `确认删除 ${item.eventDate} 的资金流水（${formatCashDirectionLabel(item.direction)} ${item.amount} ${item.currency}）吗？`,
-                      })}
-                    >
-                      删除
-                    </button>
-                  ) : null}
-                </div>
-              ))}
-              {eventType === 'corporate' && corporateEvents.map((item) => (
-                <div key={`ca-${item.id}`} className="flex items-start justify-between gap-3 border-b border-white/5 py-2 text-xs text-secondary">
-                  <div className="min-w-0">
-                    {item.effectiveDate} {formatCorporateActionLabel(item.actionType)} {item.symbol}
-                  </div>
-                  {!writeBlocked ? (
-                    <button
-                      type="button"
-                      className="btn-secondary shrink-0 !px-3 !py-1 !text-[11px]"
-                      onClick={() => openDeleteDialog({
-                        eventType: 'corporate',
-                        id: item.id,
-                        message: `确认删除 ${item.effectiveDate} 的公司行为 ${formatCorporateActionLabel(item.actionType)}（${item.symbol}）吗？`,
-                      })}
-                    >
-                      删除
-                    </button>
-                  ) : null}
-                </div>
-              ))}
-              {!eventLoading
-                && ((eventType === 'trade' && tradeEvents.length === 0)
-                  || (eventType === 'cash' && cashEvents.length === 0)
-                  || (eventType === 'corporate' && corporateEvents.length === 0)) ? (
-                    <EmptyState
-                      title="暂无流水"
-                      description="调整筛选条件或先录入一笔交易、资金流水或公司行为。"
-                      className="border-none bg-transparent px-3 py-6 shadow-none"
-                    />
-                  ) : null}
+              </div>
             </div>
             <div className="flex items-center justify-between text-xs text-secondary">
               <span>第 {eventPage} / {totalEventPages} 页</span>

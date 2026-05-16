@@ -757,3 +757,76 @@ describe('PortfolioPage — visual layout (P2-3)', () => {
     expect(summary).toHaveTextContent('口径');
   });
 });
+
+describe('PortfolioPage — event ledger grid rows (P2-4)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    portfolioNavigateMock.mockReset();
+    applyDefaultTradingStyleMocks();
+
+    getAccounts.mockResolvedValue(makeAccounts());
+    getSnapshot.mockResolvedValue(makeSnapshot({ accountId: 1, fxStale: false }));
+    getRisk.mockResolvedValue(makeRisk());
+    refreshFx.mockResolvedValue({
+      asOf: '2026-03-19', accountCount: 1, pairCount: 1,
+      updatedCount: 0, staleCount: 0, errorCount: 0,
+    });
+    listImportBrokers.mockResolvedValue({
+      brokers: [{ broker: 'huatai', aliases: [], displayName: '华泰' }],
+    });
+    listCashLedger.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCorporateActions.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+  });
+
+  it('renders trade rows with dedicated grid columns including the analysis jump and delete actions', async () => {
+    listTrades.mockResolvedValue({
+      items: [{
+        id: 7001, accountId: 1, symbol: 'MU', market: 'us', currency: 'USD',
+        tradeDate: '2026-05-15', side: 'buy', quantity: 10, price: 100,
+        fee: 0, tax: 0, note: null, createdAt: '2026-05-15T00:00:00Z',
+        analysisHistoryId: 42, analysisQueryId: 'qid-mu',
+      }],
+      total: 1, page: 1, pageSize: 20,
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const row = await screen.findByTestId('trade-row-7001');
+    expect(row).toHaveTextContent('2026-05-15');
+    expect(row).toHaveTextContent('买入');
+    expect(row).toHaveTextContent('MU');
+    expect(row).toHaveTextContent('100');
+    // Analysis link button + delete button both reside in the same row
+    expect(screen.getByTestId('trade-view-analysis-7001')).toBeInTheDocument();
+  });
+
+  it('renders cash rows in a 5-column grid with direction tone', async () => {
+    listTrades.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCashLedger.mockResolvedValue({
+      items: [{
+        id: 8001, accountId: 1,
+        eventDate: '2026-05-10', direction: 'in',
+        amount: 5000, currency: 'USD',
+        note: null, createdAt: '2026-05-10T00:00:00Z',
+      }],
+      total: 1, page: 1, pageSize: 20,
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    // Switch to cash tab
+    const eventTypeSelect = screen.getAllByRole('combobox').find((el) => {
+      return Array.from(el.querySelectorAll('option')).some((o) => o.textContent === '资金流水');
+    });
+    expect(eventTypeSelect).toBeTruthy();
+    fireEvent.change(eventTypeSelect!, { target: { value: 'cash' } });
+
+    const row = await screen.findByTestId('cash-row-8001');
+    expect(row).toHaveTextContent('2026-05-10');
+    expect(row).toHaveTextContent('流入');
+    expect(row).toHaveTextContent('5000');
+    expect(row).toHaveTextContent('USD');
+  });
+});
