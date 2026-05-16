@@ -3151,51 +3151,86 @@ class StockAnalysisPipeline:
         operator opted in via ``PERSONA_ENABLED``. Always returns None on
         failure so the main pipeline cannot be broken by the persona path.
         """
-        if not getattr(self.config, "persona_enabled", False):
-            return None
-        account_id = getattr(self.config, "persona_default_account_id", None)
-        if not account_id:
-            logger.info(
-                "[Persona] enabled but no PERSONA_DEFAULT_ACCOUNT_ID set; skipping"
-            )
-            return None
+        return compute_and_persist_persona_review(
+            db_manager=self.db,
+            enabled_override=None,  # main.py run uses env directly
+            env_enabled=bool(getattr(self.config, "persona_enabled", False)),
+            account_id=getattr(self.config, "persona_default_account_id", None),
+            scope="daily",
+        )
+
+
+def compute_and_persist_persona_review(
+    *,
+    db_manager: Any,
+    enabled_override: Optional[bool],
+    env_enabled: bool,
+    account_id: Optional[Any],
+    scope: str = "daily",
+) -> Optional[Any]:
+    """Shared persona-review compute path used by both the ``main.py`` run
+    and the Web /analyze endpoint.
+
+    Args:
+        db_manager: live DatabaseManager — passed through to the service /
+            repository so tests can supply isolated SQLite instances.
+        enabled_override: explicit per-request toggle. ``None`` means
+            "use env"; ``True`` / ``False`` win over env.
+        env_enabled: PERSONA_ENABLED current value (only consulted when
+            ``enabled_override`` is None).
+        account_id: PERSONA_DEFAULT_ACCOUNT_ID; falsy → skip + info log.
+        scope: snapshot row scope tag (``daily`` for both today).
+
+    Returns the TraderReviewResult on success, ``None`` when disabled /
+    skipped / failed (fail-soft — never raises).
+    """
+    if enabled_override is None:
+        enabled = env_enabled
+    else:
+        enabled = bool(enabled_override)
+    if not enabled:
+        return None
+    if not account_id:
+        logger.info(
+            "[Persona] enabled but no PERSONA_DEFAULT_ACCOUNT_ID set; skipping"
+        )
+        return None
+    try:
+        from src.services.trader_persona_service import TraderPersonaService
+
+        svc = TraderPersonaService(db_manager=db_manager)
+        result = svc.run_review(account_id=int(account_id))
+        logger.info(
+            "[Persona] review generated for account_id=%s observations=%d violations=%d",
+            account_id,
+            result.observations_recorded,
+            len(result.validation.get("violations", [])),
+        )
         try:
-            from src.services.trader_persona_service import TraderPersonaService
-            svc = TraderPersonaService(db_manager=self.db)
-            result = svc.run_review(account_id=int(account_id))
-            logger.info(
-                "[Persona] review generated for account_id=%s observations=%d violations=%d",
-                account_id,
-                result.observations_recorded,
-                len(result.validation.get("violations", [])),
+            from src.repositories.persona_repo import (
+                PersonaReviewSnapshotRepository,
             )
-            # P1-A — persist the aggregate review so the per-stock
-            # analysis API can surface it. Fail-soft: a persistence error
-            # must not break the markdown render path.
-            try:
-                from src.repositories.persona_repo import (
-                    PersonaReviewSnapshotRepository,
+
+            repo = PersonaReviewSnapshotRepository(db_manager=db_manager)
+            snapshot_id = repo.persist(
+                account_id=int(account_id),
+                review=result.review,
+                validation=result.validation,
+                cool_down_required=result.cool_down_required,
+                scope=scope,
+                generated_at=result.generated_at,
+            )
+            if snapshot_id:
+                logger.info(
+                    "[Persona] snapshot persisted id=%d account_id=%s",
+                    snapshot_id, account_id,
                 )
-                repo = PersonaReviewSnapshotRepository(db_manager=self.db)
-                snapshot_id = repo.persist(
-                    account_id=int(account_id),
-                    review=result.review,
-                    validation=result.validation,
-                    cool_down_required=result.cool_down_required,
-                    scope="daily",
-                    generated_at=result.generated_at,
-                )
-                if snapshot_id:
-                    logger.info(
-                        "[Persona] snapshot persisted id=%d account_id=%s",
-                        snapshot_id, account_id,
-                    )
-            except Exception as persist_exc:
-                logger.warning(
-                    "[Persona] snapshot persistence failed: %s",
-                    persist_exc, exc_info=True,
-                )
-            return result
-        except Exception as exc:
-            logger.warning("[Persona] run_review failed: %s", exc, exc_info=True)
-            return None
+        except Exception as persist_exc:
+            logger.warning(
+                "[Persona] snapshot persistence failed: %s",
+                persist_exc, exc_info=True,
+            )
+        return result
+    except Exception as exc:
+        logger.warning("[Persona] run_review failed: %s", exc, exc_info=True)
+        return None

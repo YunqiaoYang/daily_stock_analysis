@@ -48,10 +48,11 @@ class AnalysisService:
         send_notification: bool = True,
         save_local_report: bool = True,
         progress_callback: Optional[Callable[[int, str], None]] = None,
+        persona_enabled: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         执行股票分析
-        
+
         Args:
             stock_code: 股票代码
             report_type: 报告类型 (simple/detailed)
@@ -59,7 +60,9 @@ class AnalysisService:
             query_id: 查询 ID（可选）
             send_notification: 是否发送通知（API 触发默认发送）
             save_local_report: 是否保存单股本地 Markdown 报告
-            
+            persona_enabled: 本次分析是否生成资深交易员锐评，None 沿用
+                ``PERSONA_ENABLED`` 默认。
+
         Returns:
             分析结果字典，包含:
             - stock_code: 股票代码
@@ -74,6 +77,7 @@ class AnalysisService:
             send_notification=send_notification,
             save_local_report=save_local_report,
             progress_callback=progress_callback,
+            persona_enabled=persona_enabled,
         )
         return response
 
@@ -86,6 +90,7 @@ class AnalysisService:
         send_notification: bool = True,
         save_local_report: bool = True,
         progress_callback: Optional[Callable[[int, str], None]] = None,
+        persona_enabled: Optional[bool] = None,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[Any]]:
         """
         执行股票分析，并返回 API 响应与原始 AnalysisResult。
@@ -135,7 +140,28 @@ class AnalysisService:
                 self.last_error = getattr(result, "error_message", None) or f"分析股票 {stock_code} 失败"
                 logger.warning(f"分析股票 {stock_code} 未成功完成: {self.last_error}")
                 return None, None
-            
+
+            # Persona review (M4 / P1-A) — Web 触发的分析也走 persona 路径，
+            # 写入 persona_review_snapshots 后由 endpoint 的
+            # load_trader_review_section 读取并填充 report.trader_review。
+            # Fail-soft：任何异常都不影响分析结果返回。
+            try:
+                from src.core.pipeline import compute_and_persist_persona_review
+
+                compute_and_persist_persona_review(
+                    db_manager=pipeline.db,
+                    enabled_override=persona_enabled,
+                    env_enabled=bool(getattr(config, "persona_enabled", False)),
+                    account_id=getattr(config, "persona_default_account_id", None),
+                    scope="daily",
+                )
+            except Exception as persona_exc:
+                logger.warning(
+                    "Persona compute failed (non-fatal): %s",
+                    persona_exc,
+                    exc_info=True,
+                )
+
             # 构建响应
             response = self._build_analysis_response(result, query_id, report_type=rt.value)
             return response, result

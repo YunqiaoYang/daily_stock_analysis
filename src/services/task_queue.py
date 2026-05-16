@@ -360,6 +360,7 @@ class AnalysisTaskQueue:
         report_type: str = "detailed",
         force_refresh: bool = False,
         notify: bool = True,
+        persona_enabled: Optional[bool] = None,
     ) -> Tuple[List[TaskInfo], List[DuplicateTaskError]]:
         """
         Submit analysis tasks in batch.
@@ -425,6 +426,7 @@ class AnalysisTaskQueue:
                         notify,
                         batch_id,
                         batch_info is None,
+                        persona_enabled,
                     )
                 except Exception:
                     # Roll back the current batch to avoid partial submission.
@@ -638,6 +640,7 @@ class AnalysisTaskQueue:
         notify: bool = True,
         batch_id: Optional[str] = None,
         save_local_report: bool = True,
+        persona_enabled: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         执行分析任务（在线程池中运行）
@@ -681,6 +684,7 @@ class AnalysisTaskQueue:
                 send_notification=notify,
                 progress_callback=_on_progress,
                 save_local_report=save_local_report,
+                persona_enabled=persona_enabled,
             )
             
             if result:
