@@ -94,7 +94,14 @@ function hasPositionPrice(row: PortfolioPositionItem): boolean {
 
 function formatPositionPrice(row: PortfolioPositionItem): string {
   if (!hasPositionPrice(row)) return '--';
-  return row.lastPrice.toFixed(4);
+  // Prefer the FX-converted price so the column reads in the account base
+  // currency, matching marketValueBase. Legacy responses without
+  // lastPriceBase fall back to the raw lastPrice.
+  const value =
+    typeof row.lastPriceBase === 'number' && Number.isFinite(row.lastPriceBase) && row.lastPriceBase > 0
+      ? row.lastPriceBase
+      : row.lastPrice;
+  return value.toFixed(4);
 }
 
 function formatPositionMoney(value: number, row: PortfolioPositionItem): string {
