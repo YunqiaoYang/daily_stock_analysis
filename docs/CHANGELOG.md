@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
+- [修复] M1-FX：PortfolioPositionItem 新增 `last_price_base` 字段（baseCurrency 折算单价），PortfolioPage 持仓 table 优先展示折算后价格，避免美股 USD 价被误读成 HKD；前端缺字段时回退 lastPrice 保持向后兼容
+- [新功能] M2-Sync：Futu 真实历史成交回填能力 — 新增 `data_provider.futu_fetcher.FutuFetcher.get_history_deals`、`PortfolioFutuSyncService.backfill_trades(account_id, start, end)`、`POST /api/v1/portfolio/imports/futu/backfill` 端点；按 `deal_id` 幂等去重。PortfolioService._build_positions 在同 symbol 同时存在 seed 与 real-deal 时优先 real-deal，避免重复计数
+- [新功能] M2-Sync：`scripts/futu_daily_sync.py` 每日 Futu 同步脚本 — 自动以最近一次 seed trade_date 为锚拉取后续历史成交、刷新当日 seed 快照、刷新 FX 汇率缓存；默认 fail-soft，`--strict` 才会非零退出；workflow `daily_analysis.yml` 通过 `vars.FUTU_DAILY_SYNC_ENABLED=true` 显式开启（Futu OpenD 仅在 self-hosted runner 上可达）
 - [新功能] T-021 M6 Gate 0：交易逻辑硬约束收口 — 算法信号运行时权威（alignment layer 强制对齐 LLM 输出到算法方向/入场/止损）、v2 P&L 回测设为默认引擎版本、凯利输入修正为 avg_win_pct/avg_loss_pct（不再使用总体均值）、T-022 前置数据覆盖审计钩子；新增 14 个 alignment 测试 + 2 个 position_sizer 测试
 - [改进] T-021 补充收口：alignment layer 新增 take_profit 和 position_strategy.suggested_position 强制对齐（Kelly 仓位覆盖 LLM 输出）；resolve_kelly_inputs() 移除 avg_simulated_return_pct/avg_net_return_pct 回退链；新增 missing_avg_win_pct_defaults_no_fallback 测试
 - [新功能] T-022 M6 Gate 1：样本外回测对比 CLI（scripts/backtest_compare_v2.py）— 支持 Walk-Forward 滚动窗口、Track A（LLM）vs Track B（算法）双轨对比、Welch's t-test/Binomial/Bootstrap CI 统计检验、信号来源归因分析（含 llm_override 检测）、数据覆盖审计模式（--audit-only）；新增 34 个测试（tests/test_backtest_compare.py）
