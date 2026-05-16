@@ -162,6 +162,10 @@ class PortfolioPositionItem(BaseModel):
     avg_cost: float
     total_cost: float
     last_price: float
+    # last_price expressed in the account base currency. Same FX path as
+    # market_value_base so the position table never mixes raw foreign price
+    # with base-currency market value.
+    last_price_base: float = 0.0
     market_value_base: float
     unrealized_pnl_base: float
     unrealized_pnl_pct: Optional[float] = None
