@@ -466,6 +466,19 @@ class PortfolioTrade(Base):
     tax = Column(Float, default=0.0)
     note = Column(String(255))
     dedup_hash = Column(String(64), index=True)
+    # M1 — Senior Trader Persona: optional link to the analysis the user acted
+    # on. Set via PortfolioRepository.add_trade(...) auto-binding (when an
+    # analysis_history row for `symbol` exists within
+    # ``TRADE_ANALYSIS_LINK_WINDOW_DAYS`` before ``trade_date``) and via
+    # ``scripts/backfill_trade_analysis_link.py`` for historical data.
+    # Both fields are additive-optional — never required, never overwritten on
+    # subsequent writes. Use ``analysis_history_id`` as the canonical FK and
+    # ``analysis_query_id`` as a stable backup label when the FK row may be
+    # purged (e.g. PK reuse on test DB resets).
+    analysis_history_id = Column(
+        Integer, ForeignKey('analysis_history.id'), nullable=True, index=True
+    )
+    analysis_query_id = Column(String(64), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.now, index=True)
 
     __table_args__ = (
@@ -473,6 +486,13 @@ class PortfolioTrade(Base):
         UniqueConstraint('account_id', 'dedup_hash', name='uix_portfolio_trade_dedup_hash'),
         Index('ix_portfolio_trade_account_date', 'account_id', 'trade_date'),
     )
+
+
+# M1 — Senior Trader Persona: window for binding a trade to the latest prior
+# analysis_history row of the same symbol. 7 days is enough to cover a
+# weekly-cadence analyzer + a Monday trade off Friday's signal, while short
+# enough that very stale analyses don't get incorrectly attributed.
+TRADE_ANALYSIS_LINK_WINDOW_DAYS = 7
 
 
 class PortfolioCashLedger(Base):
@@ -845,6 +865,9 @@ class DatabaseManager:
             "analysis_history",
             "backtest_results",
             "backtest_summaries",
+            # M1 — Senior Trader Persona adds analysis_history_id /
+            # analysis_query_id; these need ALTER TABLE on existing DBs.
+            "portfolio_trades",
         }
 
         try:

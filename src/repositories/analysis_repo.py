@@ -10,8 +10,10 @@
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional, List, Dict, Any
+
+from sqlalchemy import and_, desc, select
 
 from src.storage import DatabaseManager, AnalysisHistory
 
@@ -111,6 +113,55 @@ class AnalysisRepository:
             logger.error(f"保存分析结果失败: {e}")
             return 0
     
+    def find_latest_before(
+        self,
+        *,
+        code: str,
+        before: date,
+        window_days: int,
+    ) -> Optional[AnalysisHistory]:
+        """Return the most recent AnalysisHistory row for ``code`` whose
+        ``created_at`` is in ``[before - window_days, before)``.
+
+        Used by the Senior Trader Persona M1 work to bind each trade to the
+        analysis that immediately preceded it. Returns ``None`` if no row
+        within the window matches.
+
+        ``before`` is treated as a *date* (the trade date) — we include rows
+        from earlier on the same trade day (`<= before` end-of-day) so a
+        morning analysis paired with an afternoon trade still links.
+        """
+        if not code:
+            return None
+        if window_days <= 0:
+            return None
+        # Use the end of the trade day as the upper bound to include same-day
+        # analyses that were saved earlier in the day.
+        upper = datetime.combine(before, datetime.max.time())
+        lower = datetime.combine(before - timedelta(days=window_days), datetime.min.time())
+        try:
+            with self.db.get_session() as session:
+                stmt = (
+                    select(AnalysisHistory)
+                    .where(
+                        and_(
+                            AnalysisHistory.code == code,
+                            AnalysisHistory.created_at <= upper,
+                            AnalysisHistory.created_at >= lower,
+                        )
+                    )
+                    .order_by(desc(AnalysisHistory.created_at))
+                    .limit(1)
+                )
+                row = session.execute(stmt).scalars().first()
+                if row is not None:
+                    # Detach so caller can use attributes after session closes.
+                    session.expunge(row)
+                return row
+        except Exception as exc:
+            logger.warning("find_latest_before failed for %s: %s", code, exc)
+            return None
+
     def count_by_code(self, code: str, days: int = 30) -> int:
         """
         统计指定股票的分析记录数

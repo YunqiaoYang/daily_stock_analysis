@@ -772,3 +772,30 @@ SignalEngine 在 HK 完胜 LLM。
 - 修复：引入长度阈值 SUBSTRING_MATCH_MAX_LEN=24。≤24 字子串匹配（短字段 OK），>24 字只接受整段是 placeholder 的情况。同步 Python + TS。
 - 验证：pytest test_llm_failure 9/9、web vitest llmFailure 8/8、真实重跑 0 banner / 3 完整作战计划。
 - 经验：写 placeholder 检测时区分短字段 vs 长文本——前者子串匹配安全，后者必须整段相等检测。
+| 02:43 | Session end: 97 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 52 reads | ~172685 tok |
+| 02:44 | Session end: 97 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 52 reads | ~172685 tok |
+| 18:17 | Session end: 97 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 52 reads | ~172685 tok |
+| 18:24 | Session end: 97 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 52 reads | ~172685 tok |
+| 18:32 | Session end: 97 writes across 37 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 52 reads | ~172685 tok |
+| 18:49 | Created docs/senior-trader-persona-plan.md | — | ~3312 |
+| 18:50 | Session end: 98 writes across 38 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 60 reads | ~102707 tok |
+| 19:34 | Edited src/storage.py | modified PortfolioTrade() | ~681 |
+| 19:34 | Edited src/storage.py | 5→8 lines | ~88 |
+| 19:34 | Edited src/repositories/analysis_repo.py | added 1 import(s) | ~60 |
+| 19:34 | Edited src/repositories/analysis_repo.py | modified find_latest_before() | ~595 |
+| 19:35 | Edited src/repositories/portfolio_repo.py | modified add_trade_in_session() | ~306 |
+| 19:35 | Edited src/repositories/portfolio_repo.py | modified add_trade() | ~926 |
+| 19:35 | Edited src/repositories/portfolio_repo.py | inline fix | ~14 |
+| 19:36 | Created tests/test_trade_analysis_link.py | — | ~3416 |
+| 19:37 | Created scripts/backfill_trade_analysis_link.py | — | ~1584 |
+| 19:37 | Edited tests/test_trade_analysis_link.py | modified setUp() | ~1028 |
+
+## 2026-05-16 — 资深交易员 Persona M1: trade↔analysis 关联（基建）
+- 给 PortfolioTrade 加 analysis_history_id + analysis_query_id 两列（additive，不删改）；schema_upgrades 加 portfolio_trades 让旧 DB 自动 ALTER。
+- src/repositories/analysis_repo.py 新增 find_latest_before(code, before, window_days) 查 N 天内最近一条 analysis。
+- src/repositories/portfolio_repo.py add_trade(...) 增加 auto_link_analysis 参数（默认 True）；写入时自动反查并绑定。
+- scripts/backfill_trade_analysis_link.py 一次性回填脚本（支持 --account, --dry-run，idempotent）。
+- 真实 DB：13 笔历史 trade，9/13 (69.2%) 链上（US 9/9 完美，HK 0/4 因为本地没分析过港股 — 符合预期）。
+- 测试：tests/test_trade_analysis_link.py 13 cases，含 schema upgrade、find_latest、auto-link、explicit override、disable、backfill、dry-run、idempotent。
+- 7 天 link window 写在 src/storage.py TRADE_ANALYSIS_LINK_WINDOW_DAYS。
+- 全量 non-network 2143 passed (+13 new) / 59 baseline failed（无回归）。

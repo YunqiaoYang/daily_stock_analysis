@@ -175,7 +175,28 @@ class PortfolioRepository:
         tax: float,
         note: Optional[str] = None,
         dedup_hash: Optional[str] = None,
+        analysis_history_id: Optional[int] = None,
+        analysis_query_id: Optional[str] = None,
+        auto_link_analysis: bool = True,
     ) -> PortfolioTrade:
+        """Insert a trade row.
+
+        Senior Trader Persona M1 — if ``analysis_history_id`` and
+        ``analysis_query_id`` are both omitted and ``auto_link_analysis`` is
+        True (default), the repository resolves the most recent
+        AnalysisHistory row for ``symbol`` whose ``created_at`` is within
+        ``TRADE_ANALYSIS_LINK_WINDOW_DAYS`` before ``trade_date`` and stores
+        its id + query_id on the new trade. When no analysis matches, the
+        two columns stay ``NULL`` — never invented.
+
+        Explicit IDs always win over auto-resolution so importers /
+        backfill scripts retain full control.
+        """
+        if auto_link_analysis and analysis_history_id is None and analysis_query_id is None:
+            resolved = self._resolve_analysis_link(symbol=symbol, trade_date=trade_date)
+            if resolved is not None:
+                analysis_history_id, analysis_query_id = resolved
+
         with self.portfolio_write_session() as session:
             row = self.add_trade_in_session(
                 session=session,
@@ -192,9 +213,41 @@ class PortfolioRepository:
                 tax=tax,
                 note=note,
                 dedup_hash=dedup_hash,
+                analysis_history_id=analysis_history_id,
+                analysis_query_id=analysis_query_id,
             )
             session.expunge(row)
             return row
+
+    def _resolve_analysis_link(
+        self,
+        *,
+        symbol: str,
+        trade_date: date,
+    ) -> Optional[tuple]:
+        """Look up the most recent AnalysisHistory for ``symbol`` before
+        ``trade_date`` within the configured link window. Returns
+        ``(analysis_history_id, analysis_query_id)`` or ``None``.
+
+        Imported lazily to avoid a cyclic import (storage → repositories).
+        """
+        try:
+            from src.repositories.analysis_repo import AnalysisRepository
+            from src.storage import TRADE_ANALYSIS_LINK_WINDOW_DAYS
+        except Exception:  # pragma: no cover
+            return None
+        try:
+            repo = AnalysisRepository(self.db)
+            row = repo.find_latest_before(
+                code=symbol,
+                before=trade_date,
+                window_days=TRADE_ANALYSIS_LINK_WINDOW_DAYS,
+            )
+        except Exception:
+            return None
+        if row is None:
+            return None
+        return (row.id, row.query_id)
 
     def add_cash_ledger(
         self,
@@ -319,6 +372,8 @@ class PortfolioRepository:
         tax: float,
         note: Optional[str] = None,
         dedup_hash: Optional[str] = None,
+        analysis_history_id: Optional[int] = None,
+        analysis_query_id: Optional[str] = None,
     ) -> PortfolioTrade:
         row = PortfolioTrade(
             account_id=account_id,
@@ -334,6 +389,8 @@ class PortfolioRepository:
             tax=tax,
             note=note,
             dedup_hash=dedup_hash,
+            analysis_history_id=analysis_history_id,
+            analysis_query_id=analysis_query_id,
         )
         session.add(row)
         self._invalidate_account_cache_in_session(
