@@ -4,13 +4,18 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 
 from data_provider.base import canonical_stock_code
-from data_provider.futu_fetcher import FUTU_AVAILABLE, FutuPosition, get_futu_fetcher
+from data_provider.futu_fetcher import (
+    FUTU_AVAILABLE,
+    FutuDeal,
+    FutuPosition,
+    get_futu_fetcher,
+)
 from src.config import get_config
 from src.repositories.portfolio_repo import PortfolioRepository
 from src.services.portfolio_service import PortfolioConflictError, PortfolioService
@@ -23,6 +28,13 @@ FUTU_SYNC_TRADE_NOTE_PREFIX = f"{FUTU_SYNC_NOTE_PREFIX}:position"
 FUTU_SYNC_CASH_NOTE = f"{FUTU_SYNC_NOTE_PREFIX}:cash"
 FUTU_SYNC_TRADE_UID_PREFIX = f"{FUTU_SYNC_NOTE_PREFIX}:trade"
 FUTU_SYNC_QUOTE_SOURCE = "futu-sync"
+
+# Real historical deals from Futu (history_deal_list_query) sit in
+# portfolio_trades alongside the seed snapshots. They are namespaced so
+# replay logic can tell them apart from seed pseudo-trades.
+FUTU_REAL_DEAL_UID_PREFIX = "futu_real:deal"
+FUTU_REAL_DEAL_NOTE_PREFIX = "futu_real_deal"
+
 EPS = 1e-8
 
 
@@ -196,6 +208,165 @@ class PortfolioFutuSyncService:
             "message": sync_message,
         }
 
+    def backfill_trades(
+        self,
+        *,
+        account_id: int,
+        start: date,
+        end: date,
+    ) -> Dict[str, Any]:
+        """Pull Futu real history_deals into portfolio_trades, deduped by deal_id.
+
+        Unlike ``sync_account`` (which rewrites a "seed buy" snapshot every
+        call), this path is append-only and idempotent: each Futu deal_id maps
+        to exactly one PortfolioTrade row keyed by
+        ``futu_real:deal:<deal_id>``. Replays performed by
+        ``PortfolioService._build_positions`` already treat real deals as
+        authoritative when both flavours coexist for the same symbol.
+
+        Returns a small summary so the caller (script / API) can log the
+        outcome without re-reading the table.
+        """
+        if start > end:
+            raise ValueError(f"backfill_trades: start {start} > end {end}")
+        account = self.repo.get_account(account_id, include_inactive=False)
+        if account is None:
+            raise ValueError(f"Active account not found: {account_id}")
+
+        deals = self._load_futu_history_deals(start=start, end=end)
+
+        inserted = 0
+        duplicates = 0
+        skipped = 0
+        warnings: List[str] = []
+
+        with self.repo.portfolio_write_session() as session:
+            for deal in deals:
+                normalized = self._normalize_history_deal(deal)
+                if normalized is None:
+                    skipped += 1
+                    warnings.append(
+                        f"跳过暂不支持的成交：deal_id={deal.deal_id} code={deal.code}"
+                    )
+                    continue
+                symbol, market, currency, side, qty, price, trade_date = normalized
+                trade_uid = f"{FUTU_REAL_DEAL_UID_PREFIX}:{deal.deal_id}"
+                if self.repo.has_trade_uid_in_session(
+                    session=session, account_id=account_id, trade_uid=trade_uid
+                ):
+                    duplicates += 1
+                    continue
+                self.repo.add_trade_in_session(
+                    session=session,
+                    account_id=account_id,
+                    trade_uid=trade_uid,
+                    symbol=symbol,
+                    market=market,
+                    currency=currency,
+                    trade_date=trade_date,
+                    side=side,
+                    quantity=qty,
+                    price=price,
+                    fee=0.0,
+                    tax=0.0,
+                    note=f"{FUTU_REAL_DEAL_NOTE_PREFIX}:{deal.deal_id}",
+                    dedup_hash=None,
+                )
+                inserted += 1
+
+        return {
+            "account_id": account_id,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "fetched_count": len(deals),
+            "inserted_count": inserted,
+            "duplicate_count": duplicates,
+            "skipped_count": skipped,
+            "warnings": warnings,
+        }
+
+    def _load_futu_history_deals(self, *, start: date, end: date) -> List[FutuDeal]:
+        if not FUTU_AVAILABLE:
+            raise ValueError("futu-api 未安装，无法回填历史成交。")
+
+        config = get_config()
+        fetcher = get_futu_fetcher(
+            host=getattr(config, "futu_host", None),
+            port=getattr(config, "futu_port", None),
+            trade_password=getattr(config, "futu_trade_pwd", None),
+            market=getattr(config, "futu_market", None),
+            trade_env=getattr(config, "futu_trade_env", None),
+            security_firm=getattr(config, "futu_security_firm", None),
+        )
+        if fetcher is None:
+            raise ValueError("未能初始化 Futu 连接。")
+        try:
+            connected = fetcher.connect()
+            if not connected:
+                raise ValueError("连接 Futu OpenD 失败。")
+            return fetcher.get_history_deals(
+                start=start.isoformat(),
+                end=end.isoformat(),
+            )
+        finally:
+            try:
+                fetcher.close()
+            except Exception:
+                logger.debug("关闭 Futu 连接失败", exc_info=True)
+
+    def _normalize_history_deal(
+        self, deal: FutuDeal
+    ) -> Optional[Tuple[str, str, str, str, float, float, date]]:
+        qty = float(deal.qty or 0.0)
+        price = float(deal.price or 0.0)
+        if qty <= EPS or price <= EPS:
+            return None
+
+        market_prefix = (deal.deal_market or "").upper()
+        # Futu code is like "US.AMD" / "HK.00700" / "SH.600519".
+        code = (deal.code or "").strip().upper()
+        if "." in code:
+            simple_code = code.split(".", 1)[1]
+        else:
+            simple_code = code
+
+        if market_prefix == "HK":
+            symbol = canonical_stock_code(f"HK{simple_code.zfill(5)}")
+            market = "hk"
+            currency = "HKD"
+        elif market_prefix == "US":
+            symbol = canonical_stock_code(simple_code)
+            market = "us"
+            currency = "USD"
+        elif market_prefix in {"SH", "SZ", "CN"}:
+            symbol = canonical_stock_code(simple_code)
+            market = "cn"
+            currency = "CNY"
+        else:
+            return None
+
+        side = (deal.trd_side or "").upper()
+        if side == "BUY":
+            normalized_side = "buy"
+        elif side == "SELL":
+            normalized_side = "sell"
+        else:
+            return None
+
+        trade_date = self._parse_deal_date(deal.create_time)
+        return symbol, market, currency, normalized_side, qty, price, trade_date
+
+    @staticmethod
+    def _parse_deal_date(create_time: str) -> date:
+        value = (create_time or "").strip()
+        if not value:
+            return date.today()
+        # Accept both "YYYY-MM-DD HH:MM:SS" and "YYYY-MM-DD".
+        try:
+            return datetime.strptime(value[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return date.today()
+
     @staticmethod
     def _validate_as_of_date(*, as_of: Optional[date], as_of_date: date) -> None:
         if as_of is None:
@@ -246,11 +417,19 @@ class PortfolioFutuSyncService:
             select(PortfolioCorporateAction).where(PortfolioCorporateAction.account_id == account_id)
         ).scalars().all()
 
-        non_seed_trade_count = sum(1 for row in trades if not self._is_seed_trade(row))
+        # Both seed snapshots and Futu real-deal backfill rows are managed by
+        # this service — they may coexist on the same account. Only truly
+        # foreign rows (manual CSV imports, hand-entered trades) should block
+        # the destructive sync_account flow.
+        foreign_trade_count = sum(
+            1
+            for row in trades
+            if not self._is_seed_trade(row) and not self._is_real_deal_trade(row)
+        )
         non_seed_cash_count = sum(1 for row in cash_rows if not self._is_seed_cash(row))
         non_seed_corp_count = len(corp_rows)
 
-        if non_seed_trade_count or non_seed_cash_count or non_seed_corp_count:
+        if foreign_trade_count or non_seed_cash_count or non_seed_corp_count:
             raise PortfolioConflictError(
                 "目标账户已包含手工台账事件，无法直接覆盖同步。"
                 "请为 Futu 实盘同步使用专用账户，或先清空该账户下的 trade/cash/corporate action 事件。"
@@ -267,6 +446,8 @@ class PortfolioFutuSyncService:
         removed_trade_count = 0
         removed_cash_count = 0
         for row in trades:
+            # Wipe seed-snapshot trades only; real-deal rows survive each
+            # sync pass so the trade history accumulates idempotently.
             if not self._is_seed_trade(row):
                 continue
             if self.repo.delete_trade_in_session(session=session, trade_id=int(row.id)):
@@ -283,6 +464,12 @@ class PortfolioFutuSyncService:
         note = str(getattr(row, "note", "") or "")
         trade_uid = str(getattr(row, "trade_uid", "") or "")
         return note.startswith(FUTU_SYNC_TRADE_NOTE_PREFIX) or trade_uid.startswith(FUTU_SYNC_TRADE_UID_PREFIX)
+
+    @staticmethod
+    def _is_real_deal_trade(row: PortfolioTrade) -> bool:
+        note = str(getattr(row, "note", "") or "")
+        trade_uid = str(getattr(row, "trade_uid", "") or "")
+        return note.startswith(FUTU_REAL_DEAL_NOTE_PREFIX) or trade_uid.startswith(FUTU_REAL_DEAL_UID_PREFIX)
 
     @staticmethod
     def _is_seed_cash(row: PortfolioCashLedger) -> bool:
