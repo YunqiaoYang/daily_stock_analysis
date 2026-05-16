@@ -29,6 +29,31 @@ const KIND_BADGE_VARIANT: Record<ReportFileKind, 'info' | 'history' | 'success' 
 
 type KindFilter = 'all' | ReportFileKind;
 
+// P2-5 — pair each filter pill with the same chromatic family as its
+// Badge so a "周报" chip in the toolbar matches the green Badge next to
+// the row title. The "all" pill stays neutral so it doesn't compete.
+const KIND_PILL_INACTIVE: Record<ReportFileKind, string> = {
+  daily: 'border-cyan/25 text-cyan/80 hover:bg-cyan/10',
+  market: 'border-purple/25 text-purple/80 hover:bg-purple/10',
+  weekly: 'border-success/25 text-success/80 hover:bg-success/10',
+  other: 'border-border/55 text-secondary-text hover:bg-foreground/[0.04]',
+};
+
+const KIND_PILL_ACTIVE: Record<ReportFileKind, string> = {
+  daily: 'border-cyan/40 bg-cyan/15 text-cyan',
+  market: 'border-purple/40 bg-purple/15 text-purple',
+  weekly: 'border-success/40 bg-success/15 text-success',
+  other: 'border-border/55 bg-elevated/75 text-secondary-text',
+};
+
+const ALL_PILL_INACTIVE = 'border-border/55 text-secondary-text hover:bg-foreground/[0.04]';
+const ALL_PILL_ACTIVE = 'border-foreground/30 bg-foreground/10 text-foreground';
+
+function pillClass(kind: KindFilter, active: boolean): string {
+  if (kind === 'all') return active ? ALL_PILL_ACTIVE : ALL_PILL_INACTIVE;
+  return active ? KIND_PILL_ACTIVE[kind] : KIND_PILL_INACTIVE[kind];
+}
+
 function formatDateLabel(value?: string | null): string {
   if (!value) {
     return '未记录';
@@ -104,7 +129,8 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
           >
             {availableFilters.map((kind) => {
               const isActive = filter === kind;
-              const label = kind === 'all' ? `全部 (${items.length})` : `${KIND_LABEL[kind]} (${kindCounts[kind]})`;
+              const count = kind === 'all' ? items.length : kindCounts[kind];
+              const label = kind === 'all' ? '全部' : KIND_LABEL[kind];
               return (
                 <button
                   key={kind}
@@ -112,13 +138,12 @@ export const ReportFilePanel: React.FC<ReportFilePanelProps> = ({
                   onClick={() => setFilter(kind)}
                   data-testid={`report-file-filter-${kind}`}
                   aria-pressed={isActive}
-                  className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
-                    isActive
-                      ? 'border-foreground/40 bg-foreground/10 text-foreground'
-                      : 'border-white/10 bg-white/[0.02] text-secondary-text hover:text-foreground'
-                  }`}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-sm transition-colors ${pillClass(kind, isActive)}`}
                 >
-                  {label}
+                  <span>{label}</span>
+                  <span className="rounded-full bg-foreground/10 px-1.5 text-[10px] tabular-nums text-foreground/80">
+                    {count}
+                  </span>
                 </button>
               );
             })}

@@ -119,4 +119,41 @@ describe('ReportFilePanel — type filter (P1-D)', () => {
     expect(screen.getAllByTestId('report-file-item-market')).toHaveLength(1);
     expect(screen.getAllByTestId('report-file-item-other')).toHaveLength(1);
   });
+
+  // P2-5 — toolbar pills use the same chromatic family as their row Badge,
+  // and aria-pressed reflects the current selection.
+  it('marks the active filter via aria-pressed=true and the others as false', () => {
+    render(
+      <ReportFilePanel
+        items={[dailyItem, weeklyItem, marketItem]}
+        selectedFilename={null}
+      />,
+    );
+
+    expect(screen.getByTestId('report-file-filter-all').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('report-file-filter-weekly').getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(screen.getByTestId('report-file-filter-weekly'));
+    expect(screen.getByTestId('report-file-filter-all').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('report-file-filter-weekly').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('shows a per-pill count chip alongside the label', () => {
+    const dailyItem2 = buildItem('report_20260516_2200.md', '分析报告 20260516 2200');
+    render(
+      <ReportFilePanel
+        items={[dailyItem, dailyItem2, weeklyItem]}
+        selectedFilename={null}
+      />,
+    );
+
+    // Daily pill: label + count chip
+    const dailyPill = screen.getByTestId('report-file-filter-daily');
+    expect(dailyPill).toHaveTextContent('日报');
+    expect(dailyPill).toHaveTextContent('2');
+
+    const weeklyPill = screen.getByTestId('report-file-filter-weekly');
+    expect(weeklyPill).toHaveTextContent('周报');
+    expect(weeklyPill).toHaveTextContent('1');
+  });
 });
