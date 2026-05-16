@@ -58,6 +58,12 @@ runs/*
 *.sqlite
 *.sqlite3
 
+# Senior Trader Persona M3 — local-only persona memory & observations
+/data/memories/
+/data/persona_memory.db
+PERSONA_CORE_PATH
+PERSONA_ARCHIVAL_DB_PATH
+
 # 系统文件
 .DS_Store
 Thumbs.db

@@ -819,3 +819,47 @@ SignalEngine 在 HK 完胜 LLM。
 - 真实账户 (id=1, 13 笔 trade) 实测：fomo_score=0.308, concentration=0.376, sizing_dispersion=2.055（HK00100 22k vs AMD 265，CV 极大）；disposition/hold/revenge 因无 sell 数据正确返回 None。
 - summary auto-generated: "FOMO 倾向中等以上（31% 的买入发生在前 5 日 ≥ 8% 急涨之后）；仓位金额波动较大（CV=2.06）。"
 - 全量 non-network 2167 passed (+24 new) / 59 baseline failed（无回归）。
+| 20:11 | Session end: 115 writes across 45 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 63 reads | ~154273 tok |
+| 20:13 | Created src/agent/persona_memory/__init__.py | — | ~416 |
+| 20:13 | Created src/agent/persona_memory/core.py | — | ~1200 |
+| 20:14 | Created src/agent/persona_memory/archival.py | — | ~2726 |
+| 20:15 | Created src/agent/persona_memory/ledger.py | — | ~2186 |
+| 20:15 | Created src/agent/persona_memory/memory.py | — | ~679 |
+| 20:16 | Created tests/test_persona_memory.py | — | ~2857 |
+| 20:16 | Edited src/agent/persona_memory/archival.py | modified strip() | ~630 |
+| 20:17 | Created src/services/trader_review_validator.py | — | ~1530 |
+| 20:17 | Created tests/test_trader_review_validator.py | — | ~1619 |
+| 20:18 | Created src/agent/agents/senior_trader_agent.py | — | ~2052 |
+| 20:19 | Created src/services/trader_persona_service.py | — | ~2492 |
+| 20:20 | Created tests/test_trader_persona_service.py | — | ~3189 |
+| 20:24 | Edited tests/test_trader_persona_service.py | modified test_agent_context_has_positions_and_trades() | ~198 |
+| 20:25 | Edited tests/test_trader_persona_service.py | modified setUp() | ~365 |
+| 20:25 | Edited tests/test_trader_persona_service.py | modified test_review_kept_when_trade_id_valid() | ~816 |
+| 20:25 | Edited tests/test_trader_persona_service.py | modified setUp() | ~198 |
+| 20:26 | Edited tests/test_trader_persona_service.py | modified test_revenge_gap_4h_forces_cool_down() | ~131 |
+| 20:26 | Edited tests/test_trader_persona_service.py | 9→9 lines | ~105 |
+| 20:26 | Edited tests/test_trader_persona_service.py | modified setUp() | ~219 |
+| 20:26 | Edited tests/test_trader_persona_service.py | modified setUp() | ~150 |
+| 20:28 | Edited tests/test_trader_persona_service.py | inline fix | ~13 |
+| 20:29 | Edited tests/test_trader_persona_service.py | modified test_agent_context_has_positions_and_trades() | ~232 |
+| 20:30 | Edited tests/test_trader_persona_service.py | modified setUp() | ~390 |
+| 20:31 | Edited tests/test_trader_persona_service.py | modified setUp() | ~467 |
+| 20:31 | Edited tests/test_trader_persona_service.py | modified test_agent_context_has_positions_and_trades() | ~83 |
+| 20:36 | Edited .gitignore | expanded (+6 lines) | ~54 |
+
+## 2026-05-16 — 资深交易员 Persona M3: SeniorTraderAgent + 长期记忆
+- src/agent/persona_memory/ 三层架构（~470 行）：
+  - core.py: `data/memories/persona/core.md` markdown，atomic write，soft cap 3200 字符；默认内容首次读时自动创建。
+  - archival.py: `data/persona_memory.db` 单独 sqlite + FTS5（虚拟表 + trigger 同步）。**不引入 sqlite-vec / 任何 C 扩展** — 网关不给 embeddings 端点 + 样本只有几百条，FTS5 + LIKE 回退完全够用；FTS5 对中文 tokenize 不友好时 LIKE OR 兜底。
+  - ledger.py: PortfolioTrade ↔ AnalysisHistory LEFT JOIN（M1 加的 analysis_history_id 关联），永远精确查永远不向量化。
+  - memory.py: 三层组合的 PersonaMemory seam（agent 唯一入口）。
+- src/agent/agents/senior_trader_agent.py: SeniorTraderAgent 继承 LLMToolAdapter（不走 BaseAgent ReAct loop —— 单次 LLM 调用足够），prompt 含**完整 schema**（防字段名编造，复用 a4aed80 经验）+ 硬约束（dissent 必填、trade_id 必须来自上下文 RECENT TRADES）。max_tokens=16K，timeout=600s。
+- src/services/trader_review_validator.py: 后置校验器，三大失败模式：
+  1) hallucinated trade_id（不在 portfolio_trades 集合）→ 单条 review 删除
+  2) dissent 为空 / placeholder → 重写为"系统标记"
+  3) revenge_gap_hours < 24h → 强制 cool_down_mode=True + advice 改为冷静期文案
+- src/services/trader_persona_service.py: TraderPersonaService 单入口。run_review() 全链路：profile → positions → trades → memory recall → agent → validate → persist observations → return。任何阶段失败都返回 result（fail soft）。
+- 测试覆盖：tests/test_persona_memory.py 17 + tests/test_trader_review_validator.py 12 + tests/test_trader_persona_service.py 8 = 37 cases；MetricValue / TradingStyleProfile 数据类已存在。
+- 重要发现：PortfolioRepository.add_trade() 会调 _invalidate_account_cache_in_session 删 portfolio_positions（设计上 position 应该从 trade 回放出来）。测试 fixture 改成"先 analysis → trade → 再 insert position"否则 position 被擦掉。
+- 真实数据 smoke：account_id=1，13 笔 trade，3 个 observation 落库；validator 拦下不存在的 trade_id，dissent + cool_down 都正常。
+- 全量 non-network 2204 passed (+37) / 59 baseline failed（无回归）。
