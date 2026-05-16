@@ -81,6 +81,10 @@ def _build_report_file_title(filename: str) -> str:
     stem = Path(filename).stem
     compact = stem.replace("_", " ").strip()
     normalized = re.sub(r"\s+", " ", compact)
+    # P1-D — Senior Trader Persona weekly reports must check FIRST because
+    # the "weekly trader review" prefix overlaps the bare "report" string.
+    if normalized.startswith("weekly trader review "):
+        return normalized.replace("weekly trader review ", "资深交易员周报 ", 1)
     if normalized.startswith("report "):
         return normalized.replace("report ", "分析报告 ", 1)
     if normalized.startswith("market review "):
