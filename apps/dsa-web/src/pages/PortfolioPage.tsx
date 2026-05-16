@@ -1,5 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Pie, PieChart, ResponsiveContainer, Tooltip, Legend, Cell } from 'recharts';
 import { portfolioApi } from '../api/portfolio';
 import type { ParsedApiError } from '../api/error';
@@ -183,10 +184,19 @@ function getCsvCommitVariant(result: PortfolioImportCommitResponse, isDryRun: bo
 }
 
 const PortfolioPage: React.FC = () => {
+  const navigate = useNavigate();
+
   // Set page title
   useEffect(() => {
     document.title = '持仓分析 - DSA';
   }, []);
+
+  // P1-B — jump from a trade row to the analysis report that informed
+  // it. analysisHistoryId is set by the M1 auto-link path or the
+  // backfill script; missing values stay as a disabled button.
+  const handleOpenLinkedAnalysis = useCallback((historyId: number) => {
+    navigate(`/?historyId=${historyId}`);
+  }, [navigate]);
 
   const [accounts, setAccounts] = useState<PortfolioAccountItem[]>([]);
   const [selectedAccount, setSelectedAccount] = useState<AccountOption>('all');
@@ -1304,19 +1314,40 @@ const PortfolioPage: React.FC = () => {
                   <div className="min-w-0">
                     {item.tradeDate} {formatSideLabel(item.side)} {item.symbol} 数量={item.quantity} 价格={item.price}
                   </div>
-                  {!writeBlocked ? (
-                    <button
-                      type="button"
-                      className="btn-secondary shrink-0 !px-3 !py-1 !text-[11px]"
-                      onClick={() => openDeleteDialog({
-                        eventType: 'trade',
-                        id: item.id,
-                        message: `确认删除 ${item.tradeDate} 的${formatSideLabel(item.side)}流水 ${item.symbol}（数量 ${item.quantity}，价格 ${item.price}）吗？`,
-                      })}
-                    >
-                      删除
-                    </button>
-                  ) : null}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {item.analysisHistoryId ? (
+                      <button
+                        type="button"
+                        className="btn-secondary !px-3 !py-1 !text-[11px]"
+                        aria-label={`查看 ${item.symbol} ${item.tradeDate} 交易对应的分析报告`}
+                        data-testid={`trade-view-analysis-${item.id}`}
+                        onClick={() => handleOpenLinkedAnalysis(item.analysisHistoryId!)}
+                      >
+                        📊 查看分析
+                      </button>
+                    ) : (
+                      <span
+                        className="text-[11px] text-muted-text"
+                        aria-label="trade_date 前 7 天内没有匹配的分析记录"
+                        data-testid={`trade-no-analysis-${item.id}`}
+                      >
+                        — 无关联分析
+                      </span>
+                    )}
+                    {!writeBlocked ? (
+                      <button
+                        type="button"
+                        className="btn-secondary !px-3 !py-1 !text-[11px]"
+                        onClick={() => openDeleteDialog({
+                          eventType: 'trade',
+                          id: item.id,
+                          message: `确认删除 ${item.tradeDate} 的${formatSideLabel(item.side)}流水 ${item.symbol}（数量 ${item.quantity}，价格 ${item.price}）吗？`,
+                        })}
+                      >
+                        删除
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               ))}
               {eventType === 'cash' && cashEvents.map((item) => (

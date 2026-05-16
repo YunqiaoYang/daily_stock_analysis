@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiErrorAlert, ConfirmDialog, Button, EmptyState, InlineAlert } from '../components/common';
 import { DashboardStateBlock } from '../components/dashboard';
 import { ActionableSignalsPanel } from '../components/home/ActionableSignalsPanel';
@@ -22,6 +22,8 @@ import { getReportText, normalizeReportLanguage } from '../utils/reportLanguage'
 
 const HomePage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const consumedHistoryParamRef = useRef<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [batchAnalyzeDrawer, setBatchAnalyzeDrawer] = useState<{
@@ -160,6 +162,21 @@ const HomePage: React.FC = () => {
   useEffect(() => {
     void loadHomePanels();
   }, [loadHomePanels]);
+
+  // P1-B — when /?historyId=<id> is present (e.g. Portfolio page jumping
+  // to the analysis that informed a trade) open that report once and
+  // strip the param so a manual refresh doesn't reopen it.
+  useEffect(() => {
+    const raw = searchParams.get('historyId');
+    if (!raw || consumedHistoryParamRef.current === raw) return;
+    const recordId = Number.parseInt(raw, 10);
+    if (Number.isNaN(recordId) || recordId <= 0) return;
+    consumedHistoryParamRef.current = raw;
+    void selectHistoryItem(recordId);
+    const next = new URLSearchParams(searchParams);
+    next.delete('historyId');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, selectHistoryItem, setSearchParams]);
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {

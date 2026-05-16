@@ -64,6 +64,17 @@ vi.mock('../../api/portfolio', () => ({
   },
 }));
 
+// PortfolioPage uses useNavigate for the P1-B "查看分析" jump; mock it
+// so the legacy suite does not need to be wrapped in a Router.
+const portfolioNavigateMock = vi.fn();
+vi.mock('react-router-dom', async () => {
+  const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
+  return {
+    ...actual,
+    useNavigate: () => portfolioNavigateMock,
+  };
+});
+
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PieChart: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -560,5 +571,64 @@ describe('PortfolioPage FX refresh', () => {
     expect(getSnapshot).toHaveBeenCalledTimes(snapshotCallsAfterSwitch);
     expect(getRisk).toHaveBeenCalledTimes(riskCallsAfterSwitch);
     expect(screen.queryByText('汇率已刷新，共更新 1 对。')).not.toBeInTheDocument();
+  });
+});
+
+describe('PortfolioPage — trade ↔ analysis jump (P1-B)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    portfolioNavigateMock.mockReset();
+
+    getAccounts.mockResolvedValue(makeAccounts());
+    getSnapshot.mockResolvedValue(makeSnapshot({ accountId: 1, fxStale: false }));
+    getRisk.mockResolvedValue(makeRisk());
+    refreshFx.mockResolvedValue({
+      asOf: '2026-03-19', accountCount: 1, pairCount: 1,
+      updatedCount: 0, staleCount: 0, errorCount: 0,
+    });
+    listImportBrokers.mockResolvedValue({
+      brokers: [{ broker: 'huatai', aliases: [], displayName: '华泰' }],
+    });
+    listCashLedger.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCorporateActions.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+  });
+
+  it('renders a "查看分析" button when a trade carries analysisHistoryId', async () => {
+    listTrades.mockResolvedValue({
+      items: [{
+        id: 9001, accountId: 1, symbol: 'MU', market: 'us', currency: 'USD',
+        tradeDate: '2026-05-15', side: 'buy', quantity: 10, price: 100,
+        fee: 0, tax: 0, note: null, createdAt: '2026-05-15T00:00:00Z',
+        analysisHistoryId: 42, analysisQueryId: 'qid-mu',
+      }],
+      total: 1, page: 1, pageSize: 20,
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const jumpButton = await screen.findByTestId('trade-view-analysis-9001');
+    expect(jumpButton).toBeInTheDocument();
+    fireEvent.click(jumpButton);
+    expect(portfolioNavigateMock).toHaveBeenCalledWith('/?historyId=42');
+  });
+
+  it('shows "无关联分析" hint and no jump button when analysisHistoryId is null', async () => {
+    listTrades.mockResolvedValue({
+      items: [{
+        id: 9002, accountId: 1, symbol: 'HK00100', market: 'hk', currency: 'HKD',
+        tradeDate: '2026-05-15', side: 'buy', quantity: 100, price: 5,
+        fee: 0, tax: 0, note: null, createdAt: '2026-05-15T00:00:00Z',
+        analysisHistoryId: null, analysisQueryId: null,
+      }],
+      total: 1, page: 1, pageSize: 20,
+    });
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    expect(await screen.findByTestId('trade-no-analysis-9002')).toBeInTheDocument();
+    expect(screen.queryByTestId('trade-view-analysis-9002')).not.toBeInTheDocument();
+    expect(portfolioNavigateMock).not.toHaveBeenCalled();
   });
 });

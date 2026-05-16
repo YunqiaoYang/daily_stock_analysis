@@ -214,6 +214,13 @@ export interface PortfolioTradeListItem {
   tax: number;
   note?: string | null;
   createdAt?: string | null;
+  /** P1-B — Senior Trader Persona M1: id of the analysis_history row
+   *  whose recommendation informed this trade. Null when the trade was
+   *  recorded without a recent analysis on file. */
+  analysisHistoryId?: number | null;
+  /** P1-B — query_id of the linked analysis (carried for traceability
+   *  when the analysis_history row id is later re-keyed). */
+  analysisQueryId?: string | null;
 }
 
 export interface PortfolioTradeListResponse {
