@@ -75,6 +75,18 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
+// P1-C — stub the trading-style API so tests for unrelated features
+// don't hit the real axios client. Individual P1-C tests override these
+// per-case via getLatestStyleMock / listSnapshotsMock below.
+const getLatestStyleMock = vi.fn();
+const listSnapshotsMock = vi.fn();
+vi.mock('../../api/tradingStyle', () => ({
+  tradingStyleApi: {
+    getLatest: (...args: unknown[]) => getLatestStyleMock(...args),
+    listSnapshots: (...args: unknown[]) => listSnapshotsMock(...args),
+  },
+}));
+
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PieChart: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -205,9 +217,32 @@ async function waitForInitialLoad() {
   await waitFor(() => expect(listTrades).toHaveBeenCalledTimes(1));
 }
 
+function applyDefaultTradingStyleMocks() {
+  // PortfolioPage mounts the TradingStylePanel whenever a single account
+  // is selected. Default to a zero-trade profile so the empty-state path
+  // renders silently in suites that aren't asserting on the panel.
+  getLatestStyleMock.mockResolvedValue({
+    accountId: 1,
+    snapshotDate: '2026-05-16',
+    sampleWindowDays: null,
+    totalTradesConsidered: 0,
+    dispositionRatio: { value: null, sampleSize: 0, confidence: 'no_data' },
+    holdAsymmetry: { value: null, sampleSize: 0, confidence: 'no_data' },
+    fomoScore: { value: null, sampleSize: 0, confidence: 'no_data' },
+    planAdherence: { value: null, sampleSize: 0, confidence: 'no_data' },
+    revengeGapHours: { value: null, sampleSize: 0, confidence: 'no_data' },
+    concentrationHerfindahl: { value: null, sampleSize: 0, confidence: 'no_data' },
+    sizingDispersion: { value: null, sampleSize: 0, confidence: 'no_data' },
+    summary: '',
+    computedAt: '2026-05-16T00:00:00',
+  });
+  listSnapshotsMock.mockResolvedValue([]);
+}
+
 describe('PortfolioPage FX refresh', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    applyDefaultTradingStyleMocks();
 
     getAccounts.mockResolvedValue(makeAccounts());
     getSnapshot.mockImplementation(async ({ accountId }: { accountId?: number } = {}) => makeSnapshot({ accountId, fxStale: true }));
@@ -578,6 +613,7 @@ describe('PortfolioPage — trade ↔ analysis jump (P1-B)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     portfolioNavigateMock.mockReset();
+    applyDefaultTradingStyleMocks();
 
     getAccounts.mockResolvedValue(makeAccounts());
     getSnapshot.mockResolvedValue(makeSnapshot({ accountId: 1, fxStale: false }));
@@ -630,5 +666,47 @@ describe('PortfolioPage — trade ↔ analysis jump (P1-B)', () => {
     expect(await screen.findByTestId('trade-no-analysis-9002')).toBeInTheDocument();
     expect(screen.queryByTestId('trade-view-analysis-9002')).not.toBeInTheDocument();
     expect(portfolioNavigateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('PortfolioPage — TradingStylePanel mounting (P1-C)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    portfolioNavigateMock.mockReset();
+    applyDefaultTradingStyleMocks();
+
+    getAccounts.mockResolvedValue(makeAccounts());
+    getSnapshot.mockResolvedValue(makeSnapshot({ accountId: 1, fxStale: false }));
+    getRisk.mockResolvedValue(makeRisk());
+    refreshFx.mockResolvedValue({
+      asOf: '2026-03-19', accountCount: 1, pairCount: 1,
+      updatedCount: 0, staleCount: 0, errorCount: 0,
+    });
+    listImportBrokers.mockResolvedValue({
+      brokers: [{ broker: 'huatai', aliases: [], displayName: '华泰' }],
+    });
+    listTrades.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCashLedger.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCorporateActions.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+  });
+
+  it('does NOT mount TradingStylePanel in "all accounts" view (no writable account)', async () => {
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    expect(screen.queryByTestId('trading-style-panel')).not.toBeInTheDocument();
+    expect(getLatestStyleMock).not.toHaveBeenCalled();
+  });
+
+  it('mounts TradingStylePanel when a single account is selected and calls the API with that id', async () => {
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const accountSelect = screen.getAllByRole('combobox')[0];
+    fireEvent.change(accountSelect, { target: { value: '1' } });
+
+    expect(await screen.findByTestId('trading-style-panel')).toBeInTheDocument();
+    await waitFor(() => expect(getLatestStyleMock).toHaveBeenCalledWith({ accountId: 1 }));
+    await waitFor(() => expect(listSnapshotsMock).toHaveBeenCalledWith({ accountId: 1, limit: 12 }));
   });
 });

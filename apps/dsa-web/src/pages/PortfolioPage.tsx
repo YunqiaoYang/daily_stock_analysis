@@ -6,6 +6,7 @@ import { portfolioApi } from '../api/portfolio';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
 import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert } from '../components/common';
+import { TradingStylePanel } from '../components/portfolio/TradingStylePanel';
 import { toDateInputValue } from '../utils/format';
 import type {
   PortfolioAccountItem,
@@ -1123,6 +1124,14 @@ const PortfolioPage: React.FC = () => {
           </div>
         </Card>
       </section>
+
+      {/* P1-C — Senior Trader Persona M2: trading-style fingerprint.
+            Per-account by design; only mounted in single-account view. */}
+      {writableAccountId ? (
+        <section>
+          <TradingStylePanel accountId={writableAccountId} />
+        </section>
+      ) : null}
 
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-3">
         <Card padding="md">
