@@ -431,6 +431,28 @@ jobs:
             python main.py $FORCE_RUN_ARG
           fi
       
+      # Futu 持仓 + 历史成交同步：仅在 self-hosted runner 上有意义（Futu
+      # OpenD 必须本地可达；GitHub-hosted ubuntu 跑不通）。默认完全跳过，
+      # 只有显式设置 vars.FUTU_DAILY_SYNC_ENABLED=true 时才执行；脚本本身
+      # 是 fail-soft 的，所以任何故障都不会拖累上面的分析任务。
+      - name: Futu daily sync (self-hosted only)
+        if: ${{ vars.FUTU_DAILY_SYNC_ENABLED == 'true' }}
+        continue-on-error: true
+        env:
+          FUTU_HOST: ${{ vars.FUTU_HOST || secrets.FUTU_HOST }}
+          FUTU_PORT: ${{ vars.FUTU_PORT || secrets.FUTU_PORT }}
+          FUTU_TRADE_PWD: ${{ secrets.FUTU_TRADE_PWD }}
+          FUTU_MARKET: ${{ vars.FUTU_MARKET || secrets.FUTU_MARKET }}
+          FUTU_TRADE_ENV: ${{ vars.FUTU_TRADE_ENV || secrets.FUTU_TRADE_ENV }}
+          FUTU_SECURITY_FIRM: ${{ vars.FUTU_SECURITY_FIRM || secrets.FUTU_SECURITY_FIRM }}
+          PORTFOLIO_FUTU_ACCOUNT_ID: ${{ vars.PORTFOLIO_FUTU_ACCOUNT_ID || secrets.PORTFOLIO_FUTU_ACCOUNT_ID }}
+        run: |
+          if [ -z "$PORTFOLIO_FUTU_ACCOUNT_ID" ]; then
+            echo "ℹ️ PORTFOLIO_FUTU_ACCOUNT_ID 未配置，跳过 Futu 同步"
+            exit 0
+          fi
+          python scripts/futu_daily_sync.py --account "$PORTFOLIO_FUTU_ACCOUNT_ID"
+
       - name: 上传分析报告
         uses: actions/upload-artifact@v6
         if: always()
