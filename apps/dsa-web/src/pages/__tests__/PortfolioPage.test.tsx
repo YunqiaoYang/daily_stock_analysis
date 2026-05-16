@@ -395,6 +395,109 @@ describe('PortfolioPage FX refresh', () => {
     expect(aaplRowCells.at(-1)).toHaveClass('text-secondary');
   });
 
+  it('renders the FX-converted last_price_base in the price column for cross-currency positions', async () => {
+    // P2-FX — backend now ships last_price_base alongside market_value_base so
+    // the price column is denominated in the account base currency (HKD),
+    // matching what the market-value column shows.
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [
+      {
+        symbol: 'AMD',
+        market: 'us',
+        currency: 'USD',
+        quantity: 10,
+        avgCost: 250,
+        totalCost: 2500,
+        lastPrice: 265,
+        lastPriceBase: 265 * 7.8,
+        marketValueBase: 10 * 265 * 7.8,
+        unrealizedPnlBase: 10 * (265 - 250) * 7.8,
+        unrealizedPnlPct: 6,
+        valuationCurrency: 'HKD',
+        priceSource: 'realtime_quote',
+        priceProvider: 'unit-test',
+        priceDate: '2026-05-17',
+        priceStale: false,
+        priceAvailable: true,
+      },
+    ] }));
+
+    render(<PortfolioPage />);
+
+    await waitForInitialLoad();
+
+    expect(await screen.findByText('AMD')).toBeInTheDocument();
+    // Converted price 265 * 7.8 = 2067 — formatPositionPrice must surface
+    // this, not the raw 265 USD price that would mislead the reader.
+    expect(screen.getByText('2067.0000')).toBeInTheDocument();
+    expect(screen.queryByText('265.0000')).not.toBeInTheDocument();
+  });
+
+  it('keeps last_price_base equal to last_price for same-currency positions', async () => {
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: false, positions: [
+      {
+        symbol: 'HK00700',
+        market: 'hk',
+        currency: 'HKD',
+        quantity: 100,
+        avgCost: 300,
+        totalCost: 30000,
+        lastPrice: 320,
+        lastPriceBase: 320,
+        marketValueBase: 32000,
+        unrealizedPnlBase: 2000,
+        unrealizedPnlPct: 6.67,
+        valuationCurrency: 'HKD',
+        priceSource: 'realtime_quote',
+        priceProvider: 'unit-test',
+        priceDate: '2026-05-17',
+        priceStale: false,
+        priceAvailable: true,
+      },
+    ] }));
+
+    render(<PortfolioPage />);
+
+    await waitForInitialLoad();
+
+    expect(await screen.findByText('HK00700')).toBeInTheDocument();
+    expect(screen.getByText('320.0000')).toBeInTheDocument();
+  });
+
+  it('falls back to last_price when last_price_base is absent on legacy responses', async () => {
+    // Legacy snapshots from older backends may omit last_price_base.
+    // The frontend must remain readable rather than rendering NaN or zero.
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({ fxStale: true, positions: [
+      {
+        symbol: 'INTC',
+        market: 'us',
+        currency: 'USD',
+        quantity: 20,
+        avgCost: 60,
+        totalCost: 1200,
+        lastPrice: 65,
+        // lastPriceBase deliberately omitted to emulate a legacy response.
+        marketValueBase: 65 * 20 * 7.8,
+        unrealizedPnlBase: 20 * 5 * 7.8,
+        unrealizedPnlPct: 8.33,
+        valuationCurrency: 'HKD',
+        priceSource: 'history_close',
+        priceProvider: null,
+        priceDate: '2026-05-15',
+        priceStale: false,
+        priceAvailable: true,
+      },
+    ] }));
+
+    render(<PortfolioPage />);
+
+    await waitForInitialLoad();
+
+    expect(await screen.findByText('INTC')).toBeInTheDocument();
+    // Without last_price_base we keep the raw last_price so the cell is
+    // still informative; the rendered value falls back to 65.0000.
+    expect(screen.getByText('65.0000')).toBeInTheDocument();
+  });
+
   it('prefers disabled feedback over empty-pair feedback when refresh is disabled', async () => {
     refreshFx.mockResolvedValueOnce({
       asOf: '2026-03-19',
