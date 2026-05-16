@@ -589,3 +589,62 @@ def get_risk_report(
         raise _bad_request(exc)
     except Exception as exc:
         raise _internal_error("Get risk report failed", exc)
+
+
+# ── Senior Trader Persona M2 — trading style ────────────────────────────
+
+
+@router.get(
+    "/style/latest",
+    responses={400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="Compute the latest trading style profile",
+)
+def get_trading_style_latest(
+    account_id: int = Query(..., description="Portfolio account id"),
+    since_days: Optional[int] = Query(
+        None,
+        description="Limit the sample window to the last N days; omit for all-time",
+        ge=1,
+    ),
+    persist: bool = Query(False, description="Persist the result to trading_style_snapshots"),
+):
+    """Compute and return the user's trading-style fingerprint right now.
+
+    Used by the Senior Trader Persona (M3) to feed deterministic metrics
+    into the LLM prompt. The shape mirrors ``TradingStyleProfile.to_dict()``.
+    """
+    from datetime import timedelta as _timedelta
+    from src.services.trading_style_service import TradingStyleService
+
+    service = TradingStyleService()
+    since = date.today() - _timedelta(days=since_days) if since_days else None
+    try:
+        profile = service.compute_profile(account_id=account_id, since=since)
+        if persist:
+            service.persist_snapshot(profile)
+        return profile.to_dict()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    except Exception as exc:
+        raise _internal_error("Compute trading style failed", exc)
+
+
+@router.get(
+    "/style/snapshots",
+    responses={400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="List persisted trading-style snapshots",
+)
+def list_trading_style_snapshots(
+    account_id: int = Query(..., description="Portfolio account id"),
+    limit: int = Query(20, ge=1, le=200),
+):
+    """Return historical persisted snapshots so the frontend / persona can
+    observe how the user's trading style has evolved over time.
+    """
+    from src.services.trading_style_service import TradingStyleService
+
+    service = TradingStyleService()
+    try:
+        return service.list_snapshots(account_id=account_id, limit=limit)
+    except Exception as exc:
+        raise _internal_error("List trading style snapshots failed", exc)

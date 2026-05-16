@@ -495,6 +495,30 @@ class PortfolioTrade(Base):
 TRADE_ANALYSIS_LINK_WINDOW_DAYS = 7
 
 
+# M2 — Senior Trader Persona: snapshots of the user's computed trading style
+# over time. Each row stores a point-in-time fingerprint computed by
+# ``src/services/trading_style_service.py``. We keep them as JSON blobs
+# (profile_json) plus a denormalized summary so the persona prompt and any
+# future analytics can read them without re-running the calculator.
+class TradingStyleSnapshot(Base):
+    __tablename__ = 'trading_style_snapshots'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_id = Column(
+        Integer, ForeignKey('portfolio_accounts.id'), nullable=False, index=True
+    )
+    snapshot_date = Column(Date, nullable=False, index=True)
+    sample_window_days = Column(Integer, nullable=True)
+    total_trades_considered = Column(Integer, nullable=False, default=0)
+    profile_json = Column(Text, nullable=False)
+    summary = Column(String(2048), nullable=False, default='')
+    created_at = Column(DateTime, default=datetime.now, index=True)
+
+    __table_args__ = (
+        Index('ix_trading_style_account_date', 'account_id', 'snapshot_date'),
+    )
+
+
 class PortfolioCashLedger(Base):
     """Cash in/out events."""
 
@@ -868,6 +892,10 @@ class DatabaseManager:
             # M1 — Senior Trader Persona adds analysis_history_id /
             # analysis_query_id; these need ALTER TABLE on existing DBs.
             "portfolio_trades",
+            # M2 — Senior Trader Persona snapshots table; the
+            # ``create_all`` upstream handles fresh DBs, this entry covers
+            # ALTERs if we extend the schema in future.
+            "trading_style_snapshots",
         }
 
         try:

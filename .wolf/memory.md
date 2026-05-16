@@ -799,3 +799,23 @@ SignalEngine 在 HK 完胜 LLM。
 - 测试：tests/test_trade_analysis_link.py 13 cases，含 schema upgrade、find_latest、auto-link、explicit override、disable、backfill、dry-run、idempotent。
 - 7 天 link window 写在 src/storage.py TRADE_ANALYSIS_LINK_WINDOW_DAYS。
 - 全量 non-network 2143 passed (+13 new) / 59 baseline failed（无回归）。
+| 19:41 | Session end: 108 writes across 42 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 62 reads | ~111405 tok |
+| 20:02 | Created src/services/trading_style_service.py | — | ~6911 |
+| 20:03 | Edited src/storage.py | modified TradingStyleSnapshot() | ~407 |
+| 20:03 | Edited src/storage.py | 8→12 lines | ~154 |
+| 20:03 | Edited src/services/trading_style_service.py | 10→10 lines | ~103 |
+| 20:04 | Created tests/test_trading_style_service.py | — | ~4114 |
+| 20:05 | Edited src/services/trading_style_service.py | modified _none_metric() | ~145 |
+| 20:06 | Edited api/v1/endpoints/portfolio.py | modified get_trading_style_latest() | ~722 |
+
+## 2026-05-16 — 资深交易员 Persona M2: TradingStyleService
+- 新文件 src/services/trading_style_service.py（~430 行）+ tests/test_trading_style_service.py（24 cases）。
+- 新表 trading_style_snapshots（id/account_id/snapshot_date/sample_window_days/total_trades_considered/profile_json/summary/created_at）— 写到 src/storage.py 并加入 managed_tables。
+- 7 个指标：disposition_ratio / hold_asymmetry / fomo_score / plan_adherence / revenge_gap_hours / concentration_herfindahl / sizing_dispersion。每个有独立 sample-size floor，下限不到时返回 None+confidence="low_sample"。
+- 闭仓数据从 trade 历史 FIFO replay 出来（PortfolioPositionLot.remaining_quantity 不够算 realized PnL，要自己重播 buy/sell pairing）。
+- FOMO lookback 走 StockDaily 表（field 名是 date，不是 trade_date — 之前错了一次）。
+- Plan adherence 用 M1 加的 trade.analysis_history_id JOIN 到 AnalysisHistory.ideal_buy / stop_loss。
+- API endpoint: GET /api/v1/portfolio/style/latest + /style/snapshots（用 dict 返回，不强求 Pydantic schema）。
+- 真实账户 (id=1, 13 笔 trade) 实测：fomo_score=0.308, concentration=0.376, sizing_dispersion=2.055（HK00100 22k vs AMD 265，CV 极大）；disposition/hold/revenge 因无 sell 数据正确返回 None。
+- summary auto-generated: "FOMO 倾向中等以上（31% 的买入发生在前 5 日 ≥ 8% 急涨之后）；仓位金额波动较大（CV=2.06）。"
+- 全量 non-network 2167 passed (+24 new) / 59 baseline failed（无回归）。
