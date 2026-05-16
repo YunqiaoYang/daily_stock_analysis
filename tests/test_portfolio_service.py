@@ -1286,5 +1286,304 @@ class PortfolioServiceFxLastPriceBaseTestCase(unittest.TestCase):
         self.assertAlmostEqual(pos["market_value_base"], 0.0, places=6)
 
 
+class PortfolioServiceRealDealPrecedenceTestCase(unittest.TestCase):
+    """When real Futu deals (futu_real:deal:*) coexist with the seed pseudo-trade
+    (futu_sync_seed:trade:*) for the same symbol, replay must trust the real
+    deals and ignore the seed snapshot — otherwise the position counts double.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.env_path = Path(self.temp_dir.name) / ".env"
+        self.db_path = Path(self.temp_dir.name) / "real_deal_precedence.db"
+        self.env_path.write_text(
+            "\n".join(
+                [
+                    "STOCK_LIST=AAPL",
+                    "GEMINI_API_KEY=test",
+                    "ADMIN_AUTH_ENABLED=false",
+                    f"DATABASE_PATH={self.db_path}",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.environ["ENV_FILE"] = str(self.env_path)
+        os.environ["DATABASE_PATH"] = str(self.db_path)
+        Config.reset_instance()
+        DatabaseManager.reset_instance()
+
+        self.db = DatabaseManager.get_instance()
+        self.service = PortfolioService()
+
+    def tearDown(self) -> None:
+        DatabaseManager.reset_instance()
+        Config.reset_instance()
+        os.environ.pop("ENV_FILE", None)
+        os.environ.pop("DATABASE_PATH", None)
+        self.temp_dir.cleanup()
+
+    def test_real_deal_wins_when_seed_and_real_coexist(self) -> None:
+        today = date.today()
+        account = self.service.create_account(
+            name="Futu-us", broker="Futu", market="us", base_currency="HKD"
+        )
+        aid = account["id"]
+        self.service.record_cash_ledger(
+            account_id=aid,
+            event_date=today,
+            direction="in",
+            amount=100_000,
+            currency="HKD",
+        )
+
+        # Seed snapshot says we hold 100 NVDA bought at 200 — this is the
+        # synthetic "buy" that the Futu sync writes every time it runs.
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_sync_seed:trade:us:NVDA",
+            symbol="NVDA",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="buy",
+            quantity=100.0,
+            price=200.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_sync_seed:position:US.NVDA",
+            auto_link_analysis=False,
+        )
+        # Real deals: bought 50 then sold 20 — actual final position is 30.
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_real:deal:R1",
+            symbol="NVDA",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="buy",
+            quantity=50.0,
+            price=210.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_real_deal:R1",
+            auto_link_analysis=False,
+        )
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_real:deal:R2",
+            symbol="NVDA",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="sell",
+            quantity=20.0,
+            price=230.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_real_deal:R2",
+            auto_link_analysis=False,
+        )
+
+        with patch.object(
+            PortfolioService,
+            "_fetch_realtime_position_price",
+            return_value=(240.0, "unit-test"),
+        ):
+            snapshot = self.service.get_portfolio_snapshot(
+                account_id=aid, as_of=today, cost_method="fifo"
+            )
+
+        positions = snapshot["accounts"][0]["positions"]
+        self.assertEqual(len(positions), 1)
+        pos = positions[0]
+        # Real-deal-only quantity: 50 - 20 = 30 (NOT 100 + 50 - 20 = 130).
+        self.assertAlmostEqual(pos["quantity"], 30.0, places=6)
+        self.assertAlmostEqual(pos["last_price"], 240.0, places=6)
+
+    def test_seed_only_unchanged_when_no_real_deals(self) -> None:
+        today = date.today()
+        account = self.service.create_account(
+            name="Futu-us", broker="Futu", market="us", base_currency="HKD"
+        )
+        aid = account["id"]
+        self.service.record_cash_ledger(
+            account_id=aid,
+            event_date=today,
+            direction="in",
+            amount=100_000,
+            currency="HKD",
+        )
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_sync_seed:trade:us:AMD",
+            symbol="AMD",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="buy",
+            quantity=10.0,
+            price=250.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_sync_seed:position:US.AMD",
+            auto_link_analysis=False,
+        )
+
+        with patch.object(
+            PortfolioService,
+            "_fetch_realtime_position_price",
+            return_value=(260.0, "unit-test"),
+        ):
+            snapshot = self.service.get_portfolio_snapshot(
+                account_id=aid, as_of=today, cost_method="fifo"
+            )
+
+        positions = snapshot["accounts"][0]["positions"]
+        self.assertEqual(len(positions), 1)
+        self.assertAlmostEqual(positions[0]["quantity"], 10.0, places=6)
+
+    def test_orphan_real_deal_sell_is_skipped_not_raised(self) -> None:
+        """Real Futu deals reach back at most 90 days. A sell within that
+        window whose matching buy is older arrives without any replayable
+        lots; replay must skip it gracefully rather than raise PortfolioOversellError,
+        matching the user observation on 2026-05-05 MU sells.
+        """
+        today = date.today()
+        account = self.service.create_account(
+            name="Futu-us", broker="Futu", market="us", base_currency="HKD"
+        )
+        aid = account["id"]
+        self.service.record_cash_ledger(
+            account_id=aid,
+            event_date=today,
+            direction="in",
+            amount=100_000,
+            currency="HKD",
+        )
+        # Real deal sell with no prior buy — purely orphan.
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_real:deal:ORPHAN",
+            symbol="MU",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="sell",
+            quantity=0.5,
+            price=629.51,
+            fee=0.0,
+            tax=0.0,
+            note="futu_real_deal:ORPHAN",
+            auto_link_analysis=False,
+        )
+        # Subsequent real buy — replay should still record this lot.
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_real:deal:R7",
+            symbol="MU",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="buy",
+            quantity=4.0,
+            price=700.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_real_deal:R7",
+            auto_link_analysis=False,
+        )
+
+        with patch.object(
+            PortfolioService,
+            "_fetch_realtime_position_price",
+            return_value=(720.0, "unit-test"),
+        ):
+            snapshot = self.service.get_portfolio_snapshot(
+                account_id=aid, as_of=today, cost_method="fifo"
+            )
+
+        # Orphan sell skipped (not raised) → only the 4.0 buy survives.
+        positions = snapshot["accounts"][0]["positions"]
+        self.assertEqual(len(positions), 1)
+        self.assertAlmostEqual(positions[0]["quantity"], 4.0, places=6)
+
+    def test_real_deal_isolation_per_symbol(self) -> None:
+        """If only AMD has real deals, NVDA's seed is still used."""
+        today = date.today()
+        account = self.service.create_account(
+            name="Futu-us", broker="Futu", market="us", base_currency="HKD"
+        )
+        aid = account["id"]
+        self.service.record_cash_ledger(
+            account_id=aid,
+            event_date=today,
+            direction="in",
+            amount=100_000,
+            currency="HKD",
+        )
+        # AMD: seed + real deals — real wins
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_sync_seed:trade:us:AMD",
+            symbol="AMD",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="buy",
+            quantity=10.0,
+            price=250.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_sync_seed:position:US.AMD",
+            auto_link_analysis=False,
+        )
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_real:deal:R3",
+            symbol="AMD",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="buy",
+            quantity=5.0,
+            price=260.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_real_deal:R3",
+            auto_link_analysis=False,
+        )
+        # NVDA: seed only — seed wins (no real deals for this symbol)
+        self.service.repo.add_trade(
+            account_id=aid,
+            trade_uid="futu_sync_seed:trade:us:NVDA",
+            symbol="NVDA",
+            market="us",
+            currency="USD",
+            trade_date=today,
+            side="buy",
+            quantity=20.0,
+            price=200.0,
+            fee=0.0,
+            tax=0.0,
+            note="futu_sync_seed:position:US.NVDA",
+            auto_link_analysis=False,
+        )
+
+        with patch.object(
+            PortfolioService,
+            "_fetch_realtime_position_price",
+            return_value=(300.0, "unit-test"),
+        ):
+            snapshot = self.service.get_portfolio_snapshot(
+                account_id=aid, as_of=today, cost_method="fifo"
+            )
+
+        positions = {p["symbol"]: p for p in snapshot["accounts"][0]["positions"]}
+        self.assertAlmostEqual(positions["AMD"]["quantity"], 5.0, places=6)
+        self.assertAlmostEqual(positions["NVDA"]["quantity"], 20.0, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

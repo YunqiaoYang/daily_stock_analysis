@@ -36,6 +36,13 @@ VALID_CASH_DIRECTIONS = {"in", "out"}
 VALID_CORPORATE_ACTIONS = {"cash_dividend", "split_adjustment"}
 PORTFOLIO_FX_REFRESH_DISABLED_REASON = "portfolio_fx_update_disabled"
 
+# Trade UID prefixes owned by PortfolioFutuSyncService — mirrored here so
+# replay can recognise seed snapshots vs real Futu deals without importing
+# the sync service (which would create a circular dependency). The
+# authoritative copies live in src.services.portfolio_futu_sync_service.
+FUTU_SYNC_SEED_TRADE_UID_PREFIX = "futu_sync_seed:trade"
+FUTU_REAL_DEAL_TRADE_UID_PREFIX = "futu_real:deal"
+
 
 class PortfolioConflictError(Exception):
     """Raised when request conflicts with existing portfolio state."""
@@ -735,8 +742,81 @@ class PortfolioService:
 
         return quantity_held
 
+    @staticmethod
+    def _is_real_deal_orphan_sell(
+        *,
+        event: Any,
+        key: Tuple[str, str, str],
+        qty: float,
+        cost_method: str,
+        fifo_lots: Dict[Tuple[str, str, str], List[Dict[str, Any]]],
+        avg_state: Dict[Tuple[str, str, str], _AvgState],
+    ) -> bool:
+        """Detect a real-deal sell that has no matching prior lots to consume.
+
+        Futu's history_deal_list_query only reaches back 90 days, so a sell
+        whose original buy fell outside that window arrives without any
+        replayable position. Rather than abort the whole snapshot we treat
+        it as an orphan and skip it.
+        """
+        trade_uid = str(getattr(event, "trade_uid", "") or "")
+        if not trade_uid.startswith(FUTU_REAL_DEAL_TRADE_UID_PREFIX):
+            return False
+        if cost_method == "fifo":
+            available = sum(
+                float(lot["remaining_quantity"]) for lot in fifo_lots.get(key, [])
+            )
+        else:
+            available = avg_state[key].quantity if key in avg_state else 0.0
+        return available + EPS < qty
+
+    def _filter_seed_when_real_deals_exist(self, trades: List[Any]) -> List[Any]:
+        """Drop Futu seed pseudo-trades for any (symbol, market, currency) key
+        that also has real-deal backfilled trades. Without this the FIFO/avg
+        replay would double-count: seed says "you bought 100" while real deals
+        record "+50, -20" — totaling 130 instead of the actual 30. Replay only
+        ignores the seed when there is genuine real-deal coverage for that
+        exact position key.
+        """
+        if not trades:
+            return trades
+
+        real_deal_keys: Set[Tuple[str, str, str]] = set()
+        for row in trades:
+            trade_uid = str(getattr(row, "trade_uid", "") or "")
+            if not trade_uid.startswith(FUTU_REAL_DEAL_TRADE_UID_PREFIX):
+                continue
+            key = (
+                self._normalize_symbol_for_position(row.symbol),
+                self._normalize_market(row.market),
+                self._normalize_currency(row.currency),
+            )
+            real_deal_keys.add(key)
+
+        if not real_deal_keys:
+            return trades
+
+        filtered: List[Any] = []
+        for row in trades:
+            trade_uid = str(getattr(row, "trade_uid", "") or "")
+            if not trade_uid.startswith(FUTU_SYNC_SEED_TRADE_UID_PREFIX):
+                filtered.append(row)
+                continue
+            key = (
+                self._normalize_symbol_for_position(row.symbol),
+                self._normalize_market(row.market),
+                self._normalize_currency(row.currency),
+            )
+            if key in real_deal_keys:
+                # Real Futu deals carry the truth for this position; drop the
+                # synthetic seed buy so replay does not double-count.
+                continue
+            filtered.append(row)
+        return filtered
+
     def _replay_account(self, *, account: Any, as_of_date: date, cost_method: str) -> Dict[str, Any]:
         trades = self.repo.list_trades(account.id, as_of=as_of_date)
+        trades = self._filter_seed_when_real_deals_exist(trades)
         cash_ledger = self.repo.list_cash_ledger(account.id, as_of=as_of_date)
         corporate_actions = self.repo.list_corporate_actions(account.id, as_of=as_of_date)
 
@@ -808,6 +888,30 @@ class PortfolioService:
                         state.quantity += qty
                         state.total_cost += (gross + fee + tax)
                 elif side == "sell":
+                    # Backfilled Futu real deals can include a sell whose
+                    # matching prior buy fell outside the 90-day API window
+                    # (e.g. MU sold on 2026-05-05 with the original buy
+                    # months earlier). Manual trades should still raise so
+                    # CSV imports stay strict; only treat real-deal rows as
+                    # fail-soft "orphans" that we skip rather than abort the
+                    # entire snapshot.
+                    if self._is_real_deal_orphan_sell(
+                        event=event,
+                        key=key,
+                        qty=qty,
+                        cost_method=cost_method,
+                        fifo_lots=fifo_lots,
+                        avg_state=avg_state,
+                    ):
+                        logger.warning(
+                            "Skipping orphan real-deal sell (no prior lots): "
+                            "symbol=%s qty=%s trade_date=%s trade_uid=%s",
+                            event.symbol,
+                            qty,
+                            event_date,
+                            getattr(event, "trade_uid", None),
+                        )
+                        continue
                     cash_balances[key[2]] += (gross - fee - tax)
                     proceeds_net = gross - fee - tax
                     if cost_method == "fifo":
