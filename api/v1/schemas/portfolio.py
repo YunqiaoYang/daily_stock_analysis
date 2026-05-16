@@ -292,6 +292,23 @@ class PortfolioFutuSyncResponse(BaseModel):
     message: str
 
 
+class PortfolioFutuBackfillRequest(BaseModel):
+    account_id: int
+    start: date = Field(..., description="拉取历史成交的起始日期（含）")
+    end: date = Field(..., description="拉取历史成交的结束日期（含）")
+
+
+class PortfolioFutuBackfillResponse(BaseModel):
+    account_id: int
+    start: str
+    end: str
+    fetched_count: int
+    inserted_count: int
+    duplicate_count: int
+    skipped_count: int
+    warnings: List[str] = Field(default_factory=list)
+
+
 class PortfolioFxRefreshResponse(BaseModel):
     as_of: str
     account_count: int

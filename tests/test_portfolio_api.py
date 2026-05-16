@@ -739,6 +739,54 @@ class PortfolioApiTestCase(unittest.TestCase):
         resp = self.client.get("/api/v1/portfolio/trades", params={"page_size": 101})
         self.assertEqual(resp.status_code, 422)
 
+    def test_futu_backfill_endpoint_returns_payload(self) -> None:
+        with patch(
+            "api.v1.endpoints.portfolio.PortfolioFutuSyncService.backfill_trades",
+            return_value={
+                "account_id": 1,
+                "start": "2026-05-06",
+                "end": "2026-05-17",
+                "fetched_count": 3,
+                "inserted_count": 2,
+                "duplicate_count": 1,
+                "skipped_count": 0,
+                "warnings": [],
+            },
+        ):
+            resp = self.client.post(
+                "/api/v1/portfolio/imports/futu/backfill",
+                json={
+                    "account_id": 1,
+                    "start": "2026-05-06",
+                    "end": "2026-05-17",
+                },
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertEqual(payload["account_id"], 1)
+        self.assertEqual(payload["fetched_count"], 3)
+        self.assertEqual(payload["inserted_count"], 2)
+        self.assertEqual(payload["duplicate_count"], 1)
+
+    def test_futu_backfill_endpoint_invalid_range_returns_400(self) -> None:
+        with patch(
+            "api.v1.endpoints.portfolio.PortfolioFutuSyncService.backfill_trades",
+            side_effect=ValueError("backfill_trades: start 2026-05-17 > end 2026-05-06"),
+        ):
+            resp = self.client.post(
+                "/api/v1/portfolio/imports/futu/backfill",
+                json={
+                    "account_id": 1,
+                    "start": "2026-05-17",
+                    "end": "2026-05-06",
+                },
+            )
+
+        self.assertEqual(resp.status_code, 400)
+        detail = resp.json()
+        self.assertEqual(detail.get("error"), "validation_error")
+
 
 if __name__ == "__main__":
     unittest.main()

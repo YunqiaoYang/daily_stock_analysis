@@ -22,6 +22,8 @@ from api.v1.schemas.portfolio import (
     PortfolioDeleteResponse,
     PortfolioEventCreatedResponse,
     PortfolioFxRefreshResponse,
+    PortfolioFutuBackfillRequest,
+    PortfolioFutuBackfillResponse,
     PortfolioFutuSyncRequest,
     PortfolioFutuSyncResponse,
     PortfolioImportBrokerListResponse,
@@ -548,6 +550,31 @@ def sync_futu_import(request: PortfolioFutuSyncRequest) -> PortfolioFutuSyncResp
         raise _bad_request(exc)
     except Exception as exc:
         raise _internal_error("Sync Futu import failed", exc)
+
+
+@router.post(
+    "/imports/futu/backfill",
+    response_model=PortfolioFutuBackfillResponse,
+    responses={400: {"model": ErrorResponse}, 409: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="Backfill real Futu trade history into portfolio_trades (idempotent by deal_id)",
+)
+def backfill_futu_trades(request: PortfolioFutuBackfillRequest) -> PortfolioFutuBackfillResponse:
+    service = PortfolioFutuSyncService()
+    try:
+        data = service.backfill_trades(
+            account_id=request.account_id,
+            start=request.start,
+            end=request.end,
+        )
+        return PortfolioFutuBackfillResponse(**data)
+    except PortfolioBusyError as exc:
+        raise _conflict_error(error="portfolio_busy", message=str(exc))
+    except PortfolioConflictError as exc:
+        raise _conflict_error(error="conflict", message=str(exc))
+    except ValueError as exc:
+        raise _bad_request(exc)
+    except Exception as exc:
+        raise _internal_error("Backfill Futu trades failed", exc)
 
 
 @router.post(
