@@ -519,6 +519,32 @@ class TradingStyleSnapshot(Base):
     )
 
 
+class PersonaReviewSnapshot(Base):
+    """P1-A — Senior Trader Persona aggregate review snapshot.
+
+    Persists one row per pipeline run (or weekly job) so the per-stock
+    analysis report API can surface the same aggregate review without
+    embedding it in every analysis_history row.
+    """
+
+    __tablename__ = 'persona_review_snapshots'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_id = Column(
+        Integer, ForeignKey('portfolio_accounts.id'), nullable=False, index=True
+    )
+    scope = Column(String(16), nullable=False, default='daily', index=True)
+    review_json = Column(Text, nullable=False)
+    validation_json = Column(Text, nullable=False, default='{}')
+    cool_down_required = Column(Boolean, nullable=False, default=False)
+    generated_at = Column(DateTime, nullable=False, default=datetime.now, index=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+
+    __table_args__ = (
+        Index('ix_persona_review_account_generated', 'account_id', 'generated_at'),
+    )
+
+
 class PortfolioCashLedger(Base):
     """Cash in/out events."""
 
@@ -896,6 +922,9 @@ class DatabaseManager:
             # ``create_all`` upstream handles fresh DBs, this entry covers
             # ALTERs if we extend the schema in future.
             "trading_style_snapshots",
+            # P1-A — aggregate persona review snapshots persisted once per
+            # pipeline run; ``create_all`` handles fresh DBs.
+            "persona_review_snapshots",
         }
 
         try:
