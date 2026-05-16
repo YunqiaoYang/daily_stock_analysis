@@ -123,6 +123,24 @@ class FutuOrder:
     updated_time: str            # 更新时间
 
 
+@dataclass
+class FutuDeal:
+    """历史成交记录（history_deal_list_query 一行）。
+
+    portfolio sync 用 deal_id 做幂等去重，把这些行回写到 portfolio_trades，
+    与「持仓快照伪 trade」（futu_sync_seed:trade:...）共存。
+    """
+
+    deal_id: str                 # 成交单号，全局唯一
+    code: str                    # 富途代码（HK.00700 / US.AMD）
+    stock_name: str              # 股票名称
+    deal_market: str             # HK / US / SH / SZ / CN
+    qty: float                   # 成交数量
+    price: float                 # 成交单价
+    trd_side: str                # BUY / SELL
+    create_time: str             # 成交时间（YYYY-MM-DD HH:MM:SS）
+
+
 class FutuOrderHandler(TradeOrderHandlerBase if FUTU_AVAILABLE else object):
     """订单状态变动回调处理器"""
     
@@ -539,7 +557,76 @@ class FutuDataFetcher:
         except Exception as e:
             logger.error(f"获取订单异常: {e}")
             return []
-    
+
+    def get_history_deals(
+        self,
+        *,
+        start: str,
+        end: str,
+        code: str = "",
+    ) -> List[FutuDeal]:
+        """拉取指定日期范围内的历史成交记录。
+
+        Futu SDK 限制 90 天窗口；start/end 用 ``YYYY-MM-DD`` 字符串。
+        返回 FutuDeal 列表；任何异常或非 RET_OK 都 fail-soft 返回 []，
+        由调用方（同步服务）决定是否记录告警。
+        """
+        if not self._trd_ctx:
+            logger.warning("未连接到 OpenD，跳过历史成交查询")
+            return []
+
+        if not self._unlocked and not self.unlock_trade():
+            return []
+
+        try:
+            kwargs = dict(
+                code=code,
+                start=start,
+                end=end,
+                trd_env=self.trade_env,
+            )
+            if self._real_acc_id and self.trade_env == TrdEnv.REAL:
+                kwargs["acc_id"] = self._real_acc_id
+            ret, data = self._trd_ctx.history_deal_list_query(**kwargs)
+            if ret != RET_OK:
+                logger.warning(f"获取历史成交失败 [{start}~{end}]: {data}")
+                return []
+
+            # SDK 返回 pandas DataFrame，但避免在 futu_fetcher 模块顶部 import
+            # pandas（保持现有依赖面）。empty / iterrows 是 DataFrame 的属性，
+            # 用属性检查取代 isinstance。
+            iterrows = getattr(data, "iterrows", None)
+            if iterrows is None:
+                return []
+            empty = getattr(data, "empty", False)
+            if empty:
+                return []
+
+            deals: List[FutuDeal] = []
+            for _, row in iterrows():
+                try:
+                    deals.append(
+                        FutuDeal(
+                            deal_id=str(row.get("deal_id", "")).strip(),
+                            code=str(row.get("code", "")),
+                            stock_name=str(row.get("stock_name", "")),
+                            deal_market=str(row.get("deal_market", "")).strip().upper(),
+                            qty=float(row.get("qty", 0.0) or 0.0),
+                            price=float(row.get("price", 0.0) or 0.0),
+                            trd_side=str(row.get("trd_side", "")).strip().upper(),
+                            create_time=str(row.get("create_time", "")),
+                        )
+                    )
+                except Exception as row_exc:
+                    logger.warning(f"跳过格式异常的成交行: {row_exc}")
+                    continue
+
+            logger.info(f"获取历史成交成功，共 {len(deals)} 条 [{start}~{end}]")
+            return deals
+        except Exception as e:
+            logger.error(f"获取历史成交异常 [{start}~{end}]: {e}")
+            return []
+
     def get_account_info(self) -> Optional[Dict[str, Any]]:
         """
         获取账户信息
