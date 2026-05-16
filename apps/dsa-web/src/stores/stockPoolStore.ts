@@ -45,6 +45,7 @@ type SubmitAnalysisOptions = {
   selectionSource?: SelectionSource;
   notify?: boolean;
   forceRefresh?: boolean;
+  personaEnabled?: boolean;
 };
 
 type SubmitBatchAnalysisOptions = {
@@ -52,6 +53,7 @@ type SubmitBatchAnalysisOptions = {
   originalQuery?: string;
   selectionSource?: SelectionSource;
   notify?: boolean;
+  personaEnabled?: boolean;
 };
 
 type NormalizedBatchAnalysisPayload = {
@@ -864,6 +866,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
     const originalQuery = (options?.originalQuery ?? state.query).trim();
     const notify = options?.notify ?? state.notify;
     const forceRefresh = options?.forceRefresh ?? false;
+    const personaEnabled = options?.personaEnabled;
 
     if (!stockCodeInput) {
       set({ inputError: '请输入股票代码', duplicateError: null });
@@ -903,6 +906,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
         selectionSource,
         notify,
         forceRefresh,
+        personaEnabled,
       });
 
       if ('taskId' in acceptedResponse) {
@@ -953,6 +957,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
     const { stockCodes, skippedCodes } = normalizeBatchAnalysisPayload(options.stockCodes);
     const selectionSource = options.selectionSource ?? state.selectionSource;
     const notify = options.notify ?? state.notify;
+    const personaEnabled = options.personaEnabled;
     const preserveBatchMetadata = selectionSource === 'import' || selectionSource === 'image';
 
     if (stockCodes.length === 0) {
@@ -981,6 +986,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
         originalQuery: preserveBatchMetadata ? options.originalQuery : undefined,
         selectionSource: preserveBatchMetadata ? selectionSource : undefined,
         notify,
+        personaEnabled,
       });
 
       if (requestId !== analyzeRequestSeq) {

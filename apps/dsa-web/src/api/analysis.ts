@@ -6,6 +6,7 @@ import type {
   AnalyzeResponse,
   AnalyzeAsyncResponse,
   AnalysisReport,
+  PersonaDefaults,
   TaskStatus,
   TaskListResponse,
 } from '../types/analysis';
@@ -29,6 +30,9 @@ export const analysisApi = {
       original_query: data.originalQuery,
       selection_source: data.selectionSource,
       ...(data.notify !== undefined && { notify: data.notify }),
+      ...(data.personaEnabled !== undefined && {
+        persona_enabled: data.personaEnabled,
+      }),
     };
 
     const response = await apiClient.post<Record<string, unknown>>(
@@ -62,6 +66,9 @@ export const analysisApi = {
       original_query: data.originalQuery,
       selection_source: data.selectionSource,
       ...(data.notify !== undefined && { notify: data.notify }),
+      ...(data.personaEnabled !== undefined && {
+        persona_enabled: data.personaEnabled,
+      }),
     };
 
     const response = await apiClient.post<Record<string, unknown>>(
@@ -134,6 +141,18 @@ export const analysisApi = {
     // Read API base URL from the shared client.
     const baseUrl = apiClient.defaults.baseURL || '';
     return `${baseUrl}/api/v1/analysis/tasks/stream`;
+  },
+
+  /**
+   * Read the server-side defaults for the Senior Trader Persona toggle.
+   * HomePage uses this to initialise the per-request override so the UI
+   * stays in sync with PERSONA_ENABLED.
+   */
+  getPersonaDefaults: async (): Promise<PersonaDefaults> => {
+    const response = await apiClient.get<Record<string, unknown>>(
+      '/api/v1/analysis/persona-defaults'
+    );
+    return toCamelCase<PersonaDefaults>(response.data);
   },
 };
 

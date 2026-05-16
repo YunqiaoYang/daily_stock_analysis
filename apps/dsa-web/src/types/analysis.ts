@@ -15,6 +15,17 @@ export interface AnalysisRequest {
   originalQuery?: string;
   selectionSource?: 'manual' | 'autocomplete' | 'import' | 'image';
   notify?: boolean;
+  /**
+   * Per-request override for the Senior Trader Persona toggle.
+   *   undefined → server falls back to PERSONA_ENABLED env default
+   *   true / false → explicit override for this call only
+   */
+  personaEnabled?: boolean;
+}
+
+export interface PersonaDefaults {
+  enabled: boolean;
+  defaultAccountIdConfigured: boolean;
 }
 
 // ============ Report Types ============
