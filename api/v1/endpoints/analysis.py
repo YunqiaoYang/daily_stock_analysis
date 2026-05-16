@@ -30,6 +30,7 @@ from api.deps import get_config_dep
 from api.v1.schemas.analysis import (
     AnalyzeRequest,
     AnalysisResultResponse,
+    PersonaDefaultsResponse,
     TaskAccepted,
     BatchTaskAcceptedResponse,
     BatchTaskAcceptedItem,
@@ -122,6 +123,30 @@ def _resolve_and_normalize_input(raw_value: str) -> str:
         return canonical_stock_code(resolved)
 
     raise _invalid_analysis_input_error()
+
+
+# ============================================================
+# GET /persona-defaults - 资深交易员锐评默认值
+# ============================================================
+
+@router.get(
+    "/persona-defaults",
+    response_model=PersonaDefaultsResponse,
+    summary="读取资深交易员锐评的当前默认开关",
+    description=(
+        "前端 HomePage 用此默认值初始化『本次生成资深交易员锐评』toggle，"
+        "避免与服务端 PERSONA_ENABLED 不一致。"
+    ),
+)
+def get_persona_defaults(
+    config: Config = Depends(get_config_dep),
+) -> PersonaDefaultsResponse:
+    enabled = bool(getattr(config, "persona_enabled", False))
+    account_id = getattr(config, "persona_default_account_id", None)
+    return PersonaDefaultsResponse(
+        enabled=enabled,
+        default_account_id_configured=bool(account_id),
+    )
 
 
 # ============================================================
@@ -258,6 +283,7 @@ def _handle_async_analysis_batch(
     original_query = request.original_query if (is_single or preserve_batch_metadata) else None
     selection_source = request.selection_source if (is_single or preserve_batch_metadata) else None
     notify = getattr(request, "notify", True)
+    persona_enabled = getattr(request, "persona_enabled", None)
 
     submit_kwargs = dict(
         stock_codes=stock_codes,
@@ -267,6 +293,7 @@ def _handle_async_analysis_batch(
         report_type=request.report_type,
         force_refresh=request.force_refresh,
         notify=notify,
+        persona_enabled=persona_enabled,
     )
 
     accepted_tasks, duplicate_errors = task_queue.submit_tasks_batch(**submit_kwargs)
@@ -349,6 +376,7 @@ def _handle_sync_analysis(
             force_refresh=request.force_refresh,
             query_id=query_id,
             send_notification=getattr(request, "notify", True),
+            persona_enabled=getattr(request, "persona_enabled", None),
         )
 
         if result is None:

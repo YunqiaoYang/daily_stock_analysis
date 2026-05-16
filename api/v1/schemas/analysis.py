@@ -71,6 +71,14 @@ class AnalyzeRequest(BaseModel):
         True,
         description="是否发送推送通知（Telegram/企业微信等）"
     )
+    persona_enabled: Optional[bool] = Field(
+        None,
+        description=(
+            "是否为本次分析生成资深交易员锐评。"
+            "省略或 null 表示沿用服务端 PERSONA_ENABLED 默认；"
+            "True/False 显式覆盖。"
+        ),
+    )
 
     class Config:
         json_schema_extra = {
@@ -82,9 +90,22 @@ class AnalyzeRequest(BaseModel):
                 "stock_name": "贵州茅台",
                 "original_query": "茅台",
                 "selection_source": "autocomplete",
-                "notify": True
+                "notify": True,
+                "persona_enabled": None,
             }
         }
+
+
+class PersonaDefaultsResponse(BaseModel):
+    """资深交易员锐评（Persona）的当前默认值。前端 HomePage 的本次开关
+    据此初始化，避免与 env 配置错位。
+    """
+
+    enabled: bool = Field(..., description="PERSONA_ENABLED 当前值")
+    default_account_id_configured: bool = Field(
+        ...,
+        description="PERSONA_DEFAULT_ACCOUNT_ID 是否已配置；未配置时即便 enabled 也会跳过",
+    )
 
 
 class AnalysisResultResponse(BaseModel):
