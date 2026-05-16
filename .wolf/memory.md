@@ -863,3 +863,41 @@ SignalEngine 在 HK 完胜 LLM。
 - 重要发现：PortfolioRepository.add_trade() 会调 _invalidate_account_cache_in_session 删 portfolio_positions（设计上 position 应该从 trade 回放出来）。测试 fixture 改成"先 analysis → trade → 再 insert position"否则 position 被擦掉。
 - 真实数据 smoke：account_id=1，13 笔 trade，3 个 observation 落库；validator 拦下不存在的 trade_id，dissent + cool_down 都正常。
 - 全量 non-network 2204 passed (+37) / 59 baseline failed（无回归）。
+| 20:37 | Session end: 141 writes across 57 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 65 reads | ~195477 tok |
+| 21:39 | Edited src/config.py | expanded (+6 lines) | ~108 |
+| 21:39 | Edited src/config.py | 1→4 lines | ~121 |
+| 21:40 | Edited src/config.py | 3→8 lines | ~107 |
+| 21:40 | Edited src/services/trader_review_validator.py | expanded (+16 lines) | ~211 |
+| 21:40 | Edited tests/test_trader_review_validator.py | modified test_algorithm_signal_field_dropped() | ~416 |
+| 21:41 | Created src/services/trader_review_renderer.py | — | ~1902 |
+| 21:42 | Edited src/notification.py | 7→11 lines | ~98 |
+| 21:42 | Edited src/notification.py | modified generate_dashboard_report() | ~55 |
+| 21:42 | Edited src/notification.py | expanded (+10 lines) | ~196 |
+| 21:42 | Edited src/notification.py | expanded (+16 lines) | ~308 |
+| 21:44 | Edited src/core/pipeline.py | modified _generate_aggregate_report() | ~694 |
+| 21:44 | Edited src/core/pipeline.py | expanded (+10 lines) | ~224 |
+| 21:45 | Created tests/test_trader_review_renderer.py | — | ~1926 |
+| 21:46 | Created scripts/weekly_trader_review.py | — | ~927 |
+| 21:46 | Edited apps/dsa-web/src/types/analysis.ts | expanded (+43 lines) | ~346 |
+| 21:47 | Created apps/dsa-web/src/components/report/TraderReviewCard.tsx | — | ~1991 |
+| 21:47 | Edited apps/dsa-web/src/components/report/ReportSummary.tsx | added 1 import(s) | ~125 |
+| 21:47 | Edited apps/dsa-web/src/components/report/ReportSummary.tsx | inline fix | ~20 |
+| 21:48 | Edited apps/dsa-web/src/components/report/ReportSummary.tsx | 5→8 lines | ~84 |
+| 21:48 | Created apps/dsa-web/src/components/report/__tests__/TraderReviewCard.test.tsx | — | ~1072 |
+| 21:49 | Edited apps/dsa-web/src/components/report/TraderReviewCard.tsx | 7→7 lines | ~42 |
+| 21:49 | Edited apps/dsa-web/src/components/report/TraderReviewCard.tsx | 13→14 lines | ~132 |
+
+## 2026-05-16 — 资深交易员 Persona M4: 渲染 + 闸门
+- 新 env 开关：PERSONA_ENABLED（默认 false）+ PERSONA_DEFAULT_ACCOUNT_ID。两者都不写时 main.py 路径与历史完全一致（零回归）。
+- src/services/trader_review_renderer.py 新建：render_aggregate_block + render_per_stock_block。两者都接受 TraderReviewResult 或 raw dict；输入 None 返回 []；fail-soft，不会异常。
+- src/notification.py generate_dashboard_report 增加 persona_result kwarg（默认 None，向后兼容）；插入两处：summary 之后 / per-stock 作战计划之后。
+- src/core/pipeline.py 在 _save_local_report 之前调 _compute_persona_review_safe(results)，结果存 self._persona_result_for_run；_generate_aggregate_report 透传给 notifier，TypeError 自动回退（避免破坏未升级的 notifier）。
+- src/services/trader_review_validator.py 加 forbidden_keys 闸门：算法/signal_override/decision_type 任何键持续出现都被剥离 + 记 violation。Defense-in-depth 防止 prompt 漂移让 persona 偷写算法字段。
+- Web：types/analysis.ts 加 TraderReview / TraderReviewSection / PerStockTraderReview / TradeTraderReview / AgreementLevel / TradeLabel；新 components/report/TraderReviewCard.tsx 含 7 个 case 的 vitest；ReportSummary.tsx 在 Strategy 之后、News 之前插入卡片。Card 组件不支持 data-testid，外面包了个 div。
+- scripts/weekly_trader_review.py：独立周报脚本，调 TraderPersonaService(persist_style_snapshot=True) + render_aggregate_block，落地 reports/weekly_trader_review_<date>.md，不推送任何渠道。
+- tests/test_trader_review_renderer.py 16 cases + 4 forbidden-override 新增到 test_trader_review_validator.py = 20 个新测试。
+- 全量 non-network 2224 passed (+20 new) / 59 baseline failed（无回归）。
+- web vitest TraderReviewCard 7/7、ESLint clean、build 4.12s。
+| 21:53 | Session end: 163 writes across 64 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 66 reads | ~241217 tok |
+| 21:56 | Edited src/notification.py | modified generate_aggregate_report() | ~180 |
+| 21:56 | Session end: 164 writes across 64 files (llmFailure.ts, llmFailure.test.ts, ReportOverview.tsx, HistoryListItem.tsx, ReportStrategy.tsx) | 67 reads | ~278000 tok |

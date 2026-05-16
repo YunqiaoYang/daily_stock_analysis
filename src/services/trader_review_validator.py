@@ -83,6 +83,22 @@ def validate_review(
     stripped_ids: List[int] = []
     forced_cool_down = False
 
+    # ── 0. Defence in depth: persona output must never carry an
+    #       algorithm-signal override. The agent prompt forbids it, but
+    #       we also drop any such field on the way out so a future
+    #       prompt regression cannot accidentally let the LLM stamp a
+    #       direction onto the report.
+    forbidden_keys = [
+        k for k in list(cleaned.keys())
+        if k in {"algorithm_signal", "signal_override", "decision_type"}
+        or k.startswith("algorithm_")
+    ]
+    for k in forbidden_keys:
+        violations.append(
+            f"persona attempted to write reserved field {k!r} — dropped"
+        )
+        cleaned.pop(k, None)
+
     # ── 1. Drop hallucinated trade references ────────────────────────────
     raw_recent = cleaned.get("recent_trades_review")
     if isinstance(raw_recent, list):

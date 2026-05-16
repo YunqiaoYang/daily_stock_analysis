@@ -2808,7 +2808,17 @@ class StockAnalysisPipeline:
         
         logger.info("===== 分析完成 =====")
         logger.info(f"成功: {success_count}, 失败: {fail_count}, 耗时: {elapsed_time:.2f} 秒")
-        
+
+        # M4 — compute the Senior Trader Persona review once per run and
+        # stash it on the instance so both _save_local_report and the
+        # notification path use the same payload (no double LLM call).
+        # Fail-soft: any error returns None and the markdown report stays
+        # byte-identical to the persona-disabled path.
+        if results and not dry_run:
+            self._persona_result_for_run = self._compute_persona_review_safe(results)
+        else:
+            self._persona_result_for_run = None
+
         # 保存报告到本地文件（无论是否推送通知都保存）
         if results and not dry_run:
             self._save_local_report(results, report_type)
@@ -3118,9 +3128,48 @@ class StockAnalysisPipeline:
         report_type: ReportType,
     ) -> str:
         """Generate aggregate report with backward-compatible notifier fallback."""
+        persona_result = getattr(self, "_persona_result_for_run", None)
         generator = getattr(self.notifier, "generate_aggregate_report", None)
         if callable(generator):
-            return generator(results, report_type)
+            # generate_aggregate_report may not accept persona_result; pass
+            # it only when supported so older notifiers stay compatible.
+            try:
+                return generator(results, report_type, persona_result=persona_result)
+            except TypeError:
+                return generator(results, report_type)
         if report_type == ReportType.BRIEF and hasattr(self.notifier, "generate_brief_report"):
             return self.notifier.generate_brief_report(results)
-        return self.notifier.generate_dashboard_report(results)
+        try:
+            return self.notifier.generate_dashboard_report(
+                results, persona_result=persona_result,
+            )
+        except TypeError:
+            return self.notifier.generate_dashboard_report(results)
+
+    def _compute_persona_review_safe(self, results) -> Optional[Any]:
+        """M4 — run TraderPersonaService for the daily aggregate if the
+        operator opted in via ``PERSONA_ENABLED``. Always returns None on
+        failure so the main pipeline cannot be broken by the persona path.
+        """
+        if not getattr(self.config, "persona_enabled", False):
+            return None
+        account_id = getattr(self.config, "persona_default_account_id", None)
+        if not account_id:
+            logger.info(
+                "[Persona] enabled but no PERSONA_DEFAULT_ACCOUNT_ID set; skipping"
+            )
+            return None
+        try:
+            from src.services.trader_persona_service import TraderPersonaService
+            svc = TraderPersonaService(db_manager=self.db)
+            result = svc.run_review(account_id=int(account_id))
+            logger.info(
+                "[Persona] review generated for account_id=%s observations=%d violations=%d",
+                account_id,
+                result.observations_recorded,
+                len(result.validation.get("violations", [])),
+            )
+            return result
+        except Exception as exc:
+            logger.warning("[Persona] run_review failed: %s", exc, exc_info=True)
+            return None

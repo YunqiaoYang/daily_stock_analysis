@@ -156,6 +156,38 @@ class TestRevengeCoolDown(unittest.TestCase):
         self.assertFalse(out.forced_cool_down)
 
 
+class TestForbiddenOverride(unittest.TestCase):
+    """M4 — defence in depth: persona must never override algorithm_signal."""
+
+    def test_algorithm_signal_field_dropped(self):
+        review = _base_review()
+        review["algorithm_signal"] = {"direction": "long"}  # forbidden
+        out = validate_review(review=review, valid_trade_ids=[1])
+        self.assertFalse(out.is_valid)
+        self.assertNotIn("algorithm_signal", out.cleaned)
+        self.assertTrue(any("reserved field" in v for v in out.violations))
+
+    def test_signal_override_field_dropped(self):
+        review = _base_review()
+        review["signal_override"] = {"reason": "I disagree"}
+        out = validate_review(review=review, valid_trade_ids=[1])
+        self.assertFalse(out.is_valid)
+        self.assertNotIn("signal_override", out.cleaned)
+
+    def test_decision_type_field_dropped(self):
+        # decision_type belongs on AnalysisResult, not the persona payload
+        review = _base_review()
+        review["decision_type"] = "buy"
+        out = validate_review(review=review, valid_trade_ids=[1])
+        self.assertNotIn("decision_type", out.cleaned)
+
+    def test_prefixed_algorithm_field_dropped(self):
+        review = _base_review()
+        review["algorithm_score_override"] = 99
+        out = validate_review(review=review, valid_trade_ids=[1])
+        self.assertNotIn("algorithm_score_override", out.cleaned)
+
+
 class TestNonDictReview(unittest.TestCase):
     def test_returns_empty_cleaned(self):
         out = validate_review(

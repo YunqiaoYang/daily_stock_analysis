@@ -121,12 +121,55 @@ export interface ReportDetails {
   sectorRankings?: SectorRankings;
 }
 
+// ============ Senior Trader Persona (M4) ============
+
+export type AgreementLevel = 'agree' | 'neutral' | 'dissent';
+export type TradeLabel = 'good' | 'bad' | 'neutral';
+
+export interface PerStockTraderReview {
+  code: string;
+  review: string;
+  agreementLevel?: AgreementLevel;
+}
+
+export interface TradeTraderReview {
+  tradeId: number;
+  comment: string;
+  label?: TradeLabel;
+}
+
+export interface TraderReview {
+  verdictOneLine?: string;
+  currentPortfolioReview?: string;
+  perStockReviews?: PerStockTraderReview[];
+  recentTradesReview?: TradeTraderReview[];
+  styleSummaryThisPeriod?: string;
+  advice?: string;
+  dissent?: string;
+  coolDownMode?: boolean;
+}
+
+export interface TraderReviewValidation {
+  isValid: boolean;
+  violations: string[];
+  forcedCoolDown?: boolean;
+}
+
+export interface TraderReviewSection {
+  review: TraderReview;
+  validation?: TraderReviewValidation;
+  coolDownRequired?: boolean;
+  generatedAt?: string;
+}
+
 /** Full analysis report */
 export interface AnalysisReport {
   meta: ReportMeta;
   summary: ReportSummary;
   strategy?: ReportStrategy;
   details?: ReportDetails;
+  /** Optional Senior Trader Persona review section (M4). */
+  traderReview?: TraderReviewSection;
 }
 
 // ============ Analysis Result Types ============

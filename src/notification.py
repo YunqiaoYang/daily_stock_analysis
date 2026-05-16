@@ -42,6 +42,10 @@ from src.utils.llm_failure import (
     is_llm_failure_value,
     is_report_llm_failure,
 )
+from src.services.trader_review_renderer import (
+    render_aggregate_block,
+    render_per_stock_block,
+)
 from src.notification_sender import (
     AstrbotSender,
     CustomWebhookSender,
@@ -1154,12 +1158,15 @@ class NotificationService(
         results: List[AnalysisResult],
         report_type: Any,
         report_date: Optional[str] = None,
+        persona_result: Optional[Any] = None,
     ) -> str:
         """Generate the aggregate report content used by merge/save/push paths."""
         normalized_type = self._normalize_report_type(report_type)
         if normalized_type == ReportType.BRIEF:
             return self.generate_brief_report(results, report_date=report_date)
-        return self.generate_dashboard_report(results, report_date=report_date)
+        return self.generate_dashboard_report(
+            results, report_date=report_date, persona_result=persona_result,
+        )
 
     def _collect_models_used(self, results: List[AnalysisResult]) -> List[str]:
         models: List[str] = []
@@ -1719,7 +1726,8 @@ class NotificationService(
     def generate_dashboard_report(
         self,
         results: List[AnalysisResult],
-        report_date: Optional[str] = None
+        report_date: Optional[str] = None,
+        persona_result: Optional[Any] = None,
     ) -> str:
         """
         生成决策仪表盘格式的日报（详细版）
@@ -1796,6 +1804,16 @@ class NotificationService(
                 "---",
                 "",
             ])
+
+        # M4 — 资深交易员总评（跨股聚合），放在 summary 之后、per-stock 详情之前
+        if persona_result is not None:
+            try:
+                aggregate_lines = render_aggregate_block(persona_result)
+            except Exception as exc:
+                logger.warning("persona aggregate render failed: %s", exc, exc_info=True)
+                aggregate_lines = []
+            if aggregate_lines:
+                report_lines.extend(aggregate_lines)
 
         # 逐个股票的决策仪表盘（Issue #262: summary_only 时跳过详情）
         if not self._report_summary_only:
@@ -2215,7 +2233,23 @@ class NotificationService(
                             f"{result.news_summary}",
                             "",
                         ])
-                
+
+                # M4 — Senior Trader Persona per-stock 锐评 (between the stock
+                # body and the trailing `---` separator).
+                if persona_result is not None:
+                    try:
+                        per_stock_lines = render_per_stock_block(
+                            persona_result, code=result.code,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "persona per-stock render failed for %s: %s",
+                            result.code, exc, exc_info=True,
+                        )
+                        per_stock_lines = []
+                    if per_stock_lines:
+                        report_lines.extend(per_stock_lines)
+
                 report_lines.extend([
                     "---",
                     "",
