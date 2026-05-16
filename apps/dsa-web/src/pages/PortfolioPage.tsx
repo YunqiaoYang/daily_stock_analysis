@@ -951,38 +951,51 @@ const PortfolioPage: React.FC = () => {
         </Card>
       ) : null}
 
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-        <Card variant="gradient" padding="md">
-          <p className="text-xs text-secondary">总权益</p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(snapshot?.totalEquity, snapshot?.currency || 'CNY')}</p>
+      {/* P2-3 — 4 stat tiles compressed: drop the gradient variant (was
+          shouting against denser sub-panels), unify height, and inline
+          the FX badge so the row scans left-to-right. */}
+      <section className="grid grid-cols-2 xl:grid-cols-4 gap-2" data-testid="portfolio-stat-tiles">
+        <Card padding="sm">
+          <p className="text-[11px] uppercase tracking-wider text-muted-text">总权益</p>
+          <p className="mt-1 text-lg font-semibold tabular-nums text-foreground" data-testid="stat-total-equity">
+            {formatMoney(snapshot?.totalEquity, snapshot?.currency || 'CNY')}
+          </p>
         </Card>
-        <Card variant="gradient" padding="md">
-          <p className="text-xs text-secondary">总市值</p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(snapshot?.totalMarketValue, snapshot?.currency || 'CNY')}</p>
+        <Card padding="sm">
+          <p className="text-[11px] uppercase tracking-wider text-muted-text">总市值</p>
+          <p className="mt-1 text-lg font-semibold tabular-nums text-foreground" data-testid="stat-total-mv">
+            {formatMoney(snapshot?.totalMarketValue, snapshot?.currency || 'CNY')}
+          </p>
         </Card>
-        <Card variant="gradient" padding="md">
-          <p className="text-xs text-secondary">总现金</p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatMoney(snapshot?.totalCash, snapshot?.currency || 'CNY')}</p>
+        <Card padding="sm">
+          <p className="text-[11px] uppercase tracking-wider text-muted-text">总现金</p>
+          <p className="mt-1 text-lg font-semibold tabular-nums text-foreground" data-testid="stat-total-cash">
+            {formatMoney(snapshot?.totalCash, snapshot?.currency || 'CNY')}
+          </p>
         </Card>
-        <Card variant="gradient" padding="md">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-xs text-secondary">汇率状态</p>
+        <Card padding="sm">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-muted-text">汇率状态</p>
+              <div className="mt-1 flex items-center gap-1.5">
+                {snapshot?.fxStale ? <Badge variant="warning">过期</Badge> : <Badge variant="success">最新</Badge>}
+              </div>
+            </div>
             <button
               type="button"
-              className="btn-secondary !px-3 !py-1 !text-xs shrink-0"
+              className="btn-secondary shrink-0 !px-2.5 !py-1 !text-[11px]"
               onClick={() => void handleRefreshFx()}
               disabled={!hasAccounts || isLoading || fxRefreshing}
             >
               {fxRefreshing ? '刷新中...' : '刷新汇率'}
             </button>
           </div>
-          <div className="mt-2">{snapshot?.fxStale ? <Badge variant="warning">过期</Badge> : <Badge variant="success">最新</Badge>}</div>
           {fxRefreshFeedback ? (
             <InlineAlert
               variant={getFxRefreshFeedbackVariant(fxRefreshFeedback.tone)}
               title="汇率刷新结果"
               message={fxRefreshFeedback.text}
-              className="mt-3 rounded-xl px-3 py-2 text-xs shadow-none"
+              className="mt-2 rounded-lg px-2 py-1.5 text-[11px] shadow-none"
             />
           ) : null}
         </Card>
@@ -1098,29 +1111,48 @@ const PortfolioPage: React.FC = () => {
         />
       ) : null}
 
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      {/* P2-3 — 3 risk/口径 cards consolidated into a single dl-style
+          panel; same data, half the vertical real estate, columns align. */}
+      <section data-testid="portfolio-risk-summary">
         <Card padding="md">
-          <h3 className="text-sm font-semibold text-foreground mb-2">回撤监控</h3>
-          <div className="text-xs text-secondary space-y-1">
-            <div>最大回撤: {formatPct(risk?.drawdown?.maxDrawdownPct)}</div>
-            <div>当前回撤: {formatPct(risk?.drawdown?.currentDrawdownPct)}</div>
-            <div>告警: {risk?.drawdown?.alert ? '是' : '否'}</div>
-          </div>
-        </Card>
-        <Card padding="md">
-          <h3 className="text-sm font-semibold text-foreground mb-2">止损接近预警</h3>
-          <div className="text-xs text-secondary space-y-1">
-            <div>触发数: {risk?.stopLoss?.triggeredCount ?? 0}</div>
-            <div>接近数: {risk?.stopLoss?.nearCount ?? 0}</div>
-            <div>告警: {risk?.stopLoss?.nearAlert ? '是' : '否'}</div>
-          </div>
-        </Card>
-        <Card padding="md">
-          <h3 className="text-sm font-semibold text-foreground mb-2">口径</h3>
-          <div className="text-xs text-secondary space-y-1">
-            <div>账户数: {snapshot?.accountCount ?? 0}</div>
-            <div>计价币种: {snapshot?.currency || 'CNY'}</div>
-            <div>成本法: {(snapshot?.costMethod || costMethod).toUpperCase()}</div>
+          <div className="grid grid-cols-1 gap-x-6 gap-y-3 md:grid-cols-3">
+            <div>
+              <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-text">回撤监控</h3>
+              <dl className="grid grid-cols-2 gap-y-1 text-xs">
+                <dt className="text-secondary">最大回撤</dt>
+                <dd className="text-right tabular-nums text-foreground">{formatPct(risk?.drawdown?.maxDrawdownPct)}</dd>
+                <dt className="text-secondary">当前回撤</dt>
+                <dd className="text-right tabular-nums text-foreground">{formatPct(risk?.drawdown?.currentDrawdownPct)}</dd>
+                <dt className="text-secondary">告警</dt>
+                <dd className="text-right">
+                  {risk?.drawdown?.alert ? <Badge variant="danger">是</Badge> : <Badge variant="success">否</Badge>}
+                </dd>
+              </dl>
+            </div>
+            <div>
+              <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-text">止损接近预警</h3>
+              <dl className="grid grid-cols-2 gap-y-1 text-xs">
+                <dt className="text-secondary">触发数</dt>
+                <dd className="text-right tabular-nums text-foreground">{risk?.stopLoss?.triggeredCount ?? 0}</dd>
+                <dt className="text-secondary">接近数</dt>
+                <dd className="text-right tabular-nums text-foreground">{risk?.stopLoss?.nearCount ?? 0}</dd>
+                <dt className="text-secondary">告警</dt>
+                <dd className="text-right">
+                  {risk?.stopLoss?.nearAlert ? <Badge variant="warning">是</Badge> : <Badge variant="success">否</Badge>}
+                </dd>
+              </dl>
+            </div>
+            <div>
+              <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-text">口径</h3>
+              <dl className="grid grid-cols-2 gap-y-1 text-xs">
+                <dt className="text-secondary">账户数</dt>
+                <dd className="text-right tabular-nums text-foreground">{snapshot?.accountCount ?? 0}</dd>
+                <dt className="text-secondary">计价币种</dt>
+                <dd className="text-right tabular-nums text-foreground">{snapshot?.currency || 'CNY'}</dd>
+                <dt className="text-secondary">成本法</dt>
+                <dd className="text-right tabular-nums text-foreground">{(snapshot?.costMethod || costMethod).toUpperCase()}</dd>
+              </dl>
+            </div>
           </div>
         </Card>
       </section>

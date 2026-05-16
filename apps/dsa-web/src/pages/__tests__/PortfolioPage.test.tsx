@@ -710,3 +710,50 @@ describe('PortfolioPage — TradingStylePanel mounting (P1-C)', () => {
     await waitFor(() => expect(listSnapshotsMock).toHaveBeenCalledWith({ accountId: 1, limit: 12 }));
   });
 });
+
+describe('PortfolioPage — visual layout (P2-3)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    portfolioNavigateMock.mockReset();
+    applyDefaultTradingStyleMocks();
+
+    getAccounts.mockResolvedValue(makeAccounts());
+    getSnapshot.mockResolvedValue(makeSnapshot({ accountId: 1, fxStale: false }));
+    getRisk.mockResolvedValue(makeRisk());
+    refreshFx.mockResolvedValue({
+      asOf: '2026-03-19', accountCount: 1, pairCount: 1,
+      updatedCount: 0, staleCount: 0, errorCount: 0,
+    });
+    listImportBrokers.mockResolvedValue({
+      brokers: [{ broker: 'huatai', aliases: [], displayName: '华泰' }],
+    });
+    listTrades.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCashLedger.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCorporateActions.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+  });
+
+  it('renders 4 stat tiles in a single horizontal row container', async () => {
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const tiles = await screen.findByTestId('portfolio-stat-tiles');
+    expect(tiles).toBeInTheDocument();
+    expect(screen.getByTestId('stat-total-equity')).toBeInTheDocument();
+    expect(screen.getByTestId('stat-total-mv')).toBeInTheDocument();
+    expect(screen.getByTestId('stat-total-cash')).toBeInTheDocument();
+    // Refresh FX button still reachable in the 4th tile
+    expect(screen.getByRole('button', { name: '刷新汇率' })).toBeInTheDocument();
+  });
+
+  it('consolidates the 3 risk sub-panels into a single risk summary section', async () => {
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const summary = await screen.findByTestId('portfolio-risk-summary');
+    expect(summary).toBeInTheDocument();
+    // The three sub-headings remain inside one card.
+    expect(summary).toHaveTextContent('回撤监控');
+    expect(summary).toHaveTextContent('止损接近预警');
+    expect(summary).toHaveTextContent('口径');
+  });
+});
