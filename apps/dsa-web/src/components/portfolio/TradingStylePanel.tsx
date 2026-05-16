@@ -21,6 +21,7 @@ import type {
 import { getParsedApiError } from '../../api/error';
 import type { ParsedApiError } from '../../api/error';
 import { Badge, Card, EmptyState, InlineAlert } from '../common';
+import { deriveMetricTone, type MetricDirection, type MetricTone } from './tradingStyleTone';
 
 interface TradingStylePanelProps {
   accountId: number;
@@ -39,6 +40,11 @@ interface MetricDescriptor {
   >;
   label: string;
   hint: string;
+  direction: MetricDirection;
+  /** Threshold pairs in value-units used to derive the value tone. The
+   *  first element is the "good" bound, the second is the "caution"
+   *  bound, oriented per ``direction``. */
+  thresholds?: { good: number; caution: number };
   /** Optional value formatter; defaults to 3-dp number. */
   format?: (value: number) => string;
 }
@@ -48,41 +54,68 @@ const METRICS: ReadonlyArray<MetricDescriptor> = [
     key: 'dispositionRatio',
     label: '止盈/止损比',
     hint: '卖出盈利交易数 ÷ 卖出亏损交易数。> 1 倾向止盈；< 1 倾向"落袋为安、扛亏不卖"。',
+    direction: 'neutral',
   },
   {
     key: 'holdAsymmetry',
     label: '盈亏持仓时长不对称',
     hint: 'median(盈利持仓天数) ÷ median(亏损持仓天数)。< 1 是经典"持亏久、卖盈快"的损失厌恶反模式。',
+    direction: 'higher_better',
+    thresholds: { good: 1.0, caution: 0.7 },
   },
   {
     key: 'fomoScore',
     label: 'FOMO 倾向',
     hint: '买入前 5 日累计涨幅 > 8% 的占比，越高代表越追涨。',
+    direction: 'lower_better',
+    thresholds: { good: 0.15, caution: 0.35 },
     format: (v) => `${(v * 100).toFixed(1)}%`,
   },
   {
     key: 'planAdherence',
     label: '计划遵循度',
     hint: '成交价落在算法 ideal_buy ± 3% 内的占比，越高代表越按计划执行。',
+    direction: 'higher_better',
+    thresholds: { good: 0.7, caution: 0.4 },
     format: (v) => `${(v * 100).toFixed(1)}%`,
   },
   {
     key: 'revengeGapHours',
     label: '复仇交易冷却间隔',
     hint: '上一笔亏损平仓 → 下一笔新开仓的小时数中位数。< 24h 触发冷静期。',
+    direction: 'higher_better',
+    thresholds: { good: 24, caution: 8 },
     format: (v) => `${v.toFixed(1)} h`,
   },
   {
     key: 'concentrationHerfindahl',
     label: '集中度（Herfindahl）',
     hint: '当前持仓权重平方和。1.0 = 单一仓位；0.1 ≈ 10 只均衡。',
+    direction: 'lower_better',
+    thresholds: { good: 0.25, caution: 0.5 },
   },
   {
     key: 'sizingDispersion',
     label: '仓位波动（CV）',
     hint: '每笔交易金额占总资产比例的变异系数。值越高说明仓位忽大忽小。',
+    direction: 'lower_better',
+    thresholds: { good: 0.5, caution: 1.5 },
   },
 ];
+
+const TONE_VALUE_CLASS: Record<MetricTone, string> = {
+  good: 'text-success',
+  caution: 'text-warning',
+  bad: 'text-danger',
+  neutral: 'text-foreground',
+};
+
+const TONE_RAIL_CLASS: Record<MetricTone, string> = {
+  good: 'border-l-success/70',
+  caution: 'border-l-warning/70',
+  bad: 'border-l-danger/70',
+  neutral: 'border-l-white/10',
+};
 
 const CONFIDENCE_LABEL: Record<StyleMetricValue['confidence'], string> = {
   ok: '可信',
@@ -127,14 +160,18 @@ const Sparkline: React.FC<SparklineProps> = ({ metricKey, snapshots }) => {
     return null;
   }
 
+  // P2-6 — resolve --primary at render so dark / light themes both pick
+  // up the right stroke colour instead of a hard-coded cyan.
+  const stroke = 'hsl(var(--primary))';
+
   return (
     <div className="h-10 w-full" data-testid={`style-sparkline-${metricKey}`}>
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={series}>
           <defs>
             <linearGradient id={`spark-${metricKey}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#00d4ff" stopOpacity={0.5} />
-              <stop offset="100%" stopColor="#00d4ff" stopOpacity={0.05} />
+              <stop offset="0%" stopColor={stroke} stopOpacity={0.5} />
+              <stop offset="100%" stopColor={stroke} stopOpacity={0.05} />
             </linearGradient>
           </defs>
           <XAxis dataKey="date" hide />
@@ -144,17 +181,18 @@ const Sparkline: React.FC<SparklineProps> = ({ metricKey, snapshots }) => {
               const num = Number(value);
               return Number.isFinite(num) ? num.toFixed(3) : String(value);
             }}
-            labelStyle={{ color: '#9ca3af', fontSize: 11 }}
+            labelStyle={{ color: 'hsl(var(--muted-text))', fontSize: 11 }}
             contentStyle={{
-              background: 'rgba(0,0,0,0.85)',
-              border: '1px solid rgba(255,255,255,0.1)',
+              background: 'hsl(var(--popover))',
+              color: 'hsl(var(--popover-foreground))',
+              border: '1px solid hsl(var(--border))',
               fontSize: 11,
             }}
           />
           <Area
             type="monotone"
             dataKey="value"
-            stroke="#00d4ff"
+            stroke={stroke}
             strokeWidth={1.5}
             fill={`url(#spark-${metricKey})`}
             isAnimationActive={false}
@@ -232,33 +270,43 @@ export const TradingStylePanel: React.FC<TradingStylePanelProps> = ({ accountId 
       ) : (
         <>
           {profile.summary ? (
-            <div className="mb-3 rounded-lg border border-white/10 bg-black/10 p-3 text-xs leading-6 text-foreground">
+            <div className="mb-3 rounded-lg border border-l-4 border-primary/20 border-l-primary/60 bg-foreground/[0.04] p-3 text-xs leading-6 text-foreground">
               <span className="font-semibold">本期总结：</span>
               {profile.summary}
             </div>
           ) : null}
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {/* P2-2 — denser 2x4 grid (3-col on md so 7 metrics flow into
+              3+3+1 instead of an oversized 2x4) with directional tone
+              rails so good / caution / bad reads at a glance. */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {METRICS.map((descriptor) => {
               const metric = profile[descriptor.key];
               const confidence = metric.confidence;
+              const tone = deriveMetricTone(metric, descriptor);
               return (
                 <div
                   key={descriptor.key}
-                  className="rounded-lg border border-white/10 bg-white/[0.02] p-3"
+                  className={`rounded-md border border-l-4 border-white/10 ${TONE_RAIL_CLASS[tone]} bg-foreground/[0.03] px-3 py-2`}
                   data-testid={`style-metric-${descriptor.key}`}
+                  data-tone={tone}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs font-semibold text-foreground">{descriptor.label}</p>
-                    <Badge variant={CONFIDENCE_VARIANT[confidence]} className="!px-2 !py-0.5 !text-[10px]">
+                    <p className="text-[11px] font-semibold text-foreground">{descriptor.label}</p>
+                    <Badge variant={CONFIDENCE_VARIANT[confidence]} className="!px-1.5 !py-0 !text-[10px]">
                       {CONFIDENCE_LABEL[confidence]}
                     </Badge>
                   </div>
-                  <p className="mt-1 text-lg font-semibold text-foreground" data-testid={`style-metric-value-${descriptor.key}`}>
+                  <p
+                    className={`mt-0.5 text-lg font-semibold tabular-nums ${TONE_VALUE_CLASS[tone]}`}
+                    data-testid={`style-metric-value-${descriptor.key}`}
+                  >
                     {formatMetricValue(metric, descriptor.format)}
                   </p>
-                  <p className="mt-1 text-[11px] leading-4 text-secondary">{descriptor.hint}</p>
+                  <p className="mt-1 text-[11px] leading-4 text-muted-text line-clamp-2" title={descriptor.hint}>
+                    {descriptor.hint}
+                  </p>
                   {metric.notes ? (
-                    <p className="mt-1 text-[11px] italic text-muted-text">备注：{metric.notes}</p>
+                    <p className="mt-1 text-[10px] italic text-muted-text">备注：{metric.notes}</p>
                   ) : null}
                   <Sparkline metricKey={descriptor.key} snapshots={snapshots} />
                 </div>
@@ -268,7 +316,7 @@ export const TradingStylePanel: React.FC<TradingStylePanelProps> = ({ accountId 
           {snapshots.length === 0 ? (
             <p className="mt-3 text-[11px] text-muted-text">
               暂无历史快照。后端每月 1 号 / 累计 50 笔交易后自动生成；也可手动调用
-              <code className="ml-1 rounded bg-black/30 px-1 py-0.5 text-[10px]">
+              <code className="ml-1 rounded bg-foreground/10 px-1 py-0.5 text-[10px]">
                 GET /api/v1/portfolio/style/latest?persist=true
               </code>
               触发。

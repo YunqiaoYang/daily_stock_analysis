@@ -4,6 +4,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TradingStylePanel } from '../TradingStylePanel';
+import { deriveMetricTone } from '../tradingStyleTone';
 import type {
   TradingStyleProfile,
   TradingStyleSnapshot,
@@ -171,5 +172,67 @@ describe('TradingStylePanel', () => {
     rerender(<TradingStylePanel accountId={2} />);
     await waitFor(() => expect(getLatestMock).toHaveBeenCalledTimes(2));
     expect(getLatestMock).toHaveBeenLastCalledWith({ accountId: 2 });
+  });
+
+  // P2-2 — directional tone helper.
+  describe('deriveMetricTone', () => {
+    it('flags higher_better metrics at/above the good threshold as good', () => {
+      expect(deriveMetricTone(
+        { value: 0.8, sampleSize: 20, confidence: 'ok' },
+        { direction: 'higher_better', thresholds: { good: 0.7, caution: 0.4 } },
+      )).toBe('good');
+    });
+
+    it('flags higher_better metrics below caution as bad', () => {
+      expect(deriveMetricTone(
+        { value: 0.2, sampleSize: 20, confidence: 'ok' },
+        { direction: 'higher_better', thresholds: { good: 0.7, caution: 0.4 } },
+      )).toBe('bad');
+    });
+
+    it('flags lower_better metrics over caution as bad', () => {
+      expect(deriveMetricTone(
+        { value: 0.6, sampleSize: 20, confidence: 'ok' },
+        { direction: 'lower_better', thresholds: { good: 0.15, caution: 0.35 } },
+      )).toBe('bad');
+    });
+
+    it('keeps neutral for unknown direction or null value', () => {
+      expect(deriveMetricTone(
+        { value: null, sampleSize: 0, confidence: 'no_data' },
+        { direction: 'higher_better', thresholds: { good: 1, caution: 0.5 } },
+      )).toBe('neutral');
+      expect(deriveMetricTone(
+        { value: 0.5, sampleSize: 20, confidence: 'ok' },
+        { direction: 'neutral' },
+      )).toBe('neutral');
+    });
+
+    it('never biases low_sample metrics', () => {
+      expect(deriveMetricTone(
+        { value: 0.05, sampleSize: 3, confidence: 'low_sample' },
+        { direction: 'lower_better', thresholds: { good: 0.15, caution: 0.35 } },
+      )).toBe('neutral');
+    });
+  });
+
+  it('stamps data-tone on each metric tile based on direction + threshold', async () => {
+    getLatestMock.mockResolvedValueOnce(profile);
+    listSnapshotsMock.mockResolvedValueOnce([]);
+
+    render(<TradingStylePanel accountId={1} />);
+    await waitFor(() => {
+      expect(screen.queryByTestId('trading-style-loading')).not.toBeInTheDocument();
+    });
+
+    // fomoScore 0.308 falls between good(0.15) and caution(0.35) for
+    // lower_better → caution tone.
+    expect(screen.getByTestId('style-metric-fomoScore').getAttribute('data-tone')).toBe('caution');
+    // planAdherence 0.72 ≥ good(0.7) for higher_better → good.
+    expect(screen.getByTestId('style-metric-planAdherence').getAttribute('data-tone')).toBe('good');
+    // dispositionRatio is neutral direction → tone never escalates.
+    expect(screen.getByTestId('style-metric-dispositionRatio').getAttribute('data-tone')).toBe('neutral');
+    // holdAsymmetry is low_sample → tone stays neutral regardless of value.
+    expect(screen.getByTestId('style-metric-holdAsymmetry').getAttribute('data-tone')).toBe('neutral');
   });
 });
