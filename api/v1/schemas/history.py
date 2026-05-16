@@ -200,6 +200,70 @@ class ReportDetails(BaseModel):
     sector_rankings: Optional[Any] = Field(None, description="板块涨跌榜（结构 {top, bottom}）")
 
 
+class PerStockTraderReview(BaseModel):
+    """P1-A — per-stock review entry from the Senior Trader Persona."""
+
+    code: str = Field(..., description="股票代码")
+    review: str = Field(..., description="资深交易员对该股的锐评")
+    agreement_level: Optional[str] = Field(
+        None, description="同意度：agree / neutral / dissent"
+    )
+
+
+class TradeTraderReview(BaseModel):
+    """P1-A — review entry for a specific past trade."""
+
+    trade_id: int = Field(..., description="portfolio_trades.id")
+    comment: str = Field(..., description="对该笔交易的锐评")
+    label: Optional[str] = Field(None, description="评级：good / bad / neutral")
+
+
+class TraderReview(BaseModel):
+    """P1-A — agg Senior Trader Persona review payload (M4 schema)."""
+
+    verdict_one_line: Optional[str] = Field(None, description="一句话总评")
+    current_portfolio_review: Optional[str] = Field(None, description="当前持仓评论")
+    per_stock_reviews: Optional[List[PerStockTraderReview]] = Field(
+        None, description="持仓分股锐评"
+    )
+    recent_trades_review: Optional[List[TradeTraderReview]] = Field(
+        None, description="近期交易复盘"
+    )
+    style_summary_this_period: Optional[str] = Field(None, description="本期风格小结")
+    advice: Optional[str] = Field(None, description="建议")
+    dissent: Optional[str] = Field(None, description="异议（资深交易员的不同意见）")
+    cool_down_mode: Optional[bool] = Field(
+        None, description="是否处于冷静期模式"
+    )
+
+
+class TraderReviewValidation(BaseModel):
+    """P1-A — validator outcome surfaced for transparency."""
+
+    is_valid: bool = Field(True, description="校验是否通过")
+    violations: List[str] = Field(default_factory=list, description="校验违反项")
+    forced_cool_down: Optional[bool] = Field(
+        None, description="是否被强制进入冷静期"
+    )
+
+
+class TraderReviewSection(BaseModel):
+    """P1-A — top-level wrapper exposed under AnalysisReport.trader_review.
+
+    Shape mirrors the frontend's existing ``TraderReviewSection`` type
+    so the React card renders without any further mapping.
+    """
+
+    review: TraderReview = Field(..., description="资深交易员锐评内容")
+    validation: Optional[TraderReviewValidation] = Field(
+        None, description="校验结果"
+    )
+    cool_down_required: Optional[bool] = Field(
+        None, description="是否需要进入冷静期"
+    )
+    generated_at: Optional[str] = Field(None, description="生成时间 ISO 8601")
+
+
 class AnalysisReport(BaseModel):
     """完整分析报告"""
 
@@ -207,6 +271,9 @@ class AnalysisReport(BaseModel):
     summary: ReportSummary = Field(..., description="概览区")
     strategy: Optional[ReportStrategy] = Field(None, description="策略点位区")
     details: Optional[ReportDetails] = Field(None, description="详情区")
+    trader_review: Optional[TraderReviewSection] = Field(
+        None, description="资深交易员锐评（P1-A，PERSONA_ENABLED 时可选填充）"
+    )
 
     class Config:
         json_schema_extra = {

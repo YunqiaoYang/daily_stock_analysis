@@ -490,12 +490,22 @@ def get_history_detail(
             belong_boards=extracted_boards.get("belong_boards"),
             sector_rankings=extracted_boards.get("sector_rankings"),
         )
-        
+
+        # P1-A — surface the latest Senior Trader Persona review if one
+        # exists for the configured account within the lookup window.
+        # Disabled accounts return None and the response keeps its old shape.
+        from src.services.persona_review_loader import load_trader_review_section
+        trader_review = load_trader_review_section(
+            db_manager=db_manager,
+            created_at=result.get("created_at"),
+        )
+
         return AnalysisReport(
             meta=meta,
             summary=summary,
             strategy=strategy,
-            details=details
+            details=details,
+            trader_review=trader_review,
         )
         
     except HTTPException:

@@ -376,6 +376,18 @@ def _handle_sync_analysis(
             fallback_fundamental_payload=fundamental_snapshot,
         )
 
+        # P1-A — surface the most-recent persona review when one is
+        # available for the configured account.
+        if report is not None:
+            from src.services.persona_review_loader import (
+                load_trader_review_section,
+            )
+            from src.storage import DatabaseManager
+            report.trader_review = load_trader_review_section(
+                db_manager=DatabaseManager.get_instance(),
+                created_at=report.meta.created_at,
+            )
+
         return AnalysisResultResponse(
             query_id=query_id,
             stock_code=result.get("stock_code", stock_code),
@@ -632,6 +644,15 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                     change_pct = realtime_quote_raw.get('change_pct')
                 if change_pct is None:
                     change_pct = realtime_quote_raw.get('pct_chg')
+            # P1-A — look up the latest persona review for this account.
+            from src.services.persona_review_loader import (
+                load_trader_review_section,
+            )
+            trader_review = load_trader_review_section(
+                db_manager=db,
+                created_at=record.created_at,
+            )
+
             # Build report from DB record so completed tasks return real data
             report_dict = AnalysisReport(
                 meta=ReportMeta(
@@ -672,6 +693,7 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                     position_strategy=strategy_payload.get("position_strategy"),
                     action_checklist=strategy_payload.get("action_checklist"),
                 ),
+                trader_review=trader_review,
             ).model_dump()
             return TaskStatus(
                 task_id=task_id,

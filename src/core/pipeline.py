@@ -3169,6 +3169,32 @@ class StockAnalysisPipeline:
                 result.observations_recorded,
                 len(result.validation.get("violations", [])),
             )
+            # P1-A — persist the aggregate review so the per-stock
+            # analysis API can surface it. Fail-soft: a persistence error
+            # must not break the markdown render path.
+            try:
+                from src.repositories.persona_repo import (
+                    PersonaReviewSnapshotRepository,
+                )
+                repo = PersonaReviewSnapshotRepository(db_manager=self.db)
+                snapshot_id = repo.persist(
+                    account_id=int(account_id),
+                    review=result.review,
+                    validation=result.validation,
+                    cool_down_required=result.cool_down_required,
+                    scope="daily",
+                    generated_at=result.generated_at,
+                )
+                if snapshot_id:
+                    logger.info(
+                        "[Persona] snapshot persisted id=%d account_id=%s",
+                        snapshot_id, account_id,
+                    )
+            except Exception as persist_exc:
+                logger.warning(
+                    "[Persona] snapshot persistence failed: %s",
+                    persist_exc, exc_info=True,
+                )
             return result
         except Exception as exc:
             logger.warning("[Persona] run_review failed: %s", exc, exc_info=True)
