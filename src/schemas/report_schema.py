@@ -144,6 +144,12 @@ class PositionStrategy(ReportBlockModel):
     kelly_position_pct: Optional[float] = None
     kelly_fraction: Optional[float] = None
     risk_per_trade_pct: Optional[float] = None
+    # P0-3 (M6): cold-start downgrade — populated when the backtest summary
+    # backing the Kelly inputs has fewer than MIN_KELLY_SAMPLE_COUNT closed
+    # trades. Legacy consumers see ``None`` and behave exactly as before.
+    kelly_sample_status: Optional[str] = None  # "cold_start" | "data_driven"
+    kelly_sample_count: Optional[int] = None
+    kelly_reason: Optional[str] = None
 
 
 class BattlePlan(ReportBlockModel):

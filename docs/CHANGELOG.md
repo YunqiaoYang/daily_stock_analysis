@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
 - [测试] M6 P0-5：`tests/conftest.py` autouse 修剪 `PERSONA_ENABLED` / `PERSONA_DEFAULT_ACCOUNT_ID`，防止开发者本地 `.env` 污染 mock 测试路径；新增 `tests/test_persona_env_isolation.py` 锁死 scrub 行为
+- [改进] M6 P0-3：`PositionSizer.resolve_kelly_inputs` 现在追加 `kelly_sample_status` / `kelly_sample_count` / `kelly_reason` / `cold_start_position_pct` 四个键；样本数 < 20 时标记 `cold_start`（保守 2% 固定仓位口径），≥ 20 时标记 `data_driven`；`PositionStrategy` / `ReportPositionStrategy` 同步追加 3 个可选字段，旧消费者不受影响
 - [修复] M1-FX：PortfolioPositionItem 新增 `last_price_base` 字段（baseCurrency 折算单价），PortfolioPage 持仓 table 优先展示折算后价格，避免美股 USD 价被误读成 HKD；前端缺字段时回退 lastPrice 保持向后兼容
 - [新功能] M2-Sync：Futu 真实历史成交回填能力 — 新增 `data_provider.futu_fetcher.FutuFetcher.get_history_deals`、`PortfolioFutuSyncService.backfill_trades(account_id, start, end)`、`POST /api/v1/portfolio/imports/futu/backfill` 端点；按 `deal_id` 幂等去重。PortfolioService._build_positions 在同 symbol 同时存在 seed 与 real-deal 时优先 real-deal，避免重复计数
 - [新功能] M2-Sync：`scripts/futu_daily_sync.py` 每日 Futu 同步脚本 — 自动以最近一次 seed trade_date 为锚拉取后续历史成交、刷新当日 seed 快照、刷新 FX 汇率缓存；默认 fail-soft，`--strict` 才会非零退出；workflow `daily_analysis.yml` 通过 `vars.FUTU_DAILY_SYNC_ENABLED=true` 显式开启（Futu OpenD 仅在 self-hosted runner 上可达）

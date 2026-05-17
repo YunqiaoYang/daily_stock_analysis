@@ -320,5 +320,53 @@ class ConfigGatingTest(unittest.TestCase):
         self.assertFalse(sizer._enabled)
 
 
+class KellyColdStartLabellingTest(unittest.TestCase):
+    """P0-3: when the closed-trade sample count is below the threshold,
+    resolve_kelly_inputs must label the result as cold-start so downstream
+    consumers can downgrade to a conservative fixed allocation rather than
+    let a tiny sample fake a Kelly fraction.
+    """
+
+    def test_low_sample_count_labels_cold_start_with_2pct_default(self):
+        summary = {
+            "total_evaluations": 10,
+            "completed_count": 5,
+            "win_rate_pct": 70.0,
+            "profitable_count": 4,
+            "avg_win_pct": 6.0,
+            "avg_loss_pct": 2.5,
+        }
+        result = PositionSizer.resolve_kelly_inputs(summary, min_samples=20)
+        self.assertEqual(result["kelly_sample_status"], "cold_start")
+        self.assertEqual(result["kelly_sample_count"], 5)
+        self.assertEqual(result["cold_start_position_pct"], 2.0)
+        # kelly_reason must explain *why* — the audit trail needs the actual
+        # threshold so a future debugger can act on it.
+        self.assertIn("sample_insufficient_5_lt_20", result["kelly_reason"])
+
+    def test_at_threshold_uses_data_driven_status(self):
+        summary = {
+            "total_evaluations": 25,
+            "completed_count": 20,
+            "win_rate_pct": 55.0,
+            "profitable_count": 11,
+            "avg_win_pct": 3.5,
+            "avg_loss_pct": 2.0,
+        }
+        result = PositionSizer.resolve_kelly_inputs(summary, min_samples=20)
+        self.assertEqual(result["kelly_sample_status"], "data_driven")
+        self.assertEqual(result["kelly_sample_count"], 20)
+        # data_driven branch must not advertise a cold-start position pct so
+        # the pipeline can tell the two paths apart.
+        self.assertIsNone(result["cold_start_position_pct"])
+
+    def test_none_summary_labels_cold_start(self):
+        result = PositionSizer.resolve_kelly_inputs(None, min_samples=20)
+        self.assertEqual(result["kelly_sample_status"], "cold_start")
+        self.assertEqual(result["kelly_sample_count"], 0)
+        self.assertEqual(result["cold_start_position_pct"], 2.0)
+        self.assertIn("no_backtest_summary", result["kelly_reason"])
+
+
 if __name__ == '__main__':
     unittest.main()

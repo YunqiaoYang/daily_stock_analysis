@@ -1140,6 +1140,20 @@ class StockAnalysisPipeline:
                         "kelly_inputs": sizing.inputs,
                         "sample_count": kelly_inputs.get("sample_count", 0),
                         "blend_factor": kelly_inputs.get("blend_factor", 0.0),
+                        # P0-3 (M6): cold-start status forwarded for the
+                        # analyzer/report layer so it can downgrade to a
+                        # conservative fixed allocation when samples are
+                        # insufficient.
+                        "kelly_sample_status": kelly_inputs.get(
+                            "kelly_sample_status"
+                        ),
+                        "kelly_sample_count": kelly_inputs.get(
+                            "kelly_sample_count"
+                        ),
+                        "kelly_reason": kelly_inputs.get("kelly_reason"),
+                        "cold_start_position_pct": kelly_inputs.get(
+                            "cold_start_position_pct"
+                        ),
                     }
 
                     if atr_levels is not None:

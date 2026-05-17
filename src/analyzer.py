@@ -1342,6 +1342,17 @@ def align_result_with_algorithm(
                             updated_ps = dict(ps)
                             updated_ps["suggested_position"] = kelly_str
                             updated_ps["kelly_position_pct"] = round(float(kelly_pct), 2)
+                            # P0-3 (M6): propagate cold-start markers so report
+                            # consumers can show "冷启动" / "数据驱动" badges.
+                            _kelly_status = position_sizing.get("kelly_sample_status")
+                            if _kelly_status is not None:
+                                updated_ps["kelly_sample_status"] = _kelly_status
+                            _kelly_n = position_sizing.get("kelly_sample_count")
+                            if _kelly_n is not None:
+                                updated_ps["kelly_sample_count"] = _kelly_n
+                            _kelly_reason = position_sizing.get("kelly_reason")
+                            if _kelly_reason is not None:
+                                updated_ps["kelly_reason"] = _kelly_reason
                             updated_bp = dict(bp)
                             updated_bp["position_strategy"] = updated_ps
                             updated_dash = dict(dash)
@@ -1366,6 +1377,16 @@ def align_result_with_algorithm(
                                     f"Risk per trade capped at {position_sizing.get('risk_per_trade_pct', 'N/A')}% of portfolio"
                                 ),
                             }
+                            # P0-3 (M6): cold-start markers
+                            _kelly_status = position_sizing.get("kelly_sample_status")
+                            if _kelly_status is not None:
+                                updated_ps["kelly_sample_status"] = _kelly_status
+                            _kelly_n = position_sizing.get("kelly_sample_count")
+                            if _kelly_n is not None:
+                                updated_ps["kelly_sample_count"] = _kelly_n
+                            _kelly_reason = position_sizing.get("kelly_reason")
+                            if _kelly_reason is not None:
+                                updated_ps["kelly_reason"] = _kelly_reason
                             updated_bp = dict(bp)
                             updated_bp["position_strategy"] = updated_ps
                             updated_dash = dict(dash)

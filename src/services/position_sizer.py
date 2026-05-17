@@ -15,6 +15,21 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 
+# P0-3 (M6): if fewer than this many *completed* historical trades back the
+# Kelly inputs, the resolver labels the result as a "cold_start" so the
+# downstream pipeline / report layer can switch to a conservative fixed
+# allocation instead of a noisy Kelly fraction. The threshold matches the
+# default value of `min_samples` so a `resolve_kelly_inputs(...)` call
+# without an explicit override behaves the same as before.
+MIN_KELLY_SAMPLE_COUNT = 20
+
+# Conservative position pct returned alongside the cold-start label.
+# Downstream consumers MAY use this directly when they want to honor the
+# cold-start downgrade (M6 plan §2.3); it is intentionally additive so
+# existing callers that ignore the field keep working unchanged.
+COLD_START_POSITION_PCT = 2.0
+
+
 @dataclass(frozen=True)
 class PositionSizing:
     """凯利公式仓位计算结果."""
@@ -191,9 +206,14 @@ class PositionSizer:
         default_win_rate: float = 0.50,
         default_avg_win_pct: float = 3.0,
         default_avg_loss_pct: float = 2.0,
-        min_samples: int = 20,
-    ) -> Dict[str, float]:
-        """从回测摘要解析凯利输入，样本不足时与默认值平滑混合."""
+        min_samples: int = MIN_KELLY_SAMPLE_COUNT,
+    ) -> Dict[str, Any]:
+        """从回测摘要解析凯利输入，样本不足时与默认值平滑混合.
+
+        P0-3: 返回值现在追加 ``kelly_sample_status`` / ``kelly_sample_count``
+        / ``kelly_reason`` / ``cold_start_position_pct`` 四个键，便于上游
+        pipeline 与报告层在样本不足时降级到固定保守仓位（不删改原有字段）.
+        """
         if backtest_summary is None:
             return {
                 "win_rate": default_win_rate,
@@ -201,6 +221,10 @@ class PositionSizer:
                 "avg_loss_pct": default_avg_loss_pct,
                 "sample_count": 0,
                 "blend_factor": 0.0,
+                "kelly_sample_status": "cold_start",
+                "kelly_sample_count": 0,
+                "kelly_reason": "no_backtest_summary",
+                "cold_start_position_pct": COLD_START_POSITION_PCT,
             }
 
         completed = backtest_summary.get("completed_count", 0) or 0
@@ -242,6 +266,12 @@ class PositionSizer:
                 "avg_loss_pct": round(al, 2),
                 "sample_count": completed,
                 "blend_factor": round(blend, 4),
+                "kelly_sample_status": "cold_start",
+                "kelly_sample_count": completed,
+                "kelly_reason": (
+                    f"sample_insufficient_{completed}_lt_{min_samples}"
+                ),
+                "cold_start_position_pct": COLD_START_POSITION_PCT,
             }
 
         return {
@@ -250,6 +280,10 @@ class PositionSizer:
             "avg_loss_pct": float(bt_avg_loss) if bt_avg_loss is not None else default_avg_loss_pct,
             "sample_count": completed,
             "blend_factor": 1.0,
+            "kelly_sample_status": "data_driven",
+            "kelly_sample_count": completed,
+            "kelly_reason": f"sample_sufficient_{completed}_gte_{min_samples}",
+            "cold_start_position_pct": None,
         }
 
     # ── internal helpers ──────────────────────────────────────────────────

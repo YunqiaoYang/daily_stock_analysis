@@ -169,6 +169,21 @@ class ReportPositionStrategy(BaseModel):
     suggested_position: Optional[str] = Field(None, description="建议仓位")
     entry_plan: Optional[str] = Field(None, description="建仓或入场计划")
     risk_control: Optional[str] = Field(None, description="风控策略")
+    # P0-3 (M6): Kelly cold-start markers — surface them so clients can
+    # tell when the position pct came from a tiny-sample blend vs real
+    # backtest data. Strictly additive: legacy clients ignore them.
+    kelly_sample_status: Optional[str] = Field(
+        None,
+        description="凯利仓位样本状态：cold_start（样本不足）/ data_driven",
+    )
+    kelly_sample_count: Optional[int] = Field(
+        None,
+        description="支撑凯利仓位的已完成交易笔数",
+    )
+    kelly_reason: Optional[str] = Field(
+        None,
+        description="凯利仓位档位选择原因（machine-readable）",
+    )
 
 
 class ReportStrategy(BaseModel):
