@@ -58,6 +58,14 @@ export interface PortfolioPositionItem {
   priceDate?: string | null;
   priceStale?: boolean;
   priceAvailable?: boolean;
+  // P0-2 (M6): latest analysis-derived risk levels for this position.
+  // Populated by the backend enrichment lookup against analysis_history;
+  // null when the symbol has no recent analysis or the lookup failed.
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  idealBuy?: number | null;
+  lastAnalysisAt?: string | null;
+  lastAnalysisHistoryId?: number | null;
 }
 
 export interface PortfolioAccountSnapshot {

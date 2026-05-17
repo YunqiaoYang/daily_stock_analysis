@@ -391,8 +391,11 @@ describe('PortfolioPage FX refresh', () => {
 
     const hkRowCells = within(hkRow as HTMLTableRowElement).getAllByRole('cell');
     const aaplRowCells = within(aaplRow as HTMLTableRowElement).getAllByRole('cell');
-    expect(hkRowCells.at(-1)).toHaveClass('text-success');
-    expect(aaplRowCells.at(-1)).toHaveClass('text-secondary');
+    // P0-2 (M6) added three trailing columns (距止损% / 距止盈% / R:R) — the
+    // legacy `unrealizedPnlPct` cell now lives at index 7 (0-indexed),
+    // not at the row tail.
+    expect(hkRowCells[7]).toHaveClass('text-success');
+    expect(aaplRowCells[7]).toHaveClass('text-secondary');
   });
 
   it('renders the FX-converted last_price_base in the price column for cross-currency positions', async () => {
@@ -931,5 +934,123 @@ describe('PortfolioPage — event ledger grid rows (P2-4)', () => {
     expect(row).toHaveTextContent('流入');
     expect(row).toHaveTextContent('5000');
     expect(row).toHaveTextContent('USD');
+  });
+});
+
+describe('PortfolioPage — distance-to-stop / target / R:R columns (P0-2 M6)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    applyDefaultTradingStyleMocks();
+    getAccounts.mockResolvedValue(makeAccounts());
+    getRisk.mockResolvedValue(makeRisk());
+    refreshFx.mockResolvedValue({
+      asOf: '2026-03-19',
+      accountCount: 1,
+      refreshEnabled: true,
+      disabledReason: null,
+      pairCount: 1,
+      updatedCount: 1,
+      staleCount: 0,
+      errorCount: 0,
+    });
+    listImportBrokers.mockResolvedValue({ brokers: [] });
+    listTrades.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCashLedger.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    listCorporateActions.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    createAccount.mockResolvedValue({ id: 1 });
+  });
+
+  it('renders distance-to-stop / distance-to-target / R:R values for an enriched position', async () => {
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({
+      positions: [
+        {
+          symbol: 'AAPL', market: 'us', currency: 'USD',
+          quantity: 10, avgCost: 100, totalCost: 1000,
+          lastPrice: 110, lastPriceBase: 110, marketValueBase: 1100,
+          unrealizedPnlBase: 100, unrealizedPnlPct: 10,
+          valuationCurrency: 'USD',
+          priceSource: 'realtime_quote', priceAvailable: true,
+          stopLoss: 100, takeProfit: 150, idealBuy: 105,
+          lastAnalysisAt: '2026-05-15T00:00:00',
+          lastAnalysisHistoryId: 99,
+        },
+      ],
+    }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    expect(await screen.findByText('AAPL')).toBeInTheDocument();
+    // distance to stop = (110-100)/110 = 9.09%
+    expect(screen.getByText('9.1%')).toBeInTheDocument();
+    // distance to target = (150-110)/110 = 36.36%
+    expect(screen.getByText('36.4%')).toBeInTheDocument();
+    // R:R = (150-110)/(110-100) = 4.00
+    expect(screen.getByText('4.00')).toBeInTheDocument();
+  });
+
+  it('renders em-dash when the backend has no recent analysis', async () => {
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({
+      positions: [
+        {
+          symbol: 'NOANA', market: 'us', currency: 'USD',
+          quantity: 10, avgCost: 100, totalCost: 1000,
+          lastPrice: 110, lastPriceBase: 110, marketValueBase: 1100,
+          unrealizedPnlBase: 100, unrealizedPnlPct: 10,
+          valuationCurrency: 'USD',
+          priceSource: 'realtime_quote', priceAvailable: true,
+          // analysis fields intentionally omitted — pre-P0-2 backend shape.
+        },
+      ],
+    }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    const noAnaRow = (await screen.findByText('NOANA')).closest('tr');
+    expect(noAnaRow).not.toBeNull();
+    const cells = within(noAnaRow as HTMLTableRowElement).getAllByRole('cell');
+    // three derived columns at the tail must render the em-dash.
+    expect(cells[cells.length - 1].textContent).toBe('—');
+    expect(cells[cells.length - 2].textContent).toBe('—');
+    expect(cells[cells.length - 3].textContent).toBe('—');
+  });
+
+  it('default sort puts the most-at-risk position on top', async () => {
+    getSnapshot.mockResolvedValueOnce(makeSnapshot({
+      positions: [
+        // Distance-to-stop = 9.09% (far from stop)
+        {
+          symbol: 'SAFE', market: 'us', currency: 'USD',
+          quantity: 10, avgCost: 100, totalCost: 1000,
+          lastPrice: 110, lastPriceBase: 110, marketValueBase: 1100,
+          unrealizedPnlBase: 100, unrealizedPnlPct: 10,
+          valuationCurrency: 'USD',
+          priceSource: 'realtime_quote', priceAvailable: true,
+          stopLoss: 100, takeProfit: 150,
+          lastAnalysisAt: '2026-05-15T00:00:00', lastAnalysisHistoryId: 1,
+        },
+        // Distance-to-stop = 1.96% — closest to its stop and should bubble up
+        {
+          symbol: 'CLOSE', market: 'us', currency: 'USD',
+          quantity: 10, avgCost: 100, totalCost: 1000,
+          lastPrice: 102, lastPriceBase: 102, marketValueBase: 1020,
+          unrealizedPnlBase: 20, unrealizedPnlPct: 2,
+          valuationCurrency: 'USD',
+          priceSource: 'realtime_quote', priceAvailable: true,
+          stopLoss: 100, takeProfit: 150,
+          lastAnalysisAt: '2026-05-15T00:00:00', lastAnalysisHistoryId: 2,
+        },
+      ],
+    }));
+
+    render(<PortfolioPage />);
+    await waitForInitialLoad();
+
+    // Wait for the rows to render and then check ordering.
+    await screen.findByText('CLOSE');
+    const allSymbols = screen.getAllByText(/^(SAFE|CLOSE)$/).map((el) => el.textContent);
+    expect(allSymbols[0]).toBe('CLOSE');
+    expect(allSymbols[1]).toBe('SAFE');
   });
 });

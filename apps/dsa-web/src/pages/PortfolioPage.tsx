@@ -8,6 +8,12 @@ import { getParsedApiError } from '../api/error';
 import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert } from '../components/common';
 import { TradingStylePanel } from '../components/portfolio/TradingStylePanel';
 import { toDateInputValue } from '../utils/format';
+import {
+  computeDistanceToStop,
+  computeDistanceToTarget,
+  computeRiskReward,
+  riskCellClass,
+} from '../utils/positionRisk';
 import type {
   PortfolioAccountItem,
   PortfolioCashDirection,
@@ -219,6 +225,10 @@ const PortfolioPage: React.FC = () => {
     baseCurrency: 'CNY',
   });
   const [costMethod, setCostMethod] = useState<PortfolioCostMethod>('fifo');
+  // P0-2 (M6): default the positions table to sort by distance-to-stop
+  // ascending — the most-at-risk holdings show up on top. Click the
+  // header to cycle through stop / rr / marketValue.
+  const [positionSortMode, setPositionSortMode] = useState<'stop' | 'rr' | 'market'>('stop');
   const [snapshot, setSnapshot] = useState<PortfolioSnapshotResponse | null>(null);
   const [risk, setRisk] = useState<PortfolioRiskResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -482,9 +492,26 @@ const PortfolioPage: React.FC = () => {
         });
       }
     }
-    rows.sort((a, b) => Number(b.marketValueBase || 0) - Number(a.marketValueBase || 0));
+    // P0-2 (M6): sort by the trader-chosen metric. Rows without the
+    // necessary analysis fields (so the metric is `null`) sink to the
+    // bottom so the visible top of the table is always actionable.
+    const sortValue = (row: FlatPosition): number => {
+      if (positionSortMode === 'stop') {
+        const v = computeDistanceToStop(row);
+        return v === null ? Number.POSITIVE_INFINITY : v;
+      }
+      if (positionSortMode === 'rr') {
+        const v = computeRiskReward(row);
+        // For R:R we *want* the lowest (worst odds) on top, so use the
+        // same ascending-sort + null-sinks-to-bottom convention.
+        return v === null ? Number.POSITIVE_INFINITY : v;
+      }
+      // 'market' — desc on market value (most-of-portfolio first)
+      return -Number(row.marketValueBase || 0);
+    };
+    rows.sort((a, b) => sortValue(a) - sortValue(b));
     return rows;
-  }, [snapshot]);
+  }, [snapshot, positionSortMode]);
 
   const sectorPieData = useMemo(() => {
     const sectors = risk?.sectorConcentration?.topSectors || [];
@@ -1030,13 +1057,48 @@ const PortfolioPage: React.FC = () => {
                     <th className="text-right py-2 pr-2">数量</th>
                     <th className="text-right py-2 pr-2">均价</th>
                     <th className="text-right py-2 pr-2">现价</th>
-                    <th className="text-right py-2 pr-2">市值</th>
+                    <th
+                      className={`text-right py-2 pr-2 cursor-pointer select-none ${
+                        positionSortMode === 'market' ? 'text-foreground' : ''
+                      }`}
+                      onClick={() => setPositionSortMode('market')}
+                      title="按市值排序"
+                    >
+                      市值{positionSortMode === 'market' ? ' ▾' : ''}
+                    </th>
                     <th className="text-right py-2">未实现盈亏</th>
                     <th className="text-right py-2">收益率</th>
+                    {/* P0-2 (M6): three new derived columns. */}
+                    <th
+                      className={`text-right py-2 pr-2 cursor-pointer select-none ${
+                        positionSortMode === 'stop' ? 'text-foreground' : ''
+                      }`}
+                      onClick={() => setPositionSortMode('stop')}
+                      title="按距止损升序（最危险持仓置顶）"
+                    >
+                      距止损%{positionSortMode === 'stop' ? ' ▴' : ''}
+                    </th>
+                    <th className="text-right py-2 pr-2" title="距止盈距离 — 越大空间越大">距止盈%</th>
+                    <th
+                      className={`text-right py-2 pr-2 cursor-pointer select-none ${
+                        positionSortMode === 'rr' ? 'text-foreground' : ''
+                      }`}
+                      onClick={() => setPositionSortMode('rr')}
+                      title="按 R:R 升序（赔率最差置顶）"
+                    >
+                      R:R{positionSortMode === 'rr' ? ' ▴' : ''}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {positionRows.map((row) => (
+                  {positionRows.map((row) => {
+                    const dStop = computeDistanceToStop(row);
+                    const dTarget = computeDistanceToTarget(row);
+                    const rr = computeRiskReward(row);
+                    const stopLabel = row.lastAnalysisAt
+                      ? undefined
+                      : '暂无最近分析';
+                    return (
                     <tr key={`${row.accountId}-${row.symbol}-${row.market}`} className="border-b border-white/5">
                       <td className="py-2 pr-2 text-secondary">{row.accountName}</td>
                       <td className="py-2 pr-2 font-mono text-foreground">{row.symbol}</td>
@@ -1071,8 +1133,27 @@ const PortfolioPage: React.FC = () => {
                       >
                         {formatSignedPct(row.unrealizedPnlPct)}
                       </td>
+                      <td
+                        className={`py-2 pr-2 text-right ${riskCellClass(dStop, 'stop')}`}
+                        title={stopLabel}
+                      >
+                        {dStop === null ? '—' : `${dStop.toFixed(1)}%`}
+                      </td>
+                      <td
+                        className={`py-2 pr-2 text-right ${riskCellClass(dTarget, 'target')}`}
+                        title={stopLabel}
+                      >
+                        {dTarget === null ? '—' : `${dTarget.toFixed(1)}%`}
+                      </td>
+                      <td
+                        className={`py-2 pr-2 text-right ${riskCellClass(rr, 'rr')}`}
+                        title={stopLabel}
+                      >
+                        {rr === null ? '—' : rr.toFixed(2)}
+                      </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
