@@ -27,6 +27,7 @@ const PAGE_SIZE = 40;
 const REPORT_FILE_LIMIT = 24;
 const CUSTOM_LIST_STORAGE_KEY = 'dsa.home.custom-stock-lists.v1';
 const NOTIFY_STORAGE_KEY = 'dsa.home.notify.v1';
+const ACTIVE_LIST_STORAGE_KEY = 'dsa.home.active-list.v1';
 const LEGACY_PLACEHOLDER_LIST_IDS = new Set(['us-watch', 'hk-watch']);
 // Default to silent submission so a stray analyse click never spams the
 // configured push channels. The user can flip it once and that choice is
@@ -179,6 +180,32 @@ function persistNotifyPreference(notify: boolean): void {
   }
 }
 
+function loadActiveStockListId(): string {
+  if (typeof localStorage === 'undefined') {
+    return 'all';
+  }
+  try {
+    const raw = localStorage.getItem(ACTIVE_LIST_STORAGE_KEY);
+    if (typeof raw === 'string' && raw.length > 0) {
+      return raw;
+    }
+  } catch {
+    /* fall through */
+  }
+  return 'all';
+}
+
+function persistActiveStockListId(listId: string): void {
+  if (typeof localStorage === 'undefined') {
+    return;
+  }
+  try {
+    localStorage.setItem(ACTIVE_LIST_STORAGE_KEY, listId);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
 function createInitialState() {
   return {
     query: '',
@@ -201,7 +228,7 @@ function createInitialState() {
     configuredStockList: [] as string[],
     futuStockItems: [] as FutuStockListItem[],
     futuStockGroups: [] as FutuStockListGroup[],
-    activeStockListId: 'all' as string,
+    activeStockListId: loadActiveStockListId(),
     customStockLists: loadCustomStockLists(),
     reportFiles: [] as ReportFileSummary[],
     selectedReportFileName: null as string | null,
@@ -1097,6 +1124,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
   },
 
   selectStockList: async (listId) => {
+    persistActiveStockListId(listId);
     set({ activeStockListId: listId });
     await fetchHistory(get, set, { reset: true, autoSelectFirst: get().workspaceMode === 'history' });
   },
@@ -1129,6 +1157,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
 
     if (get().activeStockListId === `custom:${listId}`) {
       nextState.activeStockListId = 'all';
+      persistActiveStockListId('all');
     }
 
     set(nextState);

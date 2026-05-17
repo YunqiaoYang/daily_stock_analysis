@@ -62,6 +62,7 @@ describe('stockPoolStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.removeItem('dsa.home.notify.v1');
+    localStorage.removeItem('dsa.home.active-list.v1');
     useStockPoolStore.getState().resetDashboardState();
   });
 
@@ -402,6 +403,48 @@ describe('stockPoolStore', () => {
       expect(localStorage.getItem('dsa.home.notify.v1')).toBe('true');
       useStockPoolStore.getState().setNotify(false);
       expect(localStorage.getItem('dsa.home.notify.v1')).toBe('false');
+    });
+  });
+
+  describe('activeStockListId persistence', () => {
+    beforeEach(() => {
+      // fetchHistory triggers in selectStockList — stub it so we can call
+      // the action without setting up the full API surface.
+      vi.mocked(historyApi.getList).mockResolvedValue({
+        total: 0,
+        page: 1,
+        limit: 20,
+        items: [],
+      });
+    });
+
+    it("defaults activeStockListId to 'all' when localStorage is empty", () => {
+      expect(useStockPoolStore.getState().activeStockListId).toBe('all');
+    });
+
+    it('reads stored activeStockListId on initialisation', () => {
+      localStorage.setItem('dsa.home.active-list.v1', 'watch');
+      useStockPoolStore.getState().resetDashboardState();
+      expect(useStockPoolStore.getState().activeStockListId).toBe('watch');
+    });
+
+    it('persists selectStockList through localStorage', async () => {
+      await useStockPoolStore.getState().selectStockList('cn');
+      expect(localStorage.getItem('dsa.home.active-list.v1')).toBe('cn');
+      expect(useStockPoolStore.getState().activeStockListId).toBe('cn');
+    });
+
+    it('falls back to "all" in storage when removing the currently-active custom list', async () => {
+      const id = useStockPoolStore.getState().upsertCustomStockList({
+        name: '科技股',
+        codes: ['AAPL'],
+      });
+      await useStockPoolStore.getState().selectStockList(`custom:${id}`);
+      expect(localStorage.getItem('dsa.home.active-list.v1')).toBe(`custom:${id}`);
+
+      await useStockPoolStore.getState().removeCustomStockList(id);
+      expect(useStockPoolStore.getState().activeStockListId).toBe('all');
+      expect(localStorage.getItem('dsa.home.active-list.v1')).toBe('all');
     });
   });
 });
