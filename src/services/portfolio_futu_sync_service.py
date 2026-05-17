@@ -38,6 +38,23 @@ FUTU_REAL_DEAL_NOTE_PREFIX = "futu_real_deal"
 EPS = 1e-8
 
 
+# P0-4 (M6) — Account-scoped trade_uid builders.
+# Embedding ``account_id`` in the uid is *defence in depth*: the table
+# already has a ``UNIQUE(account_id, trade_uid)`` constraint so two
+# different accounts CAN technically share the same uid, but co-locating
+# the account number in the uid string makes operational mistakes (a
+# cross-account cleanup script, a manual SQL delete) much harder to
+# trigger. The legacy uid shape (without account id) is still recognised
+# by ``_is_seed_trade`` / ``_is_real_deal_trade`` so existing rows do
+# not need to be migrated before this code lands.
+def make_seed_trade_uid(*, account_id: int, market: str, symbol: str) -> str:
+    return f"{FUTU_SYNC_TRADE_UID_PREFIX}:{account_id}:{market}:{symbol}"
+
+
+def make_real_deal_trade_uid(*, account_id: int, deal_id: str) -> str:
+    return f"{FUTU_REAL_DEAL_UID_PREFIX}:{account_id}:{deal_id}"
+
+
 class PortfolioFutuSyncService:
     """Sync current Futu account state into the existing portfolio ledger."""
 
@@ -103,7 +120,11 @@ class PortfolioFutuSyncService:
                 self.repo.add_trade_in_session(
                     session=session,
                     account_id=account_id,
-                    trade_uid=f"{FUTU_SYNC_TRADE_UID_PREFIX}:{market}:{symbol}",
+                    trade_uid=make_seed_trade_uid(
+                        account_id=account_id,
+                        market=market,
+                        symbol=symbol,
+                    ),
                     symbol=symbol,
                     market=market,
                     currency=currency,
@@ -250,7 +271,10 @@ class PortfolioFutuSyncService:
                     )
                     continue
                 symbol, market, currency, side, qty, price, trade_date = normalized
-                trade_uid = f"{FUTU_REAL_DEAL_UID_PREFIX}:{deal.deal_id}"
+                trade_uid = make_real_deal_trade_uid(
+                    account_id=account_id,
+                    deal_id=deal.deal_id,
+                )
                 if self.repo.has_trade_uid_in_session(
                     session=session, account_id=account_id, trade_uid=trade_uid
                 ):
