@@ -26,7 +26,12 @@ import { isObviouslyInvalidStockQuery, looksLikeStockCode, validateStockCode } f
 const PAGE_SIZE = 40;
 const REPORT_FILE_LIMIT = 24;
 const CUSTOM_LIST_STORAGE_KEY = 'dsa.home.custom-stock-lists.v1';
+const NOTIFY_STORAGE_KEY = 'dsa.home.notify.v1';
 const LEGACY_PLACEHOLDER_LIST_IDS = new Set(['us-watch', 'hk-watch']);
+// Default to silent submission so a stray analyse click never spams the
+// configured push channels. The user can flip it once and that choice is
+// remembered across reloads via localStorage.
+const NOTIFY_DEFAULT = false;
 
 type SelectionSource = 'manual' | 'autocomplete' | 'import' | 'image';
 type WorkspaceMode = 'history' | 'reportFile';
@@ -149,11 +154,36 @@ function persistCustomStockLists(customStockLists: CustomStockList[]): void {
   localStorage.setItem(CUSTOM_LIST_STORAGE_KEY, JSON.stringify(customStockLists));
 }
 
+function loadNotifyPreference(): boolean {
+  if (typeof localStorage === 'undefined') {
+    return NOTIFY_DEFAULT;
+  }
+  try {
+    const raw = localStorage.getItem(NOTIFY_STORAGE_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // localStorage may throw in private mode — fall through to the default.
+  }
+  return NOTIFY_DEFAULT;
+}
+
+function persistNotifyPreference(notify: boolean): void {
+  if (typeof localStorage === 'undefined') {
+    return;
+  }
+  try {
+    localStorage.setItem(NOTIFY_STORAGE_KEY, notify ? 'true' : 'false');
+  } catch {
+    // Ignore storage failures; the in-memory state stays authoritative.
+  }
+}
+
 function createInitialState() {
   return {
     query: '',
     selectionSource: 'manual' as SelectionSource,
-    notify: true,
+    notify: loadNotifyPreference(),
     inputError: undefined as string | undefined,
     duplicateError: null as string | null,
     error: null as ParsedApiError | null,
@@ -745,7 +775,10 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
 
   clearInlineMessages: () => set({ inputError: undefined, duplicateError: null }),
 
-  setNotify: (notify) => set({ notify }),
+  setNotify: (notify) => {
+    persistNotifyPreference(notify);
+    set({ notify });
+  },
 
   openMarkdownDrawer: () => set({ markdownDrawerOpen: true }),
 

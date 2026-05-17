@@ -61,6 +61,7 @@ function createDeferred<T>() {
 describe('stockPoolStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem('dsa.home.notify.v1');
     useStockPoolStore.getState().resetDashboardState();
   });
 
@@ -198,7 +199,8 @@ describe('stockPoolStore', () => {
       stockName: '腾讯控股',
       originalQuery: '00700',
       selectionSource: 'autocomplete',
-      notify: true,
+      // notify default is now false; this test does not exercise that toggle.
+      notify: false,
     }));
   });
 
@@ -382,5 +384,24 @@ describe('stockPoolStore', () => {
       stockCode: '600519',
       forceRefresh: true,
     }));
+  });
+
+  describe('notify preference persistence', () => {
+    it('defaults notify to false when localStorage is empty', () => {
+      expect(useStockPoolStore.getState().notify).toBe(false);
+    });
+
+    it('reads the stored notify preference on initialisation', () => {
+      localStorage.setItem('dsa.home.notify.v1', 'true');
+      useStockPoolStore.getState().resetDashboardState();
+      expect(useStockPoolStore.getState().notify).toBe(true);
+    });
+
+    it('persists setNotify to localStorage', () => {
+      useStockPoolStore.getState().setNotify(true);
+      expect(localStorage.getItem('dsa.home.notify.v1')).toBe('true');
+      useStockPoolStore.getState().setNotify(false);
+      expect(localStorage.getItem('dsa.home.notify.v1')).toBe('false');
+    });
   });
 });
