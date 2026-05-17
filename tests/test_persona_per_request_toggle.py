@@ -73,6 +73,10 @@ class PersonaDefaultsEndpointTestCase(unittest.TestCase):
         os.environ["PERSONA_ENABLED"] = "true" if persona_enabled else "false"
         if account_id is not None:
             os.environ["PERSONA_DEFAULT_ACCOUNT_ID"] = str(account_id)
+        else:
+            # Drop the inherited value from the developer's local .env so
+            # the "no account configured" case actually exercises that path.
+            os.environ.pop("PERSONA_DEFAULT_ACCOUNT_ID", None)
         Config.reset_instance()
         DatabaseManager.reset_instance()
         app = create_app(static_dir=self.data_dir / "empty-static")

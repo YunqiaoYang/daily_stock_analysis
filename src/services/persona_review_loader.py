@@ -83,19 +83,35 @@ def load_trader_review_section(
         logger.warning("load_trader_review_section: repo lookup failed: %s", exc)
         return None
 
-    if not snapshot:
+    # Guard against malformed return values from custom repositories /
+    # mocked db_manager instances in tests — only a real dict whose
+    # generated_at slot is a string (or absent) can satisfy the
+    # TraderReviewSection schema downstream.
+    if not isinstance(snapshot, dict):
         return None
-    review = snapshot.get("review") or {}
-    validation = snapshot.get("validation") or {}
+    generated_at_raw = snapshot.get("generated_at")
+    if generated_at_raw is None:
+        generated_at: Optional[str] = None
+    elif isinstance(generated_at_raw, str):
+        generated_at = generated_at_raw
+    else:
+        # MagicMocks, datetimes, and other shapes mean we cannot trust the
+        # rest of the row either — skip persona surfacing for this run.
+        return None
+    review_raw = snapshot.get("review")
+    review = review_raw if isinstance(review_raw, dict) else {}
+    validation_raw = snapshot.get("validation")
+    validation = validation_raw if isinstance(validation_raw, dict) else {}
+    violations_raw = validation.get("violations")
     return {
         "review": review,
         "validation": {
             "is_valid": bool(validation.get("is_valid", True)),
-            "violations": list(validation.get("violations") or []),
+            "violations": list(violations_raw) if isinstance(violations_raw, list) else [],
             "forced_cool_down": validation.get("forced_cool_down"),
         },
         "cool_down_required": bool(snapshot.get("cool_down_required")),
-        "generated_at": snapshot.get("generated_at"),
+        "generated_at": generated_at,
     }
 
 
