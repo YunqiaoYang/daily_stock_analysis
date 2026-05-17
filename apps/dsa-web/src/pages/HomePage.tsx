@@ -20,6 +20,10 @@ import { buildFutuGroupListId, type StockListCandidate } from '../stores/stockPo
 import type { TaskInfo } from '../types/analysis';
 import { filterCodesByMarket, normalizeCodes } from '../utils/stockMarket';
 import { getReportText, normalizeReportLanguage } from '../utils/reportLanguage';
+import {
+  persistBatchSelectionFor,
+  readBatchSelectionFor,
+} from '../utils/homeBatchSelection';
 
 const PERSONA_TOGGLE_STORAGE_KEY = 'dsa.home.persona-toggle.v1';
 
@@ -428,18 +432,31 @@ const HomePage: React.FC = () => {
       return;
     }
 
-    setSelectedBatchCodes(activeListCandidates.map((item) => item.stockCode));
+    // Restore the previous selection for this list when one exists;
+    // intersect with the current candidate set so codes removed from the
+    // list since the last visit do not linger.
+    const availableCodes = activeListCandidates.map((item) => item.stockCode);
+    const remembered = readBatchSelectionFor(activeStockListId);
+    const restored = remembered
+      ? availableCodes.filter((code) => remembered.includes(code))
+      : null;
+    const initialSelection = restored && restored.length > 0 ? restored : availableCodes;
+
+    setSelectedBatchCodes(initialSelection);
     setBatchAnalyzeDrawer({
       listLabel: activeListLabel,
       candidates: activeListCandidates,
     });
-  }, [activeListCandidates, activeListLabel, canAnalyzeActiveList]);
+  }, [activeListCandidates, activeListLabel, activeStockListId, canAnalyzeActiveList]);
 
   const handleConfirmBatchAnalyze = useCallback(() => {
     if (selectedBatchCodes.length === 0) {
       return;
     }
 
+    // Persist the user's curated selection so re-opening the drawer
+    // remembers it. Confirm is the most explicit "I want this set" signal.
+    persistBatchSelectionFor(activeStockListId, selectedBatchCodes);
     void submitBatchAnalysis({
       stockCodes: selectedBatchCodes,
       originalQuery: batchAnalyzeLabel,
@@ -447,15 +464,17 @@ const HomePage: React.FC = () => {
       personaEnabled,
     });
     setBatchAnalyzeDrawer(null);
-  }, [batchAnalyzeLabel, personaEnabled, selectedBatchCodes, submitBatchAnalysis]);
+  }, [activeStockListId, batchAnalyzeLabel, personaEnabled, selectedBatchCodes, submitBatchAnalysis]);
 
   const handleToggleBatchCode = useCallback((stockCode: string) => {
-    setSelectedBatchCodes((current) => (
-      current.includes(stockCode)
+    setSelectedBatchCodes((current) => {
+      const next = current.includes(stockCode)
         ? current.filter((item) => item !== stockCode)
-        : [...current, stockCode]
-    ));
-  }, []);
+        : [...current, stockCode];
+      persistBatchSelectionFor(activeStockListId, next);
+      return next;
+    });
+  }, [activeStockListId]);
 
   const sidebarContent = useMemo(
     () => (
@@ -786,8 +805,15 @@ const HomePage: React.FC = () => {
         selectedCodes={selectedBatchCodes}
         isAnalyzing={isAnalyzing}
         onToggleCode={handleToggleBatchCode}
-        onSelectAll={() => setSelectedBatchCodes(batchAnalyzeCandidates.map((item) => item.stockCode))}
-        onClear={() => setSelectedBatchCodes([])}
+        onSelectAll={() => {
+          const codes = batchAnalyzeCandidates.map((item) => item.stockCode);
+          persistBatchSelectionFor(activeStockListId, codes);
+          setSelectedBatchCodes(codes);
+        }}
+        onClear={() => {
+          persistBatchSelectionFor(activeStockListId, []);
+          setSelectedBatchCodes([]);
+        }}
         onConfirm={handleConfirmBatchAnalyze}
         onClose={() => setBatchAnalyzeDrawer(null)}
       />
