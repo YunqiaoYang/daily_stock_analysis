@@ -208,6 +208,19 @@ class PortfolioAccountSnapshot(BaseModel):
     positions: List[PortfolioPositionItem] = Field(default_factory=list)
 
 
+class PortfolioSnapshotMetadata(BaseModel):
+    """P1-3 (M6): observability counters for silent-degradation paths.
+
+    Surfaced on PortfolioSnapshotResponse.metadata so the client can
+    show a small badge ("FX 降级 3 次", "未取价: AAPL, MU") without
+    having to scrape the position table itself.
+    """
+
+    fx_fallback_count: int = 0
+    missing_price_symbols: List[str] = Field(default_factory=list)
+    data_source_fallback_count: int = 0
+
+
 class PortfolioSnapshotResponse(BaseModel):
     as_of: str
     cost_method: str
@@ -222,6 +235,9 @@ class PortfolioSnapshotResponse(BaseModel):
     tax_total: float
     fx_stale: bool
     accounts: List[PortfolioAccountSnapshot] = Field(default_factory=list)
+    # P1-3 (M6): observability metadata. Optional so legacy clients can
+    # ignore it and pre-P1-3 backends keep validating cleanly.
+    metadata: Optional[PortfolioSnapshotMetadata] = None
 
 
 class PortfolioImportTradeItem(BaseModel):

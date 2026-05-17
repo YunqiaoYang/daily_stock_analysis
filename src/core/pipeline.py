@@ -3246,5 +3246,13 @@ def compute_and_persist_persona_review(
             )
         return result
     except Exception as exc:
-        logger.warning("[Persona] run_review failed: %s", exc, exc_info=True)
+        # P1-3 (M6): log the failure with structured fields so the silent
+        # degradation can be detected from logs (grep "persona_status=").
+        logger.warning(
+            "[Persona] run_review failed: %s persona_status=degraded reason=%s account_id=%s",
+            exc,
+            type(exc).__name__,
+            account_id,
+            exc_info=True,
+        )
         return None

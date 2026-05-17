@@ -477,6 +477,13 @@ class PortfolioService:
             "tax_total": 0.0,
             "fx_stale": False,
         }
+        # P1-3 (M6): structured counters so the response can advertise how
+        # many silent-degradation paths fired during the snapshot. Strict
+        # additive — clients that ignore ``metadata`` see no change.
+        snapshot_metadata: Dict[str, Any] = {
+            "fx_fallback_count": 0,
+            "missing_price_symbols": [],
+        }
 
         for account in account_rows:
             account_snapshot = self._replay_account(account=account, as_of_date=as_of_date, cost_method=method)
@@ -525,48 +532,60 @@ class PortfolioService:
 
             accounts_payload.append(account_snapshot["public"])
 
-            cash_cny, stale_cash, _ = self._convert_amount(
+            cash_cny, stale_cash, cash_src = self._convert_amount(
                 amount=account_snapshot["total_cash"],
                 from_currency=account.base_currency,
                 to_currency=aggregate_currency,
                 as_of_date=as_of_date,
             )
-            mv_cny, stale_mv, _ = self._convert_amount(
+            mv_cny, stale_mv, mv_src = self._convert_amount(
                 amount=account_snapshot["total_market_value"],
                 from_currency=account.base_currency,
                 to_currency=aggregate_currency,
                 as_of_date=as_of_date,
             )
-            eq_cny, stale_eq, _ = self._convert_amount(
+            eq_cny, stale_eq, eq_src = self._convert_amount(
                 amount=account_snapshot["total_equity"],
                 from_currency=account.base_currency,
                 to_currency=aggregate_currency,
                 as_of_date=as_of_date,
             )
-            realized_cny, stale_realized, _ = self._convert_amount(
+            realized_cny, stale_realized, realized_src = self._convert_amount(
                 amount=account_snapshot["realized_pnl"],
                 from_currency=account.base_currency,
                 to_currency=aggregate_currency,
                 as_of_date=as_of_date,
             )
-            unrealized_cny, stale_unrealized, _ = self._convert_amount(
+            unrealized_cny, stale_unrealized, unrealized_src = self._convert_amount(
                 amount=account_snapshot["unrealized_pnl"],
                 from_currency=account.base_currency,
                 to_currency=aggregate_currency,
                 as_of_date=as_of_date,
             )
-            fee_cny, stale_fee, _ = self._convert_amount(
+            fee_cny, stale_fee, fee_src = self._convert_amount(
                 amount=account_snapshot["fee_total"],
                 from_currency=account.base_currency,
                 to_currency=aggregate_currency,
                 as_of_date=as_of_date,
             )
-            tax_cny, stale_tax, _ = self._convert_amount(
+            tax_cny, stale_tax, tax_src = self._convert_amount(
                 amount=account_snapshot["tax_total"],
                 from_currency=account.base_currency,
                 to_currency=aggregate_currency,
                 as_of_date=as_of_date,
             )
+            # P1-3 (M6): count how many of the aggregation FX conversions
+            # for this account fell back to 1:1, and gather any positions
+            # whose price was unavailable so the response metadata can
+            # surface the silent-degradation footprint to the client.
+            for src in (cash_src, mv_src, eq_src, realized_src, unrealized_src, fee_src, tax_src):
+                if src == "fallback_1_to_1":
+                    snapshot_metadata["fx_fallback_count"] += 1
+            for _pos in account_snapshot["public"].get("positions") or []:
+                if _pos.get("price_available") is False or _pos.get("price_source") == "missing":
+                    sym = _pos.get("symbol")
+                    if sym and sym not in snapshot_metadata["missing_price_symbols"]:
+                        snapshot_metadata["missing_price_symbols"].append(sym)
 
             aggregate["total_cash"] += cash_cny
             aggregate["total_market_value"] += mv_cny
@@ -601,6 +620,8 @@ class PortfolioService:
             "tax_total": round(aggregate["tax_total"], 6),
             "fx_stale": aggregate["fx_stale"],
             "accounts": accounts_payload,
+            # P1-3 (M6): observability counters for silent-degradation paths.
+            "metadata": snapshot_metadata,
         }
 
     def refresh_fx_rates(
@@ -1232,6 +1253,13 @@ class PortfolioService:
                     provider=provider,
                 )
 
+        # P1-3 (M6): emit a structured log line when no price is found so
+        # the silent "missing price" path can be diagnosed in production.
+        logger.info(
+            "price_unavailable symbol=%s as_of=%s reason=no_close_no_realtime",
+            symbol,
+            as_of_date.isoformat() if hasattr(as_of_date, "isoformat") else str(as_of_date),
+        )
         return _ResolvedPositionPrice(
             price=0.0,
             source="missing",
@@ -1491,6 +1519,17 @@ class PortfolioService:
             return float(amount) / float(inverse.rate), bool(inverse.is_stale), "inverse_rate"
 
         # P0 fallback: keep pipeline available even when FX cache is missing.
+        # P1-3 (M6): emit a structured log line so the silent 1:1 fallback
+        # can be observed in production. The fallback flag is also
+        # surfaced via the snapshot ``metadata`` payload (see
+        # ``get_portfolio_snapshot``) so the web client can show a badge.
+        logger.info(
+            "fx_fallback_1to1 currency_from=%s currency_to=%s as_of=%s amount=%s",
+            from_norm,
+            to_norm,
+            as_of_date.isoformat() if hasattr(as_of_date, "isoformat") else str(as_of_date),
+            amount,
+        )
         return float(amount), True, "fallback_1_to_1"
 
     def convert_amount(
