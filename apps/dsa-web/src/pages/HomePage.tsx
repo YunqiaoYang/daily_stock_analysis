@@ -21,6 +21,8 @@ import type { TaskInfo } from '../types/analysis';
 import { filterCodesByMarket, normalizeCodes } from '../utils/stockMarket';
 import { getReportText, normalizeReportLanguage } from '../utils/reportLanguage';
 
+const PERSONA_TOGGLE_STORAGE_KEY = 'dsa.home.persona-toggle.v1';
+
 const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -32,11 +34,46 @@ const HomePage: React.FC = () => {
     candidates: StockListCandidate[];
   } | null>(null);
   const [selectedBatchCodes, setSelectedBatchCodes] = useState<string[]>([]);
-  // Senior Trader Persona per-request override. Initialised from the
-  // server's PERSONA_ENABLED env so the UI starts in sync with the
-  // backend default; user can flip it for any individual run.
-  const [personaEnabled, setPersonaEnabled] = useState<boolean>(false);
+  // Senior Trader Persona per-request override. Persists across reloads
+  // via localStorage so the user's last choice is the starting state;
+  // first-time visitors inherit the server's PERSONA_ENABLED env default.
+  const [personaEnabled, setPersonaEnabledState] = useState<boolean>(() => {
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      const raw = localStorage.getItem(PERSONA_TOGGLE_STORAGE_KEY);
+      if (raw === 'true') return true;
+      if (raw === 'false') return false;
+    } catch {
+      /* fall through */
+    }
+    return false;
+  });
   const [personaToggleAvailable, setPersonaToggleAvailable] = useState<boolean>(true);
+  // Tracks whether we have already seen a stored preference; if not, the
+  // server-side default still wins on first load.
+  const personaPreferenceLoadedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(PERSONA_TOGGLE_STORAGE_KEY);
+      personaPreferenceLoadedRef.current = raw === 'true' || raw === 'false';
+    } catch {
+      personaPreferenceLoadedRef.current = false;
+    }
+  }, []);
+
+  const setPersonaEnabled = useCallback((value: boolean) => {
+    personaPreferenceLoadedRef.current = true;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(PERSONA_TOGGLE_STORAGE_KEY, value ? 'true' : 'false');
+      } catch {
+        /* ignore storage failures; in-memory state stays authoritative */
+      }
+    }
+    setPersonaEnabledState(value);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -44,17 +81,21 @@ const HomePage: React.FC = () => {
       .getPersonaDefaults()
       .then((defaults) => {
         if (cancelled) return;
-        setPersonaEnabled(defaults.enabled);
-        // Without an account id the backend will skip persona anyway —
-        // surface that by disabling (but not hiding) the toggle.
         setPersonaToggleAvailable(defaults.defaultAccountIdConfigured);
+        // Only seed from the server when the user has no stored choice;
+        // otherwise their last click wins.
+        if (!personaPreferenceLoadedRef.current) {
+          setPersonaEnabledState(defaults.enabled);
+        }
       })
       .catch(() => {
         // Persona endpoint missing or backend unavailable — fall back to
         // off + disabled so submitting still works the same as before.
         if (cancelled) return;
-        setPersonaEnabled(false);
         setPersonaToggleAvailable(false);
+        if (!personaPreferenceLoadedRef.current) {
+          setPersonaEnabledState(false);
+        }
       });
     return () => {
       cancelled = true;

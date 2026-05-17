@@ -79,6 +79,8 @@ describe('HomePage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     navigateMock.mockReset();
+    localStorage.removeItem('dsa.home.persona-toggle.v1');
+    localStorage.removeItem('dsa.home.notify.v1');
     useStockPoolStore.getState().resetDashboardState();
   });
 
@@ -415,6 +417,51 @@ describe('HomePage', () => {
         expect(checkbox.checked).toBe(false);
         expect(checkbox.disabled).toBe(true);
       });
+    });
+
+    it('localStorage value wins over the server default on mount', async () => {
+      // Simulate a user who previously enabled the toggle.
+      localStorage.setItem('dsa.home.persona-toggle.v1', 'true');
+      vi.mocked(analysisApi.getPersonaDefaults).mockResolvedValue({
+        enabled: false,
+        defaultAccountIdConfigured: true,
+      });
+
+      render(
+        <MemoryRouter>
+          <HomePage />
+        </MemoryRouter>,
+      );
+
+      const toggle = await screen.findByTestId('home-persona-toggle');
+      const checkbox = toggle.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      await waitFor(() => expect(checkbox.checked).toBe(true));
+      // The server said disabled, but the stored choice wins.
+      expect(checkbox.disabled).toBe(false);
+
+      localStorage.removeItem('dsa.home.persona-toggle.v1');
+    });
+
+    it('persists the toggle to localStorage when clicked', async () => {
+      localStorage.removeItem('dsa.home.persona-toggle.v1');
+      vi.mocked(analysisApi.getPersonaDefaults).mockResolvedValue({
+        enabled: false,
+        defaultAccountIdConfigured: true,
+      });
+
+      render(
+        <MemoryRouter>
+          <HomePage />
+        </MemoryRouter>,
+      );
+
+      const toggle = await screen.findByTestId('home-persona-toggle');
+      const checkbox = toggle.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      await waitFor(() => expect(checkbox.disabled).toBe(false));
+      fireEvent.click(checkbox);
+      expect(localStorage.getItem('dsa.home.persona-toggle.v1')).toBe('true');
+      fireEvent.click(checkbox);
+      expect(localStorage.getItem('dsa.home.persona-toggle.v1')).toBe('false');
     });
   });
 });
