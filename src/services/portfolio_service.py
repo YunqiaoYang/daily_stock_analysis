@@ -500,6 +500,29 @@ class PortfolioService:
                 valuation_currency=account.base_currency,
             )
 
+            # P0-2 (M6): attach the latest analysis-derived risk levels so
+            # the position table can render distance-to-stop / take-profit
+            # / R:R without an N+1 trip from the browser. Fail-soft — any
+            # lookup error simply leaves the position dict as-is.
+            try:
+                from src.services.portfolio_position_enrichment_service import (
+                    enrich_positions_with_analysis,
+                )
+                from src.storage import DatabaseManager as _DatabaseManager
+
+                account_snapshot["public"]["positions"] = enrich_positions_with_analysis(
+                    db_manager=_DatabaseManager.get_instance(),
+                    account_id=account.id,
+                    positions=account_snapshot["public"].get("positions") or [],
+                    max_age_days=30,
+                )
+            except Exception as enrich_exc:  # pragma: no cover - defensive
+                logger.info(
+                    "portfolio_snapshot_enrichment_failed account_id=%s reason=%s",
+                    account.id,
+                    enrich_exc,
+                )
+
             accounts_payload.append(account_snapshot["public"])
 
             cash_cny, stale_cash, _ = self._convert_amount(

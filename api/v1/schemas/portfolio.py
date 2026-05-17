@@ -177,6 +177,15 @@ class PortfolioPositionItem(BaseModel):
     price_date: Optional[str] = None
     price_stale: bool = False
     price_available: bool = True
+    # P0-2 (M6): Latest analysis-derived risk levels for this position.
+    # Populated by the enrichment lookup against analysis_history.
+    # Null when no matching report exists within the lookback window or
+    # the lookup fails (fail-soft).
+    stop_loss: Optional[float] = None
+    take_profit: Optional[float] = None
+    ideal_buy: Optional[float] = None
+    last_analysis_at: Optional[str] = None
+    last_analysis_history_id: Optional[int] = None
 
 
 class PortfolioAccountSnapshot(BaseModel):

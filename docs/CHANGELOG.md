@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
+- [新功能] M6 P0-2：`PortfolioPositionItem` 新增 `stop_loss` / `take_profit` / `ideal_buy` / `last_analysis_at` / `last_analysis_history_id` 五个可选字段；新建 `PortfolioPositionEnrichmentService` 在 `get_portfolio_snapshot` 流程中按 symbol 拉最近 30 天的 analysis_history（fail-soft）。Web `PortfolioPage` 持仓表新增「距止损% / 距止盈% / R:R」三列，默认按距止损升序（最危险持仓置顶），点击列头切换排序模式；缺数据行渲染 `—` 且 hover 提示「暂无最近分析」
 - [测试] M6 P0-5：`tests/conftest.py` autouse 修剪 `PERSONA_ENABLED` / `PERSONA_DEFAULT_ACCOUNT_ID`，防止开发者本地 `.env` 污染 mock 测试路径；新增 `tests/test_persona_env_isolation.py` 锁死 scrub 行为
 - [改进] M6 P0-3：`PositionSizer.resolve_kelly_inputs` 现在追加 `kelly_sample_status` / `kelly_sample_count` / `kelly_reason` / `cold_start_position_pct` 四个键；样本数 < 20 时标记 `cold_start`（保守 2% 固定仓位口径），≥ 20 时标记 `data_driven`；`PositionStrategy` / `ReportPositionStrategy` 同步追加 3 个可选字段，旧消费者不受影响
 - [修复] M1-FX：PortfolioPositionItem 新增 `last_price_base` 字段（baseCurrency 折算单价），PortfolioPage 持仓 table 优先展示折算后价格，避免美股 USD 价被误读成 HKD；前端缺字段时回退 lastPrice 保持向后兼容
