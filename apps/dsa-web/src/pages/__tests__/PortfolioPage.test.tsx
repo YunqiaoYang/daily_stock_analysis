@@ -8,6 +8,7 @@ const {
   getAccounts,
   getSnapshot,
   getRisk,
+  getCorrelationRisk,
   refreshFx,
   listImportBrokers,
   listTrades,
@@ -26,6 +27,7 @@ const {
   getAccounts: vi.fn(),
   getSnapshot: vi.fn(),
   getRisk: vi.fn(),
+  getCorrelationRisk: vi.fn(),
   refreshFx: vi.fn(),
   listImportBrokers: vi.fn(),
   listTrades: vi.fn(),
@@ -47,6 +49,7 @@ vi.mock('../../api/portfolio', () => ({
     getAccounts,
     getSnapshot,
     getRisk,
+    getCorrelationRisk,
     refreshFx,
     listImportBrokers,
     listTrades,
@@ -237,6 +240,19 @@ function applyDefaultTradingStyleMocks() {
     computedAt: '2026-05-16T00:00:00',
   });
   listSnapshotsMock.mockResolvedValue([]);
+  // P0-1 (M6): PortfolioPage now also mounts the CorrelationRiskCard.
+  // Default to a quiet "no data" payload so unrelated suites do not have
+  // to spell out a correlation snapshot in every beforeEach block.
+  getCorrelationRisk.mockResolvedValue({
+    asOf: '2026-05-15',
+    accountId: 1,
+    sampleDays: 0,
+    var95Pct: null,
+    maxDrawdownPct: null,
+    topCorrelations: [],
+    alerts: [],
+    fxStale: false,
+  });
 }
 
 describe('PortfolioPage FX refresh', () => {

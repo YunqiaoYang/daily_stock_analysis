@@ -9,6 +9,7 @@ import type {
   PortfolioCashLedgerListResponse,
   PortfolioCorporateActionCreateRequest,
   PortfolioCorporateActionListResponse,
+  PortfolioCorrelationRiskResponse,
   PortfolioCostMethod,
   PortfolioDeleteResponse,
   PortfolioEventCreatedResponse,
@@ -145,6 +146,21 @@ export const portfolioApi = {
       params: buildSnapshotParams(query),
     });
     return toCamelCase<PortfolioRiskResponse>(response.data);
+  },
+
+  // P0-1 (M6) — Correlation / VaR / max-drawdown snapshot
+  async getCorrelationRisk(
+    query: SnapshotQuery & { lookbackDays?: number } = {},
+  ): Promise<PortfolioCorrelationRiskResponse> {
+    const params: Record<string, string | number> = {};
+    if (typeof query.accountId === 'number') params.account_id = query.accountId;
+    if (query.asOf) params.as_of = query.asOf;
+    if (typeof query.lookbackDays === 'number') params.lookback_days = query.lookbackDays;
+    const response = await apiClient.get<Record<string, unknown>>(
+      '/api/v1/portfolio/risk/correlation',
+      { params },
+    );
+    return toCamelCase<PortfolioCorrelationRiskResponse>(response.data);
   },
 
   async refreshFx(query: FxRefreshQuery = {}): Promise<PortfolioFxRefreshResponse> {

@@ -7,6 +7,7 @@ import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
 import { ApiErrorAlert, Card, Badge, ConfirmDialog, EmptyState, InlineAlert } from '../components/common';
 import { TradingStylePanel } from '../components/portfolio/TradingStylePanel';
+import { CorrelationRiskCard } from '../components/portfolio/CorrelationRiskCard';
 import { toDateInputValue } from '../utils/format';
 import {
   computeDistanceToStop,
@@ -1033,6 +1034,19 @@ const PortfolioPage: React.FC = () => {
             />
           ) : null}
         </Card>
+      </section>
+
+      {/* P0-1 (M6) — VaR / max-drawdown / correlation snapshot above the
+            positions table so risk shows up before P&L distracts the eye. */}
+      <section data-testid="portfolio-correlation-risk">
+        <CorrelationRiskCard
+          accountId={writableAccountId}
+          loader={() =>
+            portfolioApi.getCorrelationRisk({
+              accountId: typeof writableAccountId === 'number' ? writableAccountId : undefined,
+            })
+          }
+        />
       </section>
 
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-3">

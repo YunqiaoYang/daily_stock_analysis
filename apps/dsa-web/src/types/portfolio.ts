@@ -166,6 +166,26 @@ export interface PortfolioRiskResponse {
   };
 }
 
+// P0-1 (M6) — Correlation / VaR / max-drawdown snapshot served by
+// GET /api/v1/portfolio/risk/correlation.
+export interface PortfolioCorrelationItem {
+  symbolA: string;
+  symbolB: string;
+  correlation: number;
+  sameSector: boolean;
+}
+
+export interface PortfolioCorrelationRiskResponse {
+  asOf: string;
+  accountId?: number | null;
+  sampleDays: number;
+  var95Pct?: number | null;
+  maxDrawdownPct?: number | null;
+  topCorrelations: PortfolioCorrelationItem[];
+  alerts: string[];
+  fxStale: boolean;
+}
+
 export interface PortfolioTradeCreateRequest {
   accountId: number;
   symbol: string;
