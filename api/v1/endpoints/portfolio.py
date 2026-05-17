@@ -19,6 +19,7 @@ from api.v1.schemas.portfolio import (
     PortfolioCashLedgerCreateRequest,
     PortfolioCorporateActionListResponse,
     PortfolioCorporateActionCreateRequest,
+    PortfolioCorrelationRiskResponse,
     PortfolioDeleteResponse,
     PortfolioEventCreatedResponse,
     PortfolioFxRefreshResponse,
@@ -35,6 +36,7 @@ from api.v1.schemas.portfolio import (
     PortfolioTradeListResponse,
     PortfolioTradeCreateRequest,
 )
+from src.services.portfolio_correlation_risk_service import PortfolioCorrelationRiskService
 from src.services.portfolio_import_service import PortfolioImportService
 from src.services.portfolio_futu_sync_service import PortfolioFutuSyncService
 from src.services.portfolio_risk_service import PortfolioRiskService
@@ -616,6 +618,32 @@ def get_risk_report(
         raise _bad_request(exc)
     except Exception as exc:
         raise _internal_error("Get risk report failed", exc)
+
+
+# P0-1 (M6) — Correlation / VaR / max-drawdown snapshot.
+@router.get(
+    "/risk/correlation",
+    response_model=PortfolioCorrelationRiskResponse,
+    responses={400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="组合相关性 + VaR 风险快照",
+)
+def get_correlation_risk(
+    account_id: Optional[int] = Query(None, description="Optional account id"),
+    as_of: Optional[date] = Query(None, description="Reference date, default today"),
+    lookback_days: int = Query(60, ge=30, le=180, description="Trading-day lookback window"),
+) -> PortfolioCorrelationRiskResponse:
+    service = PortfolioCorrelationRiskService()
+    try:
+        data = service.compute_correlation_risk(
+            account_id=account_id,
+            as_of=as_of,
+            lookback_days=lookback_days,
+        )
+        return PortfolioCorrelationRiskResponse(**data)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    except Exception as exc:
+        raise _internal_error("Get correlation risk failed", exc)
 
 
 # ── Senior Trader Persona M2 — trading style ────────────────────────────

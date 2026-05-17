@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->
+- [新功能] M6 P0-1：新增 `PortfolioCorrelationRiskService` 计算 60d 收益率相关性 + VaR-95 + 最大回撤；新增 endpoint `GET /api/v1/portfolio/risk/correlation`（lookback_days ∈ [30, 180]）；Web `PortfolioPage` 顶部新增 `CorrelationRiskCard`（VaR ≥ 5% 红色背景、相关性 ≥ 0.7 同板块红色标记）。fail-soft：样本不足、数据缺失或服务异常时返回结构化 `alerts` payload 不阻塞页面其他渲染
 - [新功能] M6 P0-2：`PortfolioPositionItem` 新增 `stop_loss` / `take_profit` / `ideal_buy` / `last_analysis_at` / `last_analysis_history_id` 五个可选字段；新建 `PortfolioPositionEnrichmentService` 在 `get_portfolio_snapshot` 流程中按 symbol 拉最近 30 天的 analysis_history（fail-soft）。Web `PortfolioPage` 持仓表新增「距止损% / 距止盈% / R:R」三列，默认按距止损升序（最危险持仓置顶），点击列头切换排序模式；缺数据行渲染 `—` 且 hover 提示「暂无最近分析」
 - [测试] M6 P0-5：`tests/conftest.py` autouse 修剪 `PERSONA_ENABLED` / `PERSONA_DEFAULT_ACCOUNT_ID`，防止开发者本地 `.env` 污染 mock 测试路径；新增 `tests/test_persona_env_isolation.py` 锁死 scrub 行为
 - [改进] M6 P0-3：`PositionSizer.resolve_kelly_inputs` 现在追加 `kelly_sample_status` / `kelly_sample_count` / `kelly_reason` / `cold_start_position_pct` 四个键；样本数 < 20 时标记 `cold_start`（保守 2% 固定仓位口径），≥ 20 时标记 `data_driven`；`PositionStrategy` / `ReportPositionStrategy` 同步追加 3 个可选字段，旧消费者不受影响

@@ -271,6 +271,32 @@ class PortfolioFutuSyncRequest(BaseModel):
     as_of: Optional[date] = Field(None, description="仅允许当天日期；留空则默认今天")
 
 
+# P0-1 (M6) — correlation / VaR / max-drawdown risk snapshot
+class PortfolioCorrelationItem(BaseModel):
+    symbol_a: str
+    symbol_b: str
+    correlation: float
+    same_sector: bool = False
+
+
+class PortfolioCorrelationRiskResponse(BaseModel):
+    """Combined correlation + VaR + max-drawdown summary for an account.
+
+    Every numeric field is optional so the API stays fail-soft: when the
+    sample window is too short or price data is missing the service
+    returns Nones plus a structured ``alerts`` list rather than 4xx-ing.
+    """
+
+    as_of: str
+    account_id: Optional[int] = None
+    sample_days: int = 0
+    var_95_pct: Optional[float] = None
+    max_drawdown_pct: Optional[float] = None
+    top_correlations: List[PortfolioCorrelationItem] = Field(default_factory=list)
+    alerts: List[str] = Field(default_factory=list)
+    fx_stale: bool = False
+
+
 class PortfolioFutuCashItem(BaseModel):
     currency: str
     cash: float = 0.0
