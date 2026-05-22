@@ -420,6 +420,216 @@ class StockAnalysisPipeline:
         availability = enhanced_context.setdefault("data_source_availability", {})
         availability["sector_sentiment"] = payload
 
+    def _compute_algorithm_signal(
+        self,
+        code: str,
+        stock_name: str,
+        trend_result: Any,
+        history_df: Optional[pd.DataFrame],
+        patterns: List[Any],
+        chan_result: Any,
+        market_sentiment: Any,
+        chip_data: Optional[Dict[str, Any]],
+        enhanced_context: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Run the SignalEngine decision core and return the algorithm_signal dict.
+
+        Step-A extraction (was inline Step 6.5, pipeline.py:1436-1523). Behavior
+        is preserved exactly: this fetches broker_queue / capital_flow /
+        sector_sentiment aggregates (via the existing fail-soft helpers, which
+        also write availability + capital_flow/broker_queue into
+        ``enhanced_context``), builds the SignalContext, runs
+        ``signal_engine.generate_signal``, writes ``enhanced_context
+        ['algorithm_signal']`` and returns the same dict (or None when the engine
+        is absent / fails — fail-soft, degrade to LLM mode).
+
+        Decoupled from where it is called: takes all inputs explicitly so it can
+        run either before or after the agent/normal fork (Step B coexistence).
+        """
+        if self.signal_engine is None:
+            return None
+        try:
+            # detect_market 已在模块顶部 import（:54）；此处不可再 local import，
+            # 否则 Python 会把 detect_market 视为函数局部变量，使更早处（Step 6
+            # 板块情绪 fetch）的同名调用触发 UnboundLocalError 而被静默吞掉
+            # （T-018 板块情绪 prompt 注入曾因此长期失效；P1③ 接线测试暴露）。
+            trend_dict = trend_result.to_dict() if hasattr(trend_result, 'to_dict') else {}
+            # P0-4 — Inject swing_high / resistance into trend_analysis so
+            # SignalEngine._resolve_breakout_price and _resolve_take_profit
+            # have the inputs they need.
+            try:
+                if history_df is not None and not history_df.empty and 'high' in history_df.columns:
+                    swing_high = float(history_df['high'].iloc[-20:].max())
+                    if swing_high > 0:
+                        trend_dict.setdefault('swing_high', swing_high)
+                        trend_dict.setdefault('recent_high', swing_high)
+            except Exception:
+                logger.debug("swing_high 注入失败", exc_info=True)
+            try:
+                resistance_levels = getattr(trend_result, 'resistance_levels', None) or []
+                if resistance_levels:
+                    trend_dict.setdefault('resistance_level', float(min(resistance_levels)))
+            except Exception:
+                logger.debug("resistance_level 注入失败", exc_info=True)
+            # P0 broker queue Phase 4 — fetch broker-queue aggregate and feed it
+            # into the SignalContext (decision core, NOT prompt-only). Fail-soft
+            # inside the helper; HK LV2 only, CN skipped, OpenD down → None. Must
+            # be a SignalContext kwarg so BROKER_INSTITUTIONAL_BUY is not dormant.
+            broker_queue_dict = self._fetch_broker_queue_dict(
+                code, enhanced_context=enhanced_context
+            )
+            # P0-b — fetch capital-flow aggregate ONCE here and feed it into the
+            # SignalContext (decision core, NOT prompt-only). The helper also
+            # attaches the source CapitalFlow object to
+            # enhanced_context['capital_flow'] for LLM explanation, so the later
+            # Step 6.7 must NOT fetch again (avoids double fetch). Fail-soft.
+            capital_flow_dict = self._fetch_capital_flow_dict(
+                code, enhanced_context=enhanced_context
+            )
+            # P1③ — collapse the already-fetched sector_sentiment into a
+            # market-level aggregate and feed it into SignalContext (decision
+            # core, NOT prompt-only). No re-fetch. Fail-soft inside the helper.
+            sector_sentiment_dict = self._build_sector_sentiment_dict(
+                code, enhanced_context=enhanced_context
+            )
+            signal_ctx = SignalContext(
+                code=code,
+                market=detect_market(code),
+                trend_analysis=trend_dict,
+                patterns=patterns,
+                market_sentiment=market_sentiment,
+                chip_data=chip_data,
+                chan_result=chan_result.to_dict() if chan_result and hasattr(chan_result, 'to_dict') else None,
+                broker_queue=broker_queue_dict,
+                capital_flow=capital_flow_dict,
+                sector_sentiment=sector_sentiment_dict,
+            )
+            # Optional: also surface to enhanced_context so the LLM can explain
+            # the structural signal (explanation only — the authoritative wiring
+            # is the SignalContext kwarg above).
+            if broker_queue_dict:
+                enhanced_context['broker_queue'] = broker_queue_dict
+            signal = self.signal_engine.generate_signal(code, signal_ctx)
+            algo_signal = {
+                'direction': signal.direction,
+                'confidence': signal.confidence,
+                'entry_price': signal.entry_price,
+                'stop_loss': signal.stop_loss,
+                'take_profit': signal.take_profit,
+                # P0-4 — propagate decoupled breakout into the alignment payload
+                # so analyzer.align_result_with_algorithm can stamp it into
+                # sniper_points and run validate_levels.
+                'breakout_price': signal.breakout_price,
+                'signal_source': signal.signal_source,
+                'triggered_rules': signal.triggered_rules or [],
+            }
+            enhanced_context['algorithm_signal'] = algo_signal
+            logger.info(
+                "%s(%s) SignalEngine: dir=%s conf=%.2f",
+                stock_name, code, signal.direction, signal.confidence,
+            )
+            return algo_signal
+        except Exception as e:
+            logger.warning("%s(%s) SignalEngine 调用失败，降级到 LLM 模式: %s", stock_name, code, e)
+            return None
+
+    def _compute_position_sizing(
+        self,
+        code: str,
+        stock_name: str,
+        history_df: Optional[pd.DataFrame],
+        current_price: float,
+        enhanced_context: Dict[str, Any],
+    ) -> None:
+        """Compute ATR stop-loss + Kelly position sizing into enhanced_context.
+
+        Step-A extraction (was inline Step 6.6, pipeline.py:1525-1614). Behavior
+        preserved exactly. Writes ``enhanced_context['position_sizing']`` and
+        ``['atr_levels']`` and, when present, tightens
+        ``enhanced_context['algorithm_signal']`` stop_loss/take_profit with the
+        ATR-based level (long only). Fail-soft. ``current_price`` is passed in
+        explicitly (decoupled from enhanced_context) so this can run pre-fork.
+        """
+        if self.position_sizer is None:
+            return
+        try:
+            ps_cfg = self.position_sizer.config
+            # ATR stop loss from daily OHLC data
+            atr_levels: Optional[ATRLevels] = None
+            if history_df is not None and not history_df.empty:
+                required_cols = {"open", "high", "low", "close"}
+                if required_cols.issubset(set(history_df.columns)):
+                    atr_levels = self.position_sizer.calculate_atr_stop_loss(
+                        history_df,
+                        atr_period=getattr(ps_cfg, "atr_period", 14),
+                        atr_multiplier=getattr(ps_cfg, "atr_stop_multiplier", 2.0),
+                    )
+
+            # Kelly position sizing from backtest data
+            from src.services.backtest_service import BacktestService
+            bt_svc = BacktestService(self.db)
+            bt_summary = bt_svc.get_stock_summary(code)
+            kelly_inputs = PositionSizer.resolve_kelly_inputs(
+                bt_summary,
+                default_win_rate=getattr(ps_cfg, "default_win_rate", 0.50),
+                default_avg_win_pct=getattr(ps_cfg, "default_avg_win_pct", 3.0),
+                default_avg_loss_pct=getattr(ps_cfg, "default_avg_loss_pct", 2.0),
+                min_samples=getattr(ps_cfg, "min_samples", 20),
+            )
+
+            sizing = self.position_sizer.calculate_kelly_position(
+                win_rate=kelly_inputs["win_rate"],
+                avg_win_pct=kelly_inputs["avg_win_pct"],
+                avg_loss_pct=kelly_inputs["avg_loss_pct"],
+                current_price=current_price or 100.0,
+                max_risk_per_trade_pct=getattr(ps_cfg, "max_risk_per_trade_pct", 2.0),
+                kelly_fraction=getattr(ps_cfg, "kelly_fraction", 0.5),
+                max_position_pct=getattr(ps_cfg, "max_position_pct", 25.0),
+            )
+
+            enhanced_context["position_sizing"] = {
+                "position_pct": sizing.position_pct,
+                "raw_kelly_pct": sizing.raw_kelly_pct,
+                "kelly_fraction": sizing.kelly_fraction,
+                "risk_per_trade_pct": sizing.risk_per_trade_pct,
+                "max_shares": sizing.max_shares,
+                "kelly_inputs": sizing.inputs,
+                "sample_count": kelly_inputs.get("sample_count", 0),
+                "blend_factor": kelly_inputs.get("blend_factor", 0.0),
+                # P0-3 (M6): cold-start status forwarded for the analyzer/report
+                # layer so it can downgrade to a conservative fixed allocation
+                # when samples are insufficient.
+                "kelly_sample_status": kelly_inputs.get("kelly_sample_status"),
+                "kelly_sample_count": kelly_inputs.get("kelly_sample_count"),
+                "kelly_reason": kelly_inputs.get("kelly_reason"),
+                "cold_start_position_pct": kelly_inputs.get("cold_start_position_pct"),
+            }
+
+            if atr_levels is not None:
+                enhanced_context["atr_levels"] = {
+                    "stop_loss": atr_levels.stop_loss,
+                    "take_profit": atr_levels.take_profit,
+                    "atr_value": atr_levels.atr_value,
+                    "atr_multiplier_stop": atr_levels.atr_multiplier_stop,
+                    "atr_multiplier_tp": atr_levels.atr_multiplier_tp,
+                    "swing_low": atr_levels.swing_low,
+                }
+                # Update algorithm_signal stop_loss with ATR-based value
+                algo = enhanced_context.get("algorithm_signal")
+                if algo and isinstance(algo, dict) and algo.get("direction") == "long":
+                    if algo.get("stop_loss") is None or atr_levels.stop_loss < algo["stop_loss"]:
+                        algo["stop_loss"] = atr_levels.stop_loss
+                        algo["take_profit"] = atr_levels.take_profit
+
+            logger.info(
+                "%s(%s) PositionSizer: pos=%.1f%% kelly_raw=%.1f%% atr=%.4s samples=%d",
+                stock_name, code, sizing.position_pct, sizing.raw_kelly_pct,
+                atr_levels.atr_value if atr_levels else "N/A",
+                kelly_inputs.get("sample_count", 0),
+            )
+        except Exception as e:
+            logger.warning("%s(%s) PositionSizer 调用失败: %s", stock_name, code, e)
+
     def _fetch_capital_flow_dict(
         self,
         code: str,
@@ -1434,184 +1644,23 @@ class StockAnalysisPipeline:
                 enhanced_context['detected_patterns'] = patterns
 
             # Step 6.5: 算法信号引擎 (T-017) — 生成 TradeSignal 注入上下文
-            if self.signal_engine is not None:
-                try:
-                    # detect_market 已在模块顶部 import（:54）；此处不可再 local import，
-                    # 否则 Python 会把 detect_market 视为函数局部变量，使更早处（Step 6
-                    # 板块情绪 fetch :1422）的同名调用触发 UnboundLocalError 而被静默吞掉
-                    # （T-018 板块情绪 prompt 注入曾因此长期失效；P1③ 接线测试暴露）。
-                    trend_dict = trend_result.to_dict() if hasattr(trend_result, 'to_dict') else {}
-                    # P0-4 — Inject swing_high / resistance into trend_analysis so
-                    # SignalEngine._resolve_breakout_price and _resolve_take_profit
-                    # have the inputs they need.
-                    try:
-                        if history_df is not None and not history_df.empty and 'high' in history_df.columns:
-                            swing_high = float(history_df['high'].iloc[-20:].max())
-                            if swing_high > 0:
-                                trend_dict.setdefault('swing_high', swing_high)
-                                trend_dict.setdefault('recent_high', swing_high)
-                    except Exception:
-                        logger.debug("swing_high 注入失败", exc_info=True)
-                    try:
-                        resistance_levels = getattr(trend_result, 'resistance_levels', None) or []
-                        if resistance_levels:
-                            trend_dict.setdefault('resistance_level', float(min(resistance_levels)))
-                    except Exception:
-                        logger.debug("resistance_level 注入失败", exc_info=True)
-                    # P0 broker queue Phase 4 — fetch broker-queue aggregate and
-                    # feed it into the SignalContext (decision core, NOT prompt-only).
-                    # Fail-soft inside the helper; HK LV2 only, CN skipped, OpenD
-                    # down → None. Must be passed as a SignalContext kwarg so the
-                    # BROKER_INSTITUTIONAL_BUY rule does not stay dormant.
-                    broker_queue_dict = self._fetch_broker_queue_dict(
-                        code, enhanced_context=enhanced_context
-                    )
-                    # P0-b — fetch capital-flow aggregate ONCE here and feed it
-                    # into the SignalContext (decision core, NOT prompt-only). The
-                    # helper also attaches the source CapitalFlow object to
-                    # enhanced_context['capital_flow'] for LLM explanation, so the
-                    # later Step 6.7 must NOT fetch again (avoids double fetch).
-                    # Fail-soft inside the helper. Must be a SignalContext kwarg so
-                    # the CAPITAL_INFLOW_STRONG / CAPITAL_OUTFLOW rules are not dormant.
-                    capital_flow_dict = self._fetch_capital_flow_dict(
-                        code, enhanced_context=enhanced_context
-                    )
-                    # P1③ — collapse the already-fetched sector_sentiment (Step 6)
-                    # into a market-level aggregate and feed it into SignalContext
-                    # (decision core, NOT prompt-only). No re-fetch. Fail-soft inside
-                    # the helper. Must be a SignalContext kwarg so SECTOR_LEADING /
-                    # SECTOR_ROTATING_OUT are not dormant.
-                    sector_sentiment_dict = self._build_sector_sentiment_dict(
-                        code, enhanced_context=enhanced_context
-                    )
-                    signal_ctx = SignalContext(
-                        code=code,
-                        market=detect_market(code),
-                        trend_analysis=trend_dict,
-                        patterns=patterns,
-                        market_sentiment=market_sentiment,
-                        chip_data=fallback_chip_data,
-                        chan_result=chan_result.to_dict() if chan_result and hasattr(chan_result, 'to_dict') else None,
-                        broker_queue=broker_queue_dict,
-                        capital_flow=capital_flow_dict,
-                        sector_sentiment=sector_sentiment_dict,
-                    )
-                    # Optional: also surface to enhanced_context so the LLM can
-                    # explain the structural signal (explanation only — the
-                    # authoritative wiring is the SignalContext kwarg above).
-                    if broker_queue_dict:
-                        enhanced_context['broker_queue'] = broker_queue_dict
-                    signal = self.signal_engine.generate_signal(code, signal_ctx)
-                    enhanced_context['algorithm_signal'] = {
-                        'direction': signal.direction,
-                        'confidence': signal.confidence,
-                        'entry_price': signal.entry_price,
-                        'stop_loss': signal.stop_loss,
-                        'take_profit': signal.take_profit,
-                        # P0-4 — propagate decoupled breakout into the alignment payload
-                        # so analyzer.align_result_with_algorithm can stamp it into
-                        # sniper_points and run validate_levels.
-                        'breakout_price': signal.breakout_price,
-                        'signal_source': signal.signal_source,
-                        'triggered_rules': signal.triggered_rules or [],
-                    }
-                    logger.info(
-                        "%s(%s) SignalEngine: dir=%s conf=%.2f",
-                        stock_name, code, signal.direction, signal.confidence,
-                    )
-                except Exception as e:
-                    logger.warning("%s(%s) SignalEngine 调用失败，降级到 LLM 模式: %s", stock_name, code, e)
+            # Step-A: 抽成 _compute_algorithm_signal（行为不变）。这样 Agent 路径
+            # 也能在分叉前复用同一份决策核计算（共存方案 L3/Step B）。
+            self._compute_algorithm_signal(
+                code, stock_name, trend_result, history_df, patterns,
+                chan_result, market_sentiment, fallback_chip_data, enhanced_context,
+            )
 
             # Step 6.6: 仓位管理系统 (T-019) — ATR 止损 + 凯利仓位
-            if self.position_sizer is not None:
-                try:
-                    ps_cfg = self.position_sizer.config
-                    # ATR stop loss from daily OHLC data
-                    atr_levels: Optional[ATRLevels] = None
-                    if history_df is not None and not history_df.empty:
-                        required_cols = {"open", "high", "low", "close"}
-                        if required_cols.issubset(set(history_df.columns)):
-                            atr_levels = self.position_sizer.calculate_atr_stop_loss(
-                                history_df,
-                                atr_period=getattr(ps_cfg, "atr_period", 14),
-                                atr_multiplier=getattr(ps_cfg, "atr_stop_multiplier", 2.0),
-                            )
-
-                    # Kelly position sizing from backtest data
-                    from src.services.backtest_service import BacktestService
-                    bt_svc = BacktestService(self.db)
-                    bt_summary = bt_svc.get_stock_summary(code)
-                    kelly_inputs = PositionSizer.resolve_kelly_inputs(
-                        bt_summary,
-                        default_win_rate=getattr(ps_cfg, "default_win_rate", 0.50),
-                        default_avg_win_pct=getattr(ps_cfg, "default_avg_win_pct", 3.0),
-                        default_avg_loss_pct=getattr(ps_cfg, "default_avg_loss_pct", 2.0),
-                        min_samples=getattr(ps_cfg, "min_samples", 20),
-                    )
-                    current_price = enhanced_context.get("current_price") or 0
-                    if current_price == 0:
-                        realtime = enhanced_context.get("realtime", {})
-                        current_price = float(realtime.get("price", 0)) if isinstance(realtime, dict) else 0
-
-                    sizing = self.position_sizer.calculate_kelly_position(
-                        win_rate=kelly_inputs["win_rate"],
-                        avg_win_pct=kelly_inputs["avg_win_pct"],
-                        avg_loss_pct=kelly_inputs["avg_loss_pct"],
-                        current_price=current_price or 100.0,
-                        max_risk_per_trade_pct=getattr(ps_cfg, "max_risk_per_trade_pct", 2.0),
-                        kelly_fraction=getattr(ps_cfg, "kelly_fraction", 0.5),
-                        max_position_pct=getattr(ps_cfg, "max_position_pct", 25.0),
-                    )
-
-                    enhanced_context["position_sizing"] = {
-                        "position_pct": sizing.position_pct,
-                        "raw_kelly_pct": sizing.raw_kelly_pct,
-                        "kelly_fraction": sizing.kelly_fraction,
-                        "risk_per_trade_pct": sizing.risk_per_trade_pct,
-                        "max_shares": sizing.max_shares,
-                        "kelly_inputs": sizing.inputs,
-                        "sample_count": kelly_inputs.get("sample_count", 0),
-                        "blend_factor": kelly_inputs.get("blend_factor", 0.0),
-                        # P0-3 (M6): cold-start status forwarded for the
-                        # analyzer/report layer so it can downgrade to a
-                        # conservative fixed allocation when samples are
-                        # insufficient.
-                        "kelly_sample_status": kelly_inputs.get(
-                            "kelly_sample_status"
-                        ),
-                        "kelly_sample_count": kelly_inputs.get(
-                            "kelly_sample_count"
-                        ),
-                        "kelly_reason": kelly_inputs.get("kelly_reason"),
-                        "cold_start_position_pct": kelly_inputs.get(
-                            "cold_start_position_pct"
-                        ),
-                    }
-
-                    if atr_levels is not None:
-                        enhanced_context["atr_levels"] = {
-                            "stop_loss": atr_levels.stop_loss,
-                            "take_profit": atr_levels.take_profit,
-                            "atr_value": atr_levels.atr_value,
-                            "atr_multiplier_stop": atr_levels.atr_multiplier_stop,
-                            "atr_multiplier_tp": atr_levels.atr_multiplier_tp,
-                            "swing_low": atr_levels.swing_low,
-                        }
-                        # Update algorithm_signal stop_loss with ATR-based value
-                        algo = enhanced_context.get("algorithm_signal")
-                        if algo and isinstance(algo, dict) and algo.get("direction") == "long":
-                            if algo.get("stop_loss") is None or atr_levels.stop_loss < algo["stop_loss"]:
-                                algo["stop_loss"] = atr_levels.stop_loss
-                                algo["take_profit"] = atr_levels.take_profit
-
-                    logger.info(
-                        "%s(%s) PositionSizer: pos=%.1f%% kelly_raw=%.1f%% atr=%.4s samples=%d",
-                        stock_name, code, sizing.position_pct, sizing.raw_kelly_pct,
-                        atr_levels.atr_value if atr_levels else "N/A",
-                        kelly_inputs.get("sample_count", 0),
-                    )
-                except Exception as e:
-                    logger.warning("%s(%s) PositionSizer 调用失败: %s", stock_name, code, e)
+            # Step-A: 抽成 _compute_position_sizing（行为不变）。current_price 口径
+            # 与原内联完全一致（enhanced_context['current_price'] → realtime.price）。
+            _cp = enhanced_context.get("current_price") or 0
+            if _cp == 0:
+                _rt = enhanced_context.get("realtime", {})
+                _cp = float(_rt.get("price", 0)) if isinstance(_rt, dict) else 0
+            self._compute_position_sizing(
+                code, stock_name, history_df, _cp, enhanced_context,
+            )
 
             # Step 6.7: 板块轮动数据 (T-020)
             # NOTE: 个股 capital_flow 已在上方 SignalContext 构造前由
