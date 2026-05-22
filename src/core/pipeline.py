@@ -405,6 +405,100 @@ class StockAnalysisPipeline:
         availability = enhanced_context.setdefault("data_source_availability", {})
         availability["capital_flow"] = payload
 
+    def _fetch_weekly_df(
+        self,
+        code: str,
+        enhanced_context: Optional[Dict[str, Any]] = None,
+    ) -> Optional[pd.DataFrame]:
+        """Fetch + resample an independent daily range into weekly bars (P0-c).
+
+        ``_analyze_weekly_confirm`` 要求 weekly_df ≥ 20 周才不走「数据不可用」。
+        Step 3 现成的 ``history_df`` 只有 89 天日线（≈12 周 < 20 周阈值），所以这里
+        **单独拉一段 ≥200 天日线**专供 resample，不复用 history_df，再聚合成周线
+        （``W-FRI``）传给 ``trend_analyzer.analyze(weekly_df=...)``（非 US 分支）。
+
+        不可变：resample 产出新 df，不修改任何入参。
+        Fail-soft：db 失败 / 数据不足（resample 后 < 20 周）→ ``None``，降级不阻断
+        主分析流程（AGENTS.md §7 降级不阻断）。
+
+        可用性写入 ``enhanced_context['data_source_availability']['weekly_confirm']``
+        （append-only），供阶段化监测，不只是 log。
+
+        Args:
+            code: 股票代码（cn/hk/us 皆可；US 分支不调用本 helper）。
+            enhanced_context: 可选分析上下文 dict；提供时写入可用性监测子块。
+
+        Returns:
+            周线 DataFrame（含 date/open/high/low/close/volume 列、≥20 行）；
+            数据不足或异常时返回 ``None``。
+        """
+        try:
+            from src.services.history_loader import get_frozen_target_date
+            _mkt = get_market_for_stock(normalize_stock_code(code))
+            frozen = get_frozen_target_date()
+            end_date = frozen if frozen else get_market_now(_mkt).date()
+            # 独立调用：~200 自然日 ≈ 28 周，远超 _analyze_weekly_confirm 的 20 周阈值。
+            start_date = end_date - timedelta(days=200)
+            bars = self.db.get_data_range(code, start_date, end_date)
+            if not bars:
+                self._record_weekly_availability(enhanced_context, None)
+                return None
+
+            df = pd.DataFrame([bar.to_dict() for bar in bars])
+            if df.empty or 'close' not in df.columns or 'date' not in df.columns:
+                self._record_weekly_availability(enhanced_context, None)
+                return None
+
+            df['date'] = pd.to_datetime(df['date'])
+            df = df.set_index('date').sort_index()
+            # W-FRI: 周锚定到周五收盘；dropna 丢掉聚合不出整周的残缺行。
+            weekly = (
+                df.resample('W-FRI')
+                .agg({
+                    'open': 'first',
+                    'high': 'max',
+                    'low': 'min',
+                    'close': 'last',
+                    'volume': 'sum',
+                })
+                .dropna()
+            )
+            weekly = weekly.reset_index()
+            # 注：保留全部周（含当周可能未收盘的最后一根）；analyzer 用 iloc[-1]，
+            # 当周未收盘可能略有偏差，但保留全部周有助于满足 ≥20 周阈值。
+            if len(weekly) < 20:
+                logger.info(
+                    "[weekly_confirm] %s weeks=%d < 20，周线降级 None", code, len(weekly)
+                )
+                self._record_weekly_availability(enhanced_context, None)
+                return None
+
+            logger.info("[weekly_confirm] %s available weeks=%d", code, len(weekly))
+            self._record_weekly_availability(enhanced_context, weekly)
+            return weekly
+        except Exception as e:
+            logger.warning("[weekly_confirm] %s fail-soft: %s", code, e)
+            self._record_weekly_availability(enhanced_context, None)
+            return None
+
+    @staticmethod
+    def _record_weekly_availability(
+        enhanced_context: Optional[Dict[str, Any]],
+        weekly: Optional[Any],
+    ) -> None:
+        """Append weekly_confirm availability into the monitoring sub-block.
+
+        Append-only: never clobbers existing ``enhanced_context`` keys nor the
+        ``data_source_availability`` block. No-op when ``enhanced_context`` is None.
+        ``weeks`` is the resampled weekly-bar count (0 when unavailable).
+        """
+        if enhanced_context is None:
+            return
+        weeks = len(weekly) if weekly is not None else 0
+        payload: Dict[str, Any] = {"available": weeks >= 20, "weeks": weeks}
+        availability = enhanced_context.setdefault("data_source_availability", {})
+        availability["weekly_confirm"] = payload
+
     def _emit_progress(self, progress: int, message: str) -> None:
         """Best-effort bridge from pipeline stages to task SSE progress."""
         callback = getattr(self, "progress_callback", None)
@@ -970,6 +1064,7 @@ class StockAnalysisPipeline:
             trend_result: Optional[TrendAnalysisResult] = None
             historical_bars = []
             history_df: Optional[pd.DataFrame] = None
+            weekly_df: Optional[pd.DataFrame] = None  # P0-c: 周线确认输入（resample）
             try:
                 from src.services.history_loader import get_frozen_target_date
                 _mkt = get_market_for_stock(normalize_stock_code(code))
@@ -990,7 +1085,14 @@ class StockAnalysisPipeline:
                             f"信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}"
                         )
                     else:
-                        trend_result = self.trend_analyzer.analyze(history_df, code)
+                        # P0-c: 单独拉 ≥200 天日线 resample 成周线，传入 analyze 做
+                        # 多 timeframe 确认（非 US 分支）。US 分支走 USMomentumAnalyzer
+                        # 无 weekly，保持不动。fail-soft：weekly_df 不足/失败 → None，
+                        # analyzer 内部降级为「数据不可用」，主流程不中断。
+                        weekly_df = self._fetch_weekly_df(code)
+                        trend_result = self.trend_analyzer.analyze(
+                            history_df, code, weekly_df=weekly_df
+                        )
                         logger.info(f"{stock_name}({code}) 趋势分析: {trend_result.trend_status.value}, "
                                   f"买入信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}")
             except Exception as e:
@@ -1175,6 +1277,9 @@ class StockAnalysisPipeline:
                 stock_name,  # 传入股票名称
                 fundamental_context,
             )
+
+            # P0-c: 周线确认可用性进监测块（append-only；enhanced_context 此时已就绪）。
+            self._record_weekly_availability(enhanced_context, weekly_df)
 
             if news_from_cache:
                 enhanced_context['news_from_cache'] = True

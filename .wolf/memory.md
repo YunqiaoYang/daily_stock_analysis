@@ -793,3 +793,29 @@
 - 数据源是 akshare/yfinance(非富途)。CapitalFlow dataclass 本就 frozen+Optional+is_available, 比 broker 省事。
 - 验证: 全离线套件 59 failed/2412 passed, 对比基线 59/2315 = 零回归, 累计 +97 测试。新增 pre-existing 失败: nacl 缺失(discord)、query_source 属性(pipeline notify 测试)——均与本改动无关。
 - 待 commit on feature branch。
+| 08:55 | Session end: 50 writes across 24 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 37 reads | ~190881 tok |
+| 08:55 | Session end: 50 writes across 24 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 37 reads | ~190881 tok |
+| 09:31 | Created tests/test_stock_analyzer_weekly.py | — | ~1536 |
+| 09:31 | Created tests/test_weekly_confirm_signal_rule.py | — | ~1241 |
+| 09:32 | Created tests/test_pipeline_weekly_confirm_wiring.py | — | ~2196 |
+| 09:32 | Edited src/stock_analyzer.py | 4→5 lines | ~76 |
+| 09:32 | Edited src/stock_analyzer.py | 4→5 lines | ~80 |
+| 09:33 | Edited src/stock_analyzer.py | expanded (+12 lines) | ~260 |
+| 09:33 | Edited src/services/signal_engine.py | modified _rule_adx_strong() | ~180 |
+| 09:33 | Edited src/services/signal_engine.py | 4→8 lines | ~125 |
+| 09:33 | Edited src/core/pipeline.py | modified _fetch_weekly_df() | ~1181 |
+| 09:34 | Edited src/core/pipeline.py | 5→6 lines | ~87 |
+| 09:34 | Edited src/core/pipeline.py | expanded (+7 lines) | ~244 |
+| 09:34 | Edited src/core/pipeline.py | 6→9 lines | ~85 |
+| 09:34 | Edited strategies/analysis_config.yaml | 4→8 lines | ~80 |
+| 09:34 | Edited strategies/analysis_config.yaml | 8→12 lines | ~100 |
+| 09:35 | Edited tests/test_market_profile.py | modified _ctx_weekly_confirmed() | ~582 |
+| 09:38 | Edited docs/CHANGELOG.md | 2→3 lines | ~151 |
+| 09:41 | Session end: 66 writes across 28 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 42 reads | ~254247 tok |
+
+## 2026-05-22 — P0-c 周线确认接通决策核（同分支 feat/p0-broker-queue-decision-core）
+- pipeline _fetch_weekly_df: 独立拉 ~200 天日线(不复用 89 天 history_df, 因周线需 ≥20 周而 89 天只 ~12 周) resample W-FRI, fail-soft, data_source_availability.weekly_confirm 监测。非 US 分支传 weekly_df 给 trend_analyzer.analyze; US 不动。
+- 进决策核: WEEKLY_TREND_CONFIRMED 规则(trend 类 0.4, CN 0.5), 读 ta dict weekly_trend_confirmed, 复用 trend_analysis 注入链(无需改 SignalContext/pipeline 注入点)。
+- 修 3 既有技术债(append-only): weekly_trend_signal 补 dataclass 字段+to_dict; _analyze_weekly_confirm copy 入参防 mutate; enable_weekly_confirm 空开关补齐生效。
+- 验证: 全离线套件 59 failed/2444 passed, 基线 59/2315 = 零回归, 累计 +129 测试。bias 3 失败已 stash 验证为 pre-existing(干净树同样 3 failed)。
+- 三个 P0 全部完成(broker queue + capital flow + weekly confirm), 待 commit。

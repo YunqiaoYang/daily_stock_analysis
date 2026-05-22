@@ -207,6 +207,10 @@ signal_engine:
     ADX_TREND_STRONG:
       weight: -0.15          # was +0.4; replay E=-0.61 → sign-flip
       enabled: true
+    # — trend (P0-c weekly confirm) —
+    WEEKLY_TREND_CONFIRMED:
+      weight: 0.4            # 周线多头确认；默认权威权重，分市场可在 market_profile 覆盖
+      enabled: true
     ADX_CHOPPY:
       enabled: true          # 无独立权重，作为修正器
     OBV_BULLISH_DIVERGENCE:
@@ -302,6 +306,10 @@ signal_engine:
           enabled: true
         CAPITAL_OUTFLOW:
           weight: -0.5
+          enabled: true
+        # P0-c 周线确认：A 股政策市，趋势延续性较强 → 适度调高（全市场 resample 不分市场）
+        WEEKLY_TREND_CONFIRMED:
+          weight: 0.5
           enabled: true
     us:
       long_threshold: 1.0   # 动量市可堆叠较多正贡献，门槛适度下调

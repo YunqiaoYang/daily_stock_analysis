@@ -244,6 +244,10 @@ class SignalEngine:
             SignalRule("ADX_TREND_STRONG", "trend",
                        _rule_adx_strong, 0.4,
                        "ADX > 25 且 +DI > -DI，强趋势"),
+            # ── trend (P0-c weekly confirm) ───────────────────────
+            SignalRule("WEEKLY_TREND_CONFIRMED", "trend",
+                       _rule_weekly_trend_confirmed, 0.4,
+                       "周线多头确认"),
             # ── momentum ──────────────────────────────────────────
             SignalRule("OBV_BULLISH_DIVERGENCE", "momentum",
                        _rule_obv_bullish, 0.6,
@@ -572,6 +576,16 @@ def _rule_adx_strong(ta: dict, ctx: SignalContext) -> bool:
     plus_di = _to_float(_get_nested(ta, "plus_di"))
     minus_di = _to_float(_get_nested(ta, "minus_di"))
     return adx > 25 and plus_di > minus_di
+
+
+def _rule_weekly_trend_confirmed(ta: dict, ctx: SignalContext) -> bool:
+    """周线多头确认 → 看多信号（trend 类，P0-c）.
+
+    复用 trend_dict 注入链：周线字段经 TrendAnalysisResult.to_dict() →
+    trend_analysis dict 到位，规则直接从 ta 读 ``weekly_trend_confirmed``，
+    无需新 SignalContext 字段。降级不阻断：缺失/False/None 时安全返回 False。
+    """
+    return bool(_get_nested(ta, "weekly_trend_confirmed", default=False))
 
 
 def _rule_adx_choppy(ta: dict, ctx: SignalContext) -> bool:

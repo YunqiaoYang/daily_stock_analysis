@@ -209,6 +209,7 @@ class TrendAnalysisResult:
     weekly_trend_confirmed: bool = False  # 周线趋势是否确认
     weekly_trend_status: TrendStatus = TrendStatus.CONSOLIDATION  # 周线趋势
     weekly_trend_strength: float = 0.0   # 周线趋势强度
+    weekly_trend_signal: str = ""        # 周线确认信号描述（P0-c: 补 dataclass field 声明）
 
     # 板块相关性
     sector_correlation: float = 0.0   # 相对板块强弱 (-100 ~ +100)
@@ -291,6 +292,7 @@ class TrendAnalysisResult:
             'weekly_trend_confirmed': self.weekly_trend_confirmed,
             'weekly_trend_status': self.weekly_trend_status.value,
             'weekly_trend_strength': self.weekly_trend_strength,
+            'weekly_trend_signal': self.weekly_trend_signal,
             # 板块相关性
             'sector_correlation': self.sector_correlation,
             'sector_name': self.sector_name,
@@ -1223,12 +1225,24 @@ class StockTrendAnalyzer:
         分析周线趋势确认
 
         只有在周线趋势向好的情况下，日线买入信号才更可靠
+
+        P0-c 技术债修复：
+        - (c) ``enable_weekly_confirm`` 空开关补齐：禁用时直接跳过评分。
+        - (b) 不可变：入口 ``copy()`` 防 mutate 调用方传入的 weekly_df。
         """
+        # 技术债 (c): enable_weekly_confirm 此前是空开关（load 但不检查）。
+        if not self.config.enable_weekly_confirm:
+            result.weekly_trend_confirmed = False
+            result.weekly_trend_signal = "周线确认已禁用"
+            return
+
         if weekly_df is None or len(weekly_df) < 20:
             result.weekly_trend_confirmed = False
             result.weekly_trend_signal = "周线数据不可用"
             return
 
+        # 技术债 (b): 防 mutate 入参 — 在副本上计算周线均线（不可变原则）。
+        weekly_df = weekly_df.copy()
         # 计算周线均线
         weekly_df['MA5'] = weekly_df['close'].rolling(window=5).mean()
         weekly_df['MA10'] = weekly_df['close'].rolling(window=10).mean()

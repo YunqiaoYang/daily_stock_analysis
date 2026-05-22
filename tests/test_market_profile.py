@@ -423,6 +423,55 @@ class CapitalFlowMarketOverrideTest(unittest.TestCase):
         self.assertLess(outflow.weight, 0, "CAPITAL_OUTFLOW must carry a negative weight")
 
 
+def _ctx_weekly_confirmed(market: str) -> SignalContext:
+    """SignalContext where only WEEKLY_TREND_CONFIRMED fires (single-rule deterministic)."""
+    return SignalContext(
+        code="600519",
+        market=market,
+        trend_analysis={"weekly_trend_confirmed": True},
+    )
+
+
+class WeeklyTrendMarketOverrideTest(unittest.TestCase):
+    """P0-c — per-market rule_override for WEEKLY_TREND_CONFIRMED.
+
+    周线 resample 不分市场（全市场适用），但 A 股政策市趋势延续性较强，CN 覆盖到
+    0.5（高于 0.4 默认）；us/hk 继承默认 0.4。
+    """
+
+    _RULE = "WEEKLY_TREND_CONFIRMED"
+
+    def test_cn_override_drives_long(self):
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 1.5
+        cfg.market_profiles = {
+            "cn": MarketProfileConfig(
+                rule_overrides={
+                    self._RULE: SignalEngineRuleConfig(weight=0.5, enabled=True),
+                },
+                long_threshold=0.3,  # below CN weight 0.5 → long
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        signal = engine.generate_signal("600519", _ctx_weekly_confirmed("cn"))
+        names = {r["name"] for r in (signal.triggered_rules or [])}
+        self.assertIn(self._RULE, names, "CN weekly confirm rule must fire")
+        self.assertEqual(signal.direction, "long")
+
+    def test_live_yaml_cn_override_exceeds_default(self):
+        cfg = load_signal_engine_config()
+        default_rc = cfg.rules.get(self._RULE)
+        self.assertIsNotNone(default_rc, "top-level rules must define WEEKLY_TREND_CONFIRMED")
+        self.assertTrue(default_rc.enabled)
+        self.assertGreater(default_rc.weight, 0)
+
+        cn = cfg.market_profiles["cn"].rule_overrides.get(self._RULE)
+        self.assertIsNotNone(cn, "CN must declare a WEEKLY_TREND_CONFIRMED override")
+        self.assertTrue(cn.enabled)
+        self.assertGreaterEqual(cn.weight, default_rc.weight,
+                                "CN weekly confirm weight must be >= default")
+
+
 class BackwardCompatTest(unittest.TestCase):
     def test_signal_engine_with_no_config(self):
         """Constructing SignalEngine without any config must still work."""
