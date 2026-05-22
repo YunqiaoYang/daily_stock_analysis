@@ -1330,6 +1330,36 @@ class DataFetcherManager:
 
         return None
 
+    def get_broker_queue(self, stock_code: str) -> Optional[Dict[str, Any]]:
+        """
+        获取经纪队列（大行席位分析）——直通 FutuQuoteFetcher。
+
+        仅 FutuQuoteFetcher 提供经纪队列数据；其余数据源不支持。
+        采取 fail-soft 策略：未找到 FutuQuoteFetcher、调用失败或抛异常时
+        统一返回 None，不向上抛出，避免拖垮主分析流程。
+
+        Args:
+            stock_code: 股票代码
+
+        Returns:
+            经纪队列数据 dict（含 'code'/'bid_brokers'/'ask_brokers'），
+            无可用数据源或获取失败时返回 None。
+        """
+        for fetcher in self._get_fetchers_snapshot():
+            if fetcher.name == "FutuQuoteFetcher":
+                try:
+                    return self._call_fetcher_method(
+                        fetcher, 'get_broker_queue', stock_code,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"[经纪队列] {stock_code} FutuQuote 调用失败: {e}"
+                    )
+                    return None
+
+        logger.debug(f"[经纪队列] {stock_code} 未找到 FutuQuoteFetcher，跳过")
+        return None
+
     # Fields worth supplementing from secondary sources when the primary
     # source returns None for them. Ordered by importance.
     _SUPPLEMENT_FIELDS = [

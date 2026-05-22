@@ -244,6 +244,85 @@ class StockAnalysisPipeline:
             logger.warning("CapitalFlowService init failed", exc_info=True)
             return None
 
+    def _fetch_broker_queue_dict(
+        self,
+        code: str,
+        enhanced_context: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch broker-queue aggregate for SignalContext (P0 broker queue Phase 5).
+
+        Builds a ``BrokerQueueService`` over the shared ``fetcher_manager`` and
+        returns its ``as_dict()`` payload when available, else ``None``. Mirrors
+        the capital_flow gating/try-except/source_notes-log template (Step 6.7).
+
+        Phase 5 wiring:
+        - ``enabled`` is read from ``broker_queue.enabled`` in
+          ``strategies/analysis_config.yaml`` (via ``load_broker_queue_config``);
+          defaults to ``True`` when the section / key is absent.
+        - When ``enhanced_context`` is provided, source_notes / availability are
+          surfaced into ``enhanced_context['data_source_availability']
+          ['broker_queue']`` (append-only) so the data-source availability is
+          monitorable, not just logged (AGENTS.md §7 阶段化监测).
+
+        Fail-soft contract: any exception (OpenD down, non-HK market, service
+        error) degrades to ``None`` and never interrupts the main analysis flow.
+        CN codes are skipped at the service layer (BROKER unsupported).
+
+        Args:
+            code: Stock code (cn/hk/us); market is resolved via detect_market.
+            enhanced_context: Optional analysis context dict; when supplied the
+                availability monitoring sub-block is written into it (append-only).
+
+        Returns:
+            Broker-queue aggregate dict (broker_status / imbalance / totals)
+            when available, else ``None``.
+        """
+        try:
+            from src.analysis_config import load_broker_queue_config
+            from src.services.broker_queue_service import BrokerQueueService
+
+            bq_config = load_broker_queue_config()
+            bq_service = BrokerQueueService(
+                fetcher_manager=self.fetcher_manager,
+                enabled=bq_config.enabled,
+            )
+            bq_signal = bq_service.get_broker_queue_signal(code, market=detect_market(code))
+            # Availability monitoring: log source_notes (mirrors capital_flow Step 6.7).
+            logger.info(
+                "[broker_queue] %s available=%s source_notes=%s",
+                code, bq_signal.is_available, bq_signal.source_notes,
+            )
+            self._record_broker_queue_availability(enhanced_context, bq_signal)
+            if bq_signal.is_available:
+                return bq_signal.as_dict()
+            return None
+        except Exception as e:
+            logger.warning("[broker_queue] %s fail-soft: %s", code, e)
+            self._record_broker_queue_availability(enhanced_context, None)
+            return None
+
+    @staticmethod
+    def _record_broker_queue_availability(
+        enhanced_context: Optional[Dict[str, Any]],
+        bq_signal: Optional[Any],
+    ) -> None:
+        """Append broker_queue availability into the monitoring sub-block.
+
+        Append-only: never clobbers existing ``enhanced_context`` keys nor the
+        ``data_source_availability`` block. No-op when ``enhanced_context`` is None.
+        """
+        if enhanced_context is None:
+            return
+        if bq_signal is None:
+            payload: Dict[str, Any] = {"available": False, "source_notes": ("error",)}
+        else:
+            payload = {
+                "available": bool(bq_signal.is_available),
+                "source_notes": tuple(bq_signal.source_notes or ()),
+            }
+        availability = enhanced_context.setdefault("data_source_availability", {})
+        availability["broker_queue"] = payload
+
     def _emit_progress(self, progress: int, message: str) -> None:
         """Best-effort bridge from pipeline stages to task SSE progress."""
         callback = getattr(self, "progress_callback", None)
@@ -1060,6 +1139,14 @@ class StockAnalysisPipeline:
                             trend_dict.setdefault('resistance_level', float(min(resistance_levels)))
                     except Exception:
                         logger.debug("resistance_level 注入失败", exc_info=True)
+                    # P0 broker queue Phase 4 — fetch broker-queue aggregate and
+                    # feed it into the SignalContext (decision core, NOT prompt-only).
+                    # Fail-soft inside the helper; HK LV2 only, CN skipped, OpenD
+                    # down → None. Must be passed as a SignalContext kwarg so the
+                    # BROKER_INSTITUTIONAL_BUY rule does not stay dormant.
+                    broker_queue_dict = self._fetch_broker_queue_dict(
+                        code, enhanced_context=enhanced_context
+                    )
                     signal_ctx = SignalContext(
                         code=code,
                         market=detect_market(code),
@@ -1068,7 +1155,13 @@ class StockAnalysisPipeline:
                         market_sentiment=market_sentiment,
                         chip_data=fallback_chip_data,
                         chan_result=chan_result.to_dict() if chan_result and hasattr(chan_result, 'to_dict') else None,
+                        broker_queue=broker_queue_dict,
                     )
+                    # Optional: also surface to enhanced_context so the LLM can
+                    # explain the structural signal (explanation only — the
+                    # authoritative wiring is the SignalContext kwarg above).
+                    if broker_queue_dict:
+                        enhanced_context['broker_queue'] = broker_queue_dict
                     signal = self.signal_engine.generate_signal(code, signal_ctx)
                     enhanced_context['algorithm_signal'] = {
                         'direction': signal.direction,

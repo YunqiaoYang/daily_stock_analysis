@@ -246,6 +246,10 @@ signal_engine:
     ICHIMOKU_ABOVE_CLOUD:
       weight: 0.3
       enabled: true
+    # — volume (P0 broker queue Phase 5) —
+    BROKER_INSTITUTIONAL_BUY:
+      weight: 0.3            # 经纪队列机构净买入；默认权威权重，分市场在 market_profile 覆盖
+      enabled: true
 
   # ─────────────────────────────────────────────────────────────
   # P3 + Q0.5 — 市场分层规则覆盖
@@ -282,6 +286,9 @@ signal_engine:
         FUND_VALUATION_LOW:
           weight: 0.4
           enabled: true
+        # P0 broker queue Phase 5：富途 BROKER 不支持 CN，显式禁用避免死规则进 scorecard
+        BROKER_INSTITUTIONAL_BUY:
+          enabled: false
     us:
       long_threshold: 1.0   # 动量市可堆叠较多正贡献，门槛适度下调
       rule_overrides:
@@ -321,6 +328,10 @@ signal_engine:
           enabled: true
         CHIP_PROFIT_HIGH:
           weight: 0.2
+          enabled: true
+        # P0 broker queue Phase 5：US 经纪队列为延迟数据 → 决策核降权
+        BROKER_INSTITUTIONAL_BUY:
+          weight: 0.15
           enabled: true
     hk:
       long_threshold: 0.85  # Final tuning post-Q4 sweep: 0.85 给 21 trades / 85.7% win / sharpe 1.22 / max_dd 12.86% — 满足 GOAL.md 北极星 #1 (sharpe ≥ 1.0, max_dd ≤ 25%)。曾用 0.65 (sharpe 0.90)、0.75 (0.89)、0.85+ (1.22)、1.2 (2.79 但 n=14)。Q0 #1 触发率 ≥ 5% 降为 2.3%（21/902）— quality 收益压倒频率代价。
@@ -365,6 +376,10 @@ signal_engine:
         FUND_EARNINGS_BEAT:
           weight: 0.5
           enabled: true
+        # P0 broker queue Phase 5：HK 是唯一 LV2 实时经纪队列源 → 权威权重
+        BROKER_INSTITUTIONAL_BUY:
+          weight: 0.3
+          enabled: true
 
 # ============================================================
 # 仓位管理系统（Position Sizer）-- T-019
@@ -393,3 +408,9 @@ capital_flow:
   north_bound_lookback: 5                # 北向资金回看天数
   main_force_lookback: 5                 # 主力资金回看天数
   sector_rotation: true                  # 是否启用板块轮动分析
+
+# ============================================================
+# 经纪队列（Broker Queue）— P0 broker queue Phase 5
+# ============================================================
+broker_queue:
+  enabled: true                          # 富途经纪队列接入决策核（仅 HK LV2 实时；US 延迟降权；CN 不支持）

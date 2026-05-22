@@ -1,7 +1,7 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-21T23:57:08.428Z
-> Files: 518 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-22T00:32:56.462Z
+> Files: 531 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ../../.claude/projects/-Users-yunqiaoy-Play-daily-stock-analysis/memory/
 
@@ -587,7 +587,7 @@
 - `__init__.py` — -*- coding: utf-8 -*- (~620 tok)
 - `akshare_fetcher.py` — -*- coding: utf-8 -*- (~19517 tok)
 - `baostock_fetcher.py` — -*- coding: utf-8 -*- (~3271 tok)
-- `base.py` — -*- coding: utf-8 -*- (~28240 tok)
+- `base.py` — -*- coding: utf-8 -*- (~28525 tok)
 - `efinance_fetcher.py` — -*- coding: utf-8 -*- (~12758 tok)
 - `fundamental_adapter.py` — -*- coding: utf-8 -*- (~5852 tok)
 - `futu_fetcher.py` — -*- coding: utf-8 -*- (~8757 tok)
@@ -612,7 +612,7 @@
 - `architecture-modernization-roadmap.md` — 前后端工业化升级路线图 (~703 tok)
 - `bot-command_EN.md` — Bot Integration Guide (~2280 tok)
 - `bot-command.md` — 一、整体设计 (~1756 tok)
-- `CHANGELOG.md` — Change log (~24508 tok)
+- `CHANGELOG.md` — Changelog (~24646 tok)
 - `CONTRIBUTING_EN.md` — Contributing Guide (~908 tok)
 - `CONTRIBUTING.md` — 贡献指南 (~478 tok)
 - `data-source-fallback.md` — 数据源 fallback 与异常文案 (~1629 tok)
@@ -627,7 +627,7 @@
 - `FEATURES.md` — 股票智能分析系统 - 功能概览 (~1395 tok)
 - `full-guide_EN.md` — Complete Configuration & Deployment Guide (~13000 tok)
 - `full-guide.md` — 📖 完整配置与部署指南 (~10887 tok)
-- `FUTU_API.md` — 富途 OpenAPI 功能文档 (~1822 tok)
+- `FUTU_API.md` — 富途 OpenAPI 功能文档 (~2065 tok)
 - `FUTU_UPGRADE.md` — 富途 API + 分析策略升级建议 (~2832 tok)
 - `futu-empowerment-analysis.md` — 富途 OpenAPI 全功能探索 + 项目赋能分析 (~3024 tok)
 - `image-extract-prompt.md` — Image Extract Prompt (Vision LLM) (~245 tok)
@@ -666,6 +666,10 @@
 ## docs/docker/
 
 - `zeabur-deployment.md` — Zeabur 部署指南 (~1517 tok)
+
+## docs/plans/
+
+- `p0-broker-queue-decision-core-plan.md` — 实施计划：P0 — 富途经纪队列接通交易决策核 (~1364 tok)
 
 ## docs/reports/
 
@@ -775,3 +779,30 @@
 
 - `data_source.md` — ## 数据源有效性 (~161 tok)
 - `futu_assist.md` — 富途 OpenD 混合数据行情分析指导手册 (~1189 tok)
+
+## src/
+
+- `analysis_config.py` — -*- coding: utf-8 -*- (~7514 tok)
+
+## src/core/
+
+- `pipeline.py` — -*- coding: utf-8 -*- (~42932 tok)
+
+## src/services/
+
+- `broker_queue_service.py` — 经纪队列信号服务 — P0 broker queue Phase 1. (~1726 tok)
+- `signal_engine.py` — 算法信号引擎 — Scorecard 规则模型替代 LLM 交易决策. (~10754 tok)
+
+## strategies/
+
+- `analysis_config.yaml` — 分析器配置文件 (~3856 tok)
+
+## tests/
+
+- `test_broker_queue_config.py` — P0 broker queue Phase 5 — broker_queue config loader 测试. (~693 tok)
+- `test_broker_queue_service.py` — Unit tests for BrokerQueueService — P0 broker queue Phase 1. (~2701 tok)
+- `test_broker_queue_signal_rule.py` — P0 broker queue Phase 3 — SignalContext.broker_queue + BROKER_INSTITUTIONAL_BUY 规则单测. (~1659 tok)
+- `test_data_fetcher_manager_broker_queue.py` — Unit tests for DataFetcherManager.get_broker_queue passthrough. (~900 tok)
+- `test_market_profile.py` — P3 单元测试: 市场分层规则权重 (market_profile). (~4186 tok)
+- `test_pipeline_broker_queue_wiring.py` — P0 broker queue Phase 4 — pipeline → SignalContext 接线测试. (~2922 tok)
+- `test_signal_engine.py` — T-017 SignalEngine 单元测试 — 6 个核心场景. (~5738 tok)

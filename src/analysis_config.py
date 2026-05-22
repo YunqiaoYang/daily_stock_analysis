@@ -799,3 +799,41 @@ def load_capital_flow_config(config_path: Optional[str] = None) -> CapitalFlowCo
     config.sector_rotation = bool(cf.get("sector_rotation", True))
 
     return config
+
+
+# ============================================================
+# 经纪队列（Broker Queue）配置 — P0 broker queue Phase 5
+# ============================================================
+
+@dataclass(frozen=True)
+class BrokerQueueConfig:
+    """经纪队列服务配置.
+
+    仅 HK LV2 为实时权威源；US 延迟（决策核降权）；CN 富途 BROKER 不支持。
+    ``enabled=False`` 时服务层整体门控关闭，跳过 fetcher 调用。
+    """
+    enabled: bool = True
+
+
+def load_broker_queue_config(config_path: Optional[str] = None) -> BrokerQueueConfig:
+    """从 YAML 加载 BrokerQueue 配置.
+
+    缺 ``broker_queue`` 段或读取失败时回落到默认（``enabled=True``），
+    保持「不配置也可运行」语义。
+    """
+    if config_path is None:
+        base_path = Path(__file__).parent.parent
+        config_path = base_path / "strategies" / "analysis_config.yaml"
+
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        logger.warning("无法加载 BrokerQueue 配置: %s", config_path, exc_info=True)
+        return BrokerQueueConfig()
+
+    bq = data.get("broker_queue")
+    if not bq:
+        return BrokerQueueConfig()
+
+    return BrokerQueueConfig(enabled=bool(bq.get("enabled", True)))

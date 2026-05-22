@@ -61,7 +61,8 @@ def _make_sentiment(temperature="neutral"):
     return SimpleNamespace(temperature=temperature)
 
 
-def _ctx(market="cn", ta=None, patterns=None, sentiment=None, chip=None):
+def _ctx(market="cn", ta=None, patterns=None, sentiment=None, chip=None,
+         broker_queue=None):
     return SignalContext(
         code="600519",
         market=market,
@@ -69,6 +70,7 @@ def _ctx(market="cn", ta=None, patterns=None, sentiment=None, chip=None):
         patterns=patterns or [],
         market_sentiment=sentiment,
         chip_data=chip,
+        broker_queue=broker_queue,
     )
 
 

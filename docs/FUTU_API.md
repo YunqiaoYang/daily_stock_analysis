@@ -113,6 +113,14 @@ pip install futu-api
 - 买入/卖出经纪商排名
 - 资金净流入/流出趋势
 
+**已接入决策核（P0）**：经纪队列不再是孤立数据，已通过 `BrokerQueueService` → `SignalContext.broker_queue` → `SignalEngine.BROKER_INSTITUTIONAL_BUY` 规则进入算法交易信号。
+
+- **聚合口径**：富途 BROKER 接口仅返回经纪商**席位明细**（`bid_brokers` / `ask_brokers`），**不返回成交量**。因此 `bid_qty_total` / `ask_qty_total` 按**席位数 / 挂单笔数**聚合，失衡度 `imbalance = (bid - ask) / (bid + ask)`。
+- **失衡阈值**（与 `stock_analyzer` 一致）：`> 0.3` 机构买入 / `< -0.3` 机构卖出 / `±0.1` 偏强偏弱 / 其余中性。规则在 `imbalance > 0.3` 或 `broker_status == INSTITUTIONAL_BUY` 时贡献 volume 类看多权重。
+- **分市场可用性**：HK（LV2 实时，权威，权重 0.3）/ US（延迟 15min，降权 0.15）/ CN（富途 BROKER 不支持，规则禁用）。市场门控由 `BrokerQueueService` 按 `detect_market` 自动处理。
+- **配置开关**：`strategies/analysis_config.yaml` 的 `broker_queue.enabled`（默认 true）+ `signal_engine.market_profile.<hk|us|cn>.rule_overrides.BROKER_INSTITUTIONAL_BUY`。
+- **降级不阻断**：OpenD 未启动 / 未授权 LV2 / 非 HK 市场 / 服务异常时，`BrokerQueueService` fail-soft 返回空信号，主分析流程不中断；可用率与原因记录在 `enhanced_context.data_source_availability.broker_queue`（`available` / `source_notes`）。
+
 #### 1.4 股票基本信息
 
 | 接口 | 说明 |

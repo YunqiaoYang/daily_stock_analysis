@@ -190,6 +190,124 @@ class PerMarketLongThresholdTest(unittest.TestCase):
         self.assertEqual(cn_signal.direction, "long")
 
 
+def _ctx_broker_institutional_buy(market: str) -> SignalContext:
+    """SignalContext where only BROKER_INSTITUTIONAL_BUY fires.
+
+    imbalance 0.6 > 0.3 → INSTITUTIONAL_BUY; no trend_analysis so no other
+    rule can fire — deterministic single-rule context.
+    """
+    return SignalContext(
+        code="hk00700",
+        market=market,
+        broker_queue={"broker_status": "INSTITUTIONAL_BUY", "imbalance": 0.6},
+    )
+
+
+class BrokerInstitutionalBuyMarketOverrideTest(unittest.TestCase):
+    """Phase 5 — per-market rule_overrides for BROKER_INSTITUTIONAL_BUY.
+
+    HK is the only LV2 real-time / authoritative source (weight 0.3); US is
+    delayed → de-weighted (0.15); CN does not support BROKER → disabled so the
+    rule never becomes a dead rule in the scorecard.
+    """
+
+    _RULE = "BROKER_INSTITUTIONAL_BUY"
+
+    def test_hk_override_fires_and_drives_long(self):
+        """HK: weight 0.3 enabled. With a loose HK threshold the rule fires long."""
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 1.5
+        cfg.market_profiles = {
+            "hk": MarketProfileConfig(
+                rule_overrides={
+                    self._RULE: SignalEngineRuleConfig(weight=0.3, enabled=True),
+                },
+                long_threshold=0.2,  # below HK weight 0.3 → long
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        signal = engine.generate_signal("hk00700", _ctx_broker_institutional_buy("hk"))
+        names = {r["name"] for r in (signal.triggered_rules or [])}
+        self.assertIn(self._RULE, names, "HK broker rule must fire")
+        self.assertEqual(signal.direction, "long",
+                         "HK weight 0.3 > threshold 0.2 should be long")
+
+    def test_cn_override_disables_rule(self):
+        """CN: enabled=false → rule does not fire even when imbalance qualifies."""
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 0.1  # very loose — only suppression keeps it cash
+        cfg.market_profiles = {
+            "cn": MarketProfileConfig(
+                rule_overrides={
+                    self._RULE: SignalEngineRuleConfig(weight=0.3, enabled=False),
+                },
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        signal = engine.generate_signal("600519", _ctx_broker_institutional_buy("cn"))
+        names = {r["name"] for r in (signal.triggered_rules or [])}
+        self.assertNotIn(self._RULE, names,
+                         "CN broker rule disabled per profile must not fire")
+        self.assertEqual(signal.direction, "cash",
+                         "With the only rule disabled, CN must not go long")
+
+    def test_us_override_is_de_weighted(self):
+        """US: weight 0.15 (delayed) < HK 0.3. Same threshold ⇒ US below, HK above."""
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 1.5
+        shared_threshold = 0.2
+        cfg.market_profiles = {
+            "us": MarketProfileConfig(
+                rule_overrides={
+                    self._RULE: SignalEngineRuleConfig(weight=0.15, enabled=True),
+                },
+                long_threshold=shared_threshold,
+            ),
+            "hk": MarketProfileConfig(
+                rule_overrides={
+                    self._RULE: SignalEngineRuleConfig(weight=0.3, enabled=True),
+                },
+                long_threshold=shared_threshold,
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        us_signal = engine.generate_signal("AAPL", _ctx_broker_institutional_buy("us"))
+        hk_signal = engine.generate_signal("hk00700", _ctx_broker_institutional_buy("hk"))
+        us_names = {r["name"] for r in (us_signal.triggered_rules or [])}
+        self.assertIn(self._RULE, us_names, "US broker rule still fires (enabled)")
+        # US weight 0.15 < 0.2 → cash; HK weight 0.3 > 0.2 → long. De-weighting bites.
+        self.assertEqual(us_signal.direction, "cash",
+                         "US weight 0.15 < threshold 0.2 should stay cash")
+        self.assertEqual(hk_signal.direction, "long",
+                         "HK weight 0.3 > threshold 0.2 should be long")
+
+    def test_live_yaml_broker_overrides_per_market(self):
+        """Live repo YAML — HK 0.3 enabled, US 0.15 enabled, CN disabled."""
+        cfg = load_signal_engine_config()
+        hk = cfg.market_profiles["hk"].rule_overrides.get(self._RULE)
+        us = cfg.market_profiles["us"].rule_overrides.get(self._RULE)
+        cn = cfg.market_profiles["cn"].rule_overrides.get(self._RULE)
+        self.assertIsNotNone(hk, "HK must declare a BROKER_INSTITUTIONAL_BUY override")
+        self.assertIsNotNone(us, "US must declare a BROKER_INSTITUTIONAL_BUY override")
+        self.assertIsNotNone(cn, "CN must declare a BROKER_INSTITUTIONAL_BUY override")
+        self.assertTrue(hk.enabled)
+        self.assertAlmostEqual(hk.weight, 0.3)
+        self.assertTrue(us.enabled)
+        self.assertAlmostEqual(us.weight, 0.15)
+        self.assertFalse(cn.enabled, "CN must disable BROKER_INSTITUTIONAL_BUY")
+        # HK (authoritative LV2) must weight the rule above US (delayed).
+        self.assertGreater(hk.weight, us.weight,
+                           "HK LV2 broker weight must exceed US delayed weight")
+
+    def test_live_yaml_top_level_rule_default(self):
+        """signal_engine.rules must carry the BROKER_INSTITUTIONAL_BUY default."""
+        cfg = load_signal_engine_config()
+        rc = cfg.rules.get(self._RULE)
+        self.assertIsNotNone(rc, "top-level rules must define BROKER_INSTITUTIONAL_BUY")
+        self.assertTrue(rc.enabled)
+        self.assertAlmostEqual(rc.weight, 0.3)
+
+
 class BackwardCompatTest(unittest.TestCase):
     def test_signal_engine_with_no_config(self):
         """Constructing SignalEngine without any config must still work."""

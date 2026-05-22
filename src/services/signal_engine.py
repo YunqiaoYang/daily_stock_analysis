@@ -47,11 +47,12 @@ class SignalContext:
     """SignalEngine 输入上下文 — 所有算法产出的聚合.
 
     P2 字段追加: fundamental_signal / news_signal. 现有字段语义不变。
+    P0 broker queue Phase 3 字段追加: broker_queue（经纪队列聚合 dict）。
     """
 
     __slots__ = ("code", "market", "trend_analysis", "patterns",
                  "market_sentiment", "chip_data", "chan_result",
-                 "fundamental_signal", "news_signal")
+                 "fundamental_signal", "news_signal", "broker_queue")
 
     def __init__(
         self,
@@ -64,6 +65,7 @@ class SignalContext:
         chan_result: Optional[Dict[str, Any]] = None,
         fundamental_signal: Optional[Any] = None,
         news_signal: Optional[Any] = None,
+        broker_queue: Optional[Dict[str, Any]] = None,
     ):
         self.code = code
         self.market = market  # "cn" / "hk" / "us"
@@ -75,6 +77,8 @@ class SignalContext:
         # P2 — 基本面 / 消息面信号；fail-open: 缺失时 None
         self.fundamental_signal = fundamental_signal
         self.news_signal = news_signal
+        # P0 broker queue Phase 3 — 经纪队列聚合 dict；fail-soft: 缺失时空 dict
+        self.broker_queue = broker_queue or {}
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -272,6 +276,10 @@ class SignalEngine:
             SignalRule("CHIP_PROFIT_HIGH", "chip",
                        _rule_chip_high_profit, 0.4,
                        "获利比例 > 80% 且集中度 > 70%"),
+            # ── volume (P0 broker queue Phase 3) ──────────────────
+            SignalRule("BROKER_INSTITUTIONAL_BUY", "volume",
+                       _rule_broker_institutional_buy, 0.3,
+                       "经纪队列机构净买入"),
             # ── fundamental (P2) ──────────────────────────────────
             SignalRule("FUND_VALUATION_LOW", "fundamental",
                        _rule_fund_valuation_low, 0.5,
@@ -727,6 +735,28 @@ def _rule_news_negative_catalyst(ta: dict, ctx: SignalContext) -> bool:
         return float(pol) < -0.5 and float(age) <= 30
     except (TypeError, ValueError):
         return False
+
+
+# ── P0 broker queue Phase 3 — 经纪队列规则 ─────────────────────────────────────
+
+# 机构买入失衡阈值，与 stock_analyzer._analyze_broker_queue / BrokerQueueStatus
+# 及 broker_queue_service._INSTITUTIONAL_THRESHOLD 口径保持一致。
+BROKER_INSTITUTIONAL_IMBALANCE_THRESHOLD = 0.3
+
+
+def _rule_broker_institutional_buy(ta: dict, ctx: SignalContext) -> bool:
+    """经纪队列机构净买入 → 看多信号（volume 类）.
+
+    机构买入判定：broker_status == "INSTITUTIONAL_BUY"，或失衡
+    imbalance > 0.3。降级不阻断：broker_queue 缺失/空/字段缺失时安全返回 False。
+    """
+    bq = ctx.broker_queue or {}
+    status = bq.get("broker_status")
+    imbalance = _to_float(bq.get("imbalance"))
+    return (
+        status == "INSTITUTIONAL_BUY"
+        or imbalance > BROKER_INSTITUTIONAL_IMBALANCE_THRESHOLD
+    )
 
 
 # ── P0-2 — single-source stop-loss reconciliation ────────────────────────────

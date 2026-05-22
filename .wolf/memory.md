@@ -725,3 +725,43 @@
 | 07:56 | Created ../../.claude/projects/-Users-yunqiaoy-Play-daily-stock-analysis/memory/project_futu_empowerment.md | — | ~504 |
 | 07:57 | Edited ../../.claude/projects/-Users-yunqiaoy-Play-daily-stock-analysis/memory/MEMORY.md | 1→2 lines | ~109 |
 | 07:57 | Session end: 3 writes across 3 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md) | 18 reads | ~52558 tok |
+| 08:02 | Session end: 3 writes across 3 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md) | 18 reads | ~52558 tok |
+| 08:08 | Session end: 3 writes across 3 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md) | 22 reads | ~52558 tok |
+| 08:09 | Created docs/plans/p0-broker-queue-decision-core-plan.md | — | ~1455 |
+| 08:12 | Created tests/test_broker_queue_service.py | — | ~2701 |
+| 08:12 | Created tests/test_data_fetcher_manager_broker_queue.py | — | ~900 |
+| 08:12 | Edited data_provider/base.py | modified get_broker_queue() | ~336 |
+| 08:12 | Created src/services/broker_queue_service.py | — | ~1726 |
+| 08:15 | Created tests/test_broker_queue_signal_rule.py | — | ~1659 |
+| 08:16 | Edited src/services/signal_engine.py | modified __init__() | ~410 |
+| 08:16 | Edited src/services/signal_engine.py | modified _rule_news_negative_catalyst() | ~340 |
+| 08:16 | Edited src/services/signal_engine.py | 4→8 lines | ~128 |
+| 08:16 | Edited tests/test_signal_engine.py | modified _ctx() | ~96 |
+| 08:19 | Created tests/test_pipeline_broker_queue_wiring.py | — | ~1634 |
+| 08:20 | Edited tests/test_pipeline_broker_queue_wiring.py | 2→2 lines | ~21 |
+| 08:20 | Edited tests/test_pipeline_broker_queue_wiring.py | 2→2 lines | ~24 |
+| 08:20 | Edited src/core/pipeline.py | modified _fetch_broker_queue_dict() | ~610 |
+| 08:20 | Edited src/core/pipeline.py | expanded (+12 lines) | ~504 |
+| 08:24 | Created tests/test_broker_queue_config.py | — | ~693 |
+| 08:24 | Edited tests/test_market_profile.py | modified _ctx_broker_institutional_buy() | ~1631 |
+| 08:25 | Edited tests/test_pipeline_broker_queue_wiring.py | modified test_disabled_config_skips_fetcher_and_returns_none() | ~1313 |
+| 08:25 | Edited src/analysis_config.py | modified load_broker_queue_config() | ~419 |
+| 08:25 | Edited strategies/analysis_config.yaml | 6→10 lines | ~92 |
+| 08:25 | Edited strategies/analysis_config.yaml | 4→7 lines | ~61 |
+| 08:26 | Edited strategies/analysis_config.yaml | 7→11 lines | ~82 |
+| 08:26 | Edited strategies/analysis_config.yaml | 6→10 lines | ~89 |
+| 08:26 | Edited strategies/analysis_config.yaml | expanded (+6 lines) | ~162 |
+| 08:26 | Edited src/core/pipeline.py | modified _fetch_broker_queue_dict() | ~1047 |
+| 08:26 | Edited src/core/pipeline.py | 1→3 lines | ~45 |
+| 08:32 | Edited docs/CHANGELOG.md | 1→2 lines | ~186 |
+| 08:32 | Edited docs/FUTU_API.md | expanded (+8 lines) | ~276 |
+
+## 2026-05-22 — P0 经纪队列接通决策核（feat/p0-broker-queue-decision-core）
+- 实施 docs/plans/p0-broker-queue-decision-core-plan.md 的 P0，用 6 个 Opus 4.7 subagents 分阶段 TDD。
+- 新增: src/services/broker_queue_service.py (BrokerQueueService + BrokerQueueSignal frozen dataclass, 席位明细聚合, 分市场门控 HK/US/CN, fail-soft)。
+- 改: data_provider/base.py (DataFetcherManager.get_broker_queue 直通); signal_engine.py (SignalContext.broker_queue Optional 槽 + BROKER_INSTITUTIONAL_BUY 规则 volume 类 weight 0.3); pipeline.py (_fetch_broker_queue_dict, 构造前 fetch 进 SignalContext, data_source_availability 监测); analysis_config.py (load_broker_queue_config + BrokerQueueConfig); analysis_config.yaml (broker_queue.enabled + market_profile rule_overrides: HK 0.3/US 0.15/CN disabled)。
+- 关键: 富途 BROKER 只返席位明细不返量, 失衡按席位/笔数计。进决策核非 prompt-only(测试钉死, 避免 fundamental_signal 休眠覆辙)。
+- 验证: broker_queue 全套 111 passed; 全离线套件 59 failed/2374 passed, 对比干净基线 59 failed/2315 passed —— 零回归, +59 新测试。59 个失败均 pre-existing(M6 baseline 2315/59, stash 验证一致)。
+- 注意: 仓库里有个无关的早期 stash (WIP on main, backtest 相关 2026-05-15), 未触碰。
+- 未 commit/push, 待用户确认。
+| 08:34 | Session end: 31 writes across 19 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 32 reads | ~159024 tok |
