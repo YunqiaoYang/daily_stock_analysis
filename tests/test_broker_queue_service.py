@@ -108,6 +108,60 @@ def test_balanced_book_maps_to_neutral():
     assert signal.broker_status == "NEUTRAL"
 
 
+# ── thin-book guard: minimum seat-count gate (审查修复 2) ──────────────────
+
+
+@pytest.mark.unit
+def test_thin_book_below_min_seats_forced_neutral_no_direction():
+    # Arrange: 3 bid vs 1 ask = 4 seats < min → thin book, unreliable imbalance.
+    # Raw imbalance would be (3-1)/4 = 0.5 (> 0.3) and falsely look INSTITUTIONAL_BUY.
+    fetcher = MagicMock()
+    fetcher.get_broker_queue.return_value = _make_raw(bid_count=3, ask_count=1)
+    service = BrokerQueueService(fetcher_manager=fetcher)
+
+    # Act
+    signal = service.get_broker_queue_signal("HK00700", market="hk")
+
+    # Assert: seat totals preserved, but no directional signal emitted.
+    assert signal.bid_qty_total == 3
+    assert signal.ask_qty_total == 1
+    assert signal.broker_status == "NEUTRAL"
+    assert signal.imbalance is None  # neutralized so the engine rule cannot fire
+    # We still received data — just inconclusive — so is_available stays True.
+    assert signal.is_available is True
+
+
+@pytest.mark.unit
+def test_at_or_above_min_seats_emits_direction():
+    # Arrange: 8 bid vs 2 ask = 10 seats ≥ min → reliable enough to classify.
+    fetcher = MagicMock()
+    fetcher.get_broker_queue.return_value = _make_raw(bid_count=8, ask_count=2)
+    service = BrokerQueueService(fetcher_manager=fetcher)
+
+    # Act
+    signal = service.get_broker_queue_signal("HK00700", market="hk")
+
+    # Assert
+    assert signal.imbalance == pytest.approx(0.6)
+    assert signal.broker_status == "INSTITUTIONAL_BUY"
+
+
+@pytest.mark.unit
+def test_min_seats_boundary_six_vs_two_still_thin():
+    # Arrange: 4 vs 2 = 6 seats. The review flagged this exact case as a false
+    # INSTITUTIONAL_BUY trigger (imbalance 0.33 on a single-seat margin).
+    fetcher = MagicMock()
+    fetcher.get_broker_queue.return_value = _make_raw(bid_count=4, ask_count=2)
+    service = BrokerQueueService(fetcher_manager=fetcher)
+
+    # Act
+    signal = service.get_broker_queue_signal("HK00700", market="hk")
+
+    # Assert: 6 < min(8) → still treated as thin → NEUTRAL, no direction.
+    assert signal.broker_status == "NEUTRAL"
+    assert signal.imbalance is None
+
+
 @pytest.mark.unit
 def test_records_missing_pos_field_counts_as_one():
     # Arrange: records without broker_pos still count as one seat each

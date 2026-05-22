@@ -116,36 +116,38 @@ class TestFetchBrokerQueueDict:
 
 
 class TestSignalContextWiring:
-    """证明 broker_queue 真的进了 SignalContext 构造参数。"""
+    """证明 broker_queue 真的进了**生产代码** SignalContext 构造参数。
+
+    反 tautology：旧测试在测试体内自己 ``new SignalContext(broker_queue=...)`` 再
+    断言，删掉 pipeline.py 真实构造点的 ``broker_queue=`` kwarg 也照样绿（mutation
+    testing 已证明）。本测试改为用 ``drive_decision_core`` 真正驱动
+    ``analyze_stock`` 跑到生产构造点（pipeline.py 约 :1387），spy 捕获**生产代码
+    实际传入**的 kwargs；删 ``broker_queue=broker_queue_dict`` 即变红。
+    """
 
     @pytest.mark.unit
-    def test_broker_queue_passed_into_signal_context_kwargs(self):
-        """spy 捕获 SignalContext 构造 kwargs，断言 broker_queue 非 None/非空。"""
-        from src.core import pipeline as pipeline_mod
+    def test_broker_queue_passed_into_signal_context_kwargs(self, decision_core_driver):
+        """驱动真实 analyze_stock：生产代码必须把 broker_queue 传进 SignalContext.
 
-        fm = MagicMock()
-        fm.get_broker_queue.return_value = _hk_institutional_buy_raw()
-        pipe = _pipeline_with_fetcher(fm)
+        Mutation 自验（本地，已恢复）：删掉 pipeline.py
+        ``broker_queue=broker_queue_dict`` 后，``signal_context_kwargs`` 不再含
+        ``broker_queue`` → 本断言失败（红）。
+        """
+        # Arrange + Act: 真实路径（real BrokerQueueService 处理 raw → as_dict）。
+        capture = decision_core_driver(
+            code="hk00700",
+            broker_queue_raw=_hk_institutional_buy_raw(),
+        )
 
-        captured = {}
-        real_ctor = pipeline_mod.SignalContext
-
-        def _spy(*args, **kwargs):
-            captured.update(kwargs)
-            return real_ctor(*args, **kwargs)
-
-        bq_dict = pipe._fetch_broker_queue_dict("hk00700")
-        with patch.object(pipeline_mod, "SignalContext", side_effect=_spy):
-            pipeline_mod.SignalContext(
-                code="hk00700",
-                market="hk",
-                broker_queue=bq_dict,
-            )
-
-        assert "broker_queue" in captured
-        assert captured["broker_queue"] is not None
-        assert captured["broker_queue"].get("broker_status") == "INSTITUTIONAL_BUY"
-        assert "imbalance" in captured["broker_queue"]
+        # Assert: 断言的是**生产代码构造点实际收到的 kwarg**，非测试体手写。
+        kwargs = capture.signal_context_kwargs
+        assert "broker_queue" in kwargs, (
+            "生产代码必须把 broker_queue 作为 SignalContext kwarg 传入"
+            "（删该 kwarg 复现 fundamental_signal 休眠 bug）"
+        )
+        assert kwargs["broker_queue"] is not None
+        assert kwargs["broker_queue"].get("broker_status") == "INSTITUTIONAL_BUY"
+        assert "imbalance" in kwargs["broker_queue"]
 
     @pytest.mark.unit
     def test_signal_context_broker_queue_reaches_engine_rule(self):
@@ -279,6 +281,49 @@ class TestBrokerQueueAvailabilityMonitoring:
 
         assert result is not None
         assert result.get("broker_status") == "INSTITUTIONAL_BUY"
+
+
+class TestBrokerQueueErrorMarkerDistinguishesBugFromOutage:
+    """异常路径（wrapper 内构造 bug 或服务抛出）必须在监测里打 ``error=True``，
+    与「正常无数据/未授权」(error=False) 区分，且带栈 ERROR 日志，避免代码回归
+    被静默降级成「数据不可用」(审查修复 1)。
+    """
+
+    @pytest.mark.unit
+    def test_normal_unavailable_marks_error_false(self):
+        """OpenD 未开（fetcher 返回 None，服务层 fail-soft）→ error False。"""
+        fm = MagicMock()
+        fm.get_broker_queue.return_value = None
+        pipe = _pipeline_with_fetcher(fm)
+
+        enhanced_context: dict = {}
+        pipe._fetch_broker_queue_dict("hk00700", enhanced_context=enhanced_context)
+
+        avail = enhanced_context["data_source_availability"]["broker_queue"]
+        assert avail["available"] is False
+        assert avail.get("error") is False
+
+    @pytest.mark.unit
+    def test_wrapper_exception_marks_error_true_and_logs_stack(self, caplog):
+        """wrapper 内部异常（如配置加载/服务构造 bug）→ error True，ERROR 带栈。"""
+        fm = MagicMock()
+        pipe = _pipeline_with_fetcher(fm)
+
+        enhanced_context: dict = {}
+        with patch(
+            "src.analysis_config.load_broker_queue_config",
+            side_effect=TypeError("programming bug, not an outage"),
+        ):
+            with caplog.at_level(logging.ERROR, logger="src.core.pipeline"):
+                result = pipe._fetch_broker_queue_dict(
+                    "hk00700", enhanced_context=enhanced_context
+                )
+
+        assert result is None
+        avail = enhanced_context["data_source_availability"]["broker_queue"]
+        assert avail["available"] is False
+        assert avail.get("error") is True
+        assert any(r.levelno >= logging.ERROR and r.exc_info for r in caplog.records)
 
 
 if __name__ == "__main__":

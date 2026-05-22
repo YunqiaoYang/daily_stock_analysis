@@ -887,6 +887,40 @@
         "apps/dsa-web/src/utils/__tests__/llmFailure.test.ts"
       ],
       "verification": "pytest test_llm_failure 9/9 (含 MRAM-shape 反例 + padded placeholder 正例 2 new)；web vitest llmFailure 8/8；真实重跑 main.py --stocks SNDK,MU,MRAM 验证：0 fail-loud banner, 3/3 一句话决策实质内容，3/3 作战计划完整渲染，突破买点/止损位/目标位全部独立不冲突。"
+    },
+    {
+      "id": "bug-053",
+      "timestamp": "2026-05-22T02:01:35.833827Z",
+      "error_message": "pipeline _fetch_* helpers swallowed programming errors (AttributeError/TypeError/KeyError) as silent 'data unavailable', no stack, indistinguishable from OpenD outage",
+      "file": "src/core/pipeline.py",
+      "root_cause": "bare 'except Exception' wrapped whole helper body incl. pure logic; logged at warning without exc_info; availability block had no bug-vs-outage marker",
+      "fix": "exception path now logs logger.error(..., exc_info=True) and records {'error': True} in data_source_availability; normal unavailable stays error=False",
+      "tags": [
+        "fail-soft",
+        "observability",
+        "exception-handling",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-22T02:01:35.833827Z"
+    },
+    {
+      "id": "bug-054",
+      "timestamp": "2026-05-22T02:01:35.833827Z",
+      "error_message": "broker queue imbalance threshold falsely claimed volume-calibrated parity; thin book (4 vs 2 seats = 0.33) falsely triggered INSTITUTIONAL_BUY",
+      "file": "src/services/broker_queue_service.py",
+      "root_cause": "Futu BROKER returns seat detail only (no volume); 0.3 threshold is seat-count proxy not volume-calibrated; no minimum-seats guard for thin books",
+      "fix": "renamed constant to _SEAT_IMBALANCE_INSTITUTIONAL_THRESHOLD, corrected docstrings, single-source import in signal_engine, added _MIN_SEATS_FOR_SIGNAL=8 forcing NEUTRAL/imbalance=None below threshold",
+      "tags": [
+        "signal-engine",
+        "threshold-calibration",
+        "broker-queue",
+        "py"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-22T02:01:35.833827Z"
     }
   ]
 }

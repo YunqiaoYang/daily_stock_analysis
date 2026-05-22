@@ -157,9 +157,14 @@ KDJ / Bollinger / OBV / ATR 自适应阈值 / 配置化权重 **全部已用标�
 - **字段追加不删改**：新 `SignalContext` 槽位/Schema 字段一律 `Optional=None`。
 - **算法权威**：新规则产出算法信号，经 `align_result_with_algorithm` 守门；LLM 只能 `llm_override`，买点偏离 >±3% 必须写 override。
 - **凯利口径**：账户净值只改 `capital`，不动 avg-win/loss/win-rate；样本不足用冷启动平滑。
-- **阶段化监测**：新规则需记录可用率/命中率（参照 `source_notes` 模式 `capital_flow_service.py:39`）；样本不足不得宣称显著改善。
+- **阶段化监测**：新规则需记录可用率/命中率（参照 `source_notes` 模式 `capital_flow_service.py:39`）；样本不足不得宣称显著改善。监测块（`data_source_availability.*`）携带 `error` 标记区分「代码 bug 异常」(`error=True`) 与「数据缺失/未授权」(`error=False`)，异常路径走 `logger.error(..., exc_info=True)` 带栈日志。
 - **配置入口**：非敏感开关进 `analysis_config.yaml`（需新增缺失的 `pattern_detection` / `extended_indicators` 段，§7 已点名）；`.env` 仅放 OpenD host/port/key。
 - **prompt 变更审查**：若动 `SYSTEM_PROMPT`，PR 附前后 diff。
+
+### 已知偏置与口径限制（落地后需持续校准）
+
+- **经纪队列失衡是「席位数 proxy」而非成交量**：富途 BROKER 接口仅返席位明细不返成交量，`BrokerQueueService` 的 `imbalance` 按席位/挂单笔数计。`_SEAT_IMBALANCE_INSTITUTIONAL_THRESHOLD=0.3` 是**保守经验值、非成交量校准**，与 `stock_analyzer` 的成交量失衡阈值口径**不同**，待实盘席位数据回测后再校准。薄盘保护：买卖席位合计 < `_MIN_SEATS_FOR_SIGNAL=8` 时强制 `NEUTRAL`、`imbalance=None`，避免单席位边际（如 4 vs 2=0.33）误触机构买入。
+- **`CAPITAL_OUTFLOW` 看空刹车的降级偏置（H3）**：该规则是看空刹车，`capital_flow` 数据缺失时不 fire（`get(...)` 返 None ≠ "outflow"）——这是系统**唯一「降级方向不保守」**的点：资金流数据没了反而更易过 long 阈值。刻意**不**在缺数据时强制看空（避免引入假看空），仅记录此偏置；可用率由 `data_source_availability.capital_flow`（结合 `error` 标记）监测，待覆盖率统计后评估是否需要补偿。
 
 ---
 

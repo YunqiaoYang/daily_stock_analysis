@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -174,36 +174,79 @@ class TestCapitalFlowAvailabilityMonitoring:
         assert result.get("main_force_direction") == "inflow"
 
 
+class TestCapitalFlowErrorMarkerDistinguishesBugFromOutage:
+    """异常路径必须在监测里打 ``error=True`` 区别于「正常无数据」(error=False)，
+    并带栈 ERROR 日志，避免代码 bug 被静默降级成「数据不可用」(审查修复 1)。
+    """
+
+    @pytest.mark.unit
+    def test_normal_unavailable_marks_error_false(self):
+        svc = _service_returning(_unavailable_flow())
+        pipe = _pipeline_with_capital_flow_service(svc)
+
+        enhanced_context: dict = {}
+        pipe._fetch_capital_flow_dict("600519", enhanced_context=enhanced_context)
+
+        avail = enhanced_context["data_source_availability"]["capital_flow"]
+        assert avail["available"] is False
+        assert avail.get("error") is False
+
+    @pytest.mark.unit
+    def test_exception_marks_error_true_and_logs_stack(self, caplog):
+        svc = MagicMock()
+        svc.enabled = True
+        svc.get_capital_flow.side_effect = RuntimeError("akshare timeout")
+        pipe = _pipeline_with_capital_flow_service(svc)
+
+        enhanced_context: dict = {}
+        with caplog.at_level(logging.ERROR, logger="src.core.pipeline"):
+            result = pipe._fetch_capital_flow_dict(
+                "600519", enhanced_context=enhanced_context
+            )
+
+        assert result is None
+        avail = enhanced_context["data_source_availability"]["capital_flow"]
+        assert avail["available"] is False
+        assert avail.get("error") is True
+        assert any(r.levelno >= logging.ERROR and r.exc_info for r in caplog.records)
+
+
 # ── Layer 2: SignalContext 构造 spy（核心防休眠断言）─────────────────────────
 
 
 class TestSignalContextCapitalFlowWiring:
+    """证明 capital_flow 真的进了**生产代码** SignalContext 构造参数。
+
+    反 tautology：旧测试在测试体内自己 ``new SignalContext(capital_flow=...)`` 再
+    断言，删掉 pipeline.py 真实构造点的 ``capital_flow=`` kwarg 也照样绿（mutation
+    testing 已证明）。本测试改为用 ``drive_decision_core`` 真正驱动
+    ``analyze_stock`` 跑到生产构造点（pipeline.py 约 :1387），spy 捕获**生产代码
+    实际传入**的 kwargs；删 ``capital_flow=capital_flow_dict`` 即变红。
+    """
+
     @pytest.mark.unit
-    def test_capital_flow_passed_into_signal_context_kwargs(self):
-        """spy 捕获 SignalContext 构造 kwargs，断言 capital_flow 非 None 含 direction."""
-        from src.core import pipeline as pipeline_mod
+    def test_capital_flow_passed_into_signal_context_kwargs(self, decision_core_driver):
+        """驱动真实 analyze_stock：生产代码必须把 capital_flow 传进 SignalContext.
 
-        svc = _service_returning(_cn_inflow_flow())
-        pipe = _pipeline_with_capital_flow_service(svc)
+        Mutation 自验（本地，已恢复）：删掉 pipeline.py
+        ``capital_flow=capital_flow_dict`` 后，``signal_context_kwargs`` 不再含
+        ``capital_flow`` → 本断言失败（红）。
+        """
+        # Arrange + Act: 真实路径（real _fetch_capital_flow_dict 处理 CapitalFlow）。
+        capture = decision_core_driver(
+            code="600519",
+            capital_flow=_cn_inflow_flow(),
+            capital_flow_enabled=True,
+        )
 
-        captured = {}
-        real_ctor = pipeline_mod.SignalContext
-
-        def _spy(*args, **kwargs):
-            captured.update(kwargs)
-            return real_ctor(*args, **kwargs)
-
-        cf_dict = pipe._fetch_capital_flow_dict("600519")
-        with patch.object(pipeline_mod, "SignalContext", side_effect=_spy):
-            pipeline_mod.SignalContext(
-                code="600519",
-                market="cn",
-                capital_flow=cf_dict,
-            )
-
-        assert "capital_flow" in captured
-        assert captured["capital_flow"] is not None
-        assert captured["capital_flow"].get("main_force_direction") == "inflow"
+        # Assert: 断言的是**生产代码构造点实际收到的 kwarg**，非测试体手写。
+        kwargs = capture.signal_context_kwargs
+        assert "capital_flow" in kwargs, (
+            "生产代码必须把 capital_flow 作为 SignalContext kwarg 传入"
+            "（删该 kwarg 复现 prompt-only 休眠 bug）"
+        )
+        assert kwargs["capital_flow"] is not None
+        assert kwargs["capital_flow"].get("main_force_direction") == "inflow"
 
     @pytest.mark.unit
     def test_signal_context_capital_flow_reaches_engine_rule(self):

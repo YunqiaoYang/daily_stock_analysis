@@ -17,6 +17,12 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from src.core.pnl_simulator import TradeSignal
+# 单一真源：席位数失衡 proxy 阈值 import 自 broker_queue_service，避免多处 0.3 漂移。
+# 这是**席位数失衡**阈值（富途 BROKER 仅返席位明细不返成交量），**非成交量校准**，
+# 与 stock_analyzer 的成交量失衡阈值口径不同。
+from src.services.broker_queue_service import (
+    _SEAT_IMBALANCE_INSTITUTIONAL_THRESHOLD as BROKER_INSTITUTIONAL_IMBALANCE_THRESHOLD,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -764,17 +770,17 @@ def _rule_news_negative_catalyst(ta: dict, ctx: SignalContext) -> bool:
 
 
 # ── P0 broker queue Phase 3 — 经纪队列规则 ─────────────────────────────────────
-
-# 机构买入失衡阈值，与 stock_analyzer._analyze_broker_queue / BrokerQueueStatus
-# 及 broker_queue_service._INSTITUTIONAL_THRESHOLD 口径保持一致。
-BROKER_INSTITUTIONAL_IMBALANCE_THRESHOLD = 0.3
+# 失衡阈值 BROKER_INSTITUTIONAL_IMBALANCE_THRESHOLD 在文件顶部从 broker_queue_service
+# import（单一真源，席位数失衡 proxy 阈值，非成交量校准）。
 
 
 def _rule_broker_institutional_buy(ta: dict, ctx: SignalContext) -> bool:
     """经纪队列机构净买入 → 看多信号（volume 类）.
 
-    机构买入判定：broker_status == "INSTITUTIONAL_BUY"，或失衡
-    imbalance > 0.3。降级不阻断：broker_queue 缺失/空/字段缺失时安全返回 False。
+    机构买入判定：broker_status == "INSTITUTIONAL_BUY"，或**席位数失衡 proxy**
+    imbalance > 阈值（席位数口径，非成交量校准）。薄盘已在 BrokerQueueService 层
+    （``_MIN_SEATS_FOR_SIGNAL``）置 imbalance=None / status=NEUTRAL，本规则不会被
+    薄盘误触。降级不阻断：broker_queue 缺失/空/字段缺失时安全返回 False。
     """
     bq = ctx.broker_queue or {}
     status = bq.get("broker_status")
@@ -804,6 +810,12 @@ def _rule_capital_outflow(ta: dict, ctx: SignalContext) -> bool:
 
     判定：capital_flow.main_force_direction == "outflow"。降级不阻断：
     缺失/空/balanced/None 时安全返回 False。
+
+    已知偏置（H3，设计权衡而非 bug）：本规则是看空刹车，capital_flow **不可用**时
+    （get(...) 返回 None ≠ "outflow"）刹车不 fire 而非静默看空——这是本系统唯一
+    「降级方向不保守」的点（资金流数据缺失反而更易过 long 阈值）。刻意**不**在缺数据时
+    强制看空（避免引入假看空）；可用率由 ``data_source_availability.capital_flow``
+    监测，可结合 ``error`` 标记区分「数据缺失」与「代码回归」。
     """
     cf = ctx.capital_flow or {}
     return cf.get("main_force_direction") == "outflow"

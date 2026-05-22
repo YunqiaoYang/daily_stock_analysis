@@ -819,3 +819,54 @@
 - 修 3 既有技术债(append-only): weekly_trend_signal 补 dataclass 字段+to_dict; _analyze_weekly_confirm copy 入参防 mutate; enable_weekly_confirm 空开关补齐生效。
 - 验证: 全离线套件 59 failed/2444 passed, 基线 59/2315 = 零回归, 累计 +129 测试。bias 3 失败已 stash 验证为 pre-existing(干净树同样 3 failed)。
 - 三个 P0 全部完成(broker queue + capital flow + weekly confirm), 待 commit。
+| 09:44 | Session end: 66 writes across 28 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 42 reads | ~254247 tok |
+| 09:44 | Session end: 66 writes across 28 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 42 reads | ~254247 tok |
+| 09:55 | Edited tests/test_pipeline_weekly_confirm_wiring.py | modified test_no_enhanced_context_arg_is_backward_compatible() | ~557 |
+| 09:55 | Edited tests/test_pipeline_broker_queue_wiring.py | modified test_no_enhanced_context_arg_is_backward_compatible() | ~623 |
+| 09:56 | Edited tests/test_pipeline_capital_flow_wiring.py | modified test_no_enhanced_context_arg_is_backward_compatible() | ~534 |
+| 09:56 | Edited tests/test_broker_queue_service.py | modified test_thin_book_below_min_seats_forced_neutral_no_direction() | ~621 |
+| 09:56 | Edited src/services/broker_queue_service.py | 4→8 lines | ~128 |
+| 09:56 | Edited src/services/broker_queue_service.py | expanded (+9 lines) | ~134 |
+| 09:57 | Edited src/services/broker_queue_service.py | modified _build_signal() | ~308 |
+| 09:57 | Edited src/services/broker_queue_service.py | modified _classify() | ~162 |
+| 09:57 | Edited src/services/signal_engine.py | modified _rule_broker_institutional_buy() | ~211 |
+| 09:57 | Edited src/services/signal_engine.py | expanded (+6 lines) | ~96 |
+| 09:57 | Edited src/services/signal_engine.py | modified _rule_broker_institutional_buy() | ~76 |
+| 09:58 | Edited src/core/pipeline.py | modified _record_broker_queue_availability() | ~804 |
+| 09:58 | Edited src/core/pipeline.py | modified _record_capital_flow_availability() | ~707 |
+| 09:58 | Edited src/core/pipeline.py | modified _record_weekly_availability() | ~477 |
+| 09:58 | Edited src/services/signal_engine.py | modified _rule_capital_outflow() | ~162 |
+| 09:59 | Edited docs/CHANGELOG.md | 1→4 lines | ~388 |
+| 10:00 | Edited docs/futu-empowerment-analysis.md | 3→8 lines | ~273 |
+| 10:08 | Edited src/core/pipeline.py | 4→2 lines | ~41 |
+| 10:10 | Edited src/core/pipeline.py | 7→7 lines | ~64 |
+| 10:10 | Edited src/core/pipeline.py | 7→7 lines | ~64 |
+| 10:11 | Edited tests/conftest.py | added 3 import(s) | ~75 |
+| 10:11 | Edited tests/conftest.py | modified drive_decision_core() | ~1873 |
+| 10:12 | Edited tests/test_pipeline_broker_queue_wiring.py | modified test_broker_queue_passed_into_signal_context_kwargs() | ~413 |
+| 10:12 | Edited tests/test_pipeline_capital_flow_wiring.py | modified test_capital_flow_passed_into_signal_context_kwargs() | ~406 |
+| 10:12 | Edited tests/test_pipeline_weekly_confirm_wiring.py | modified test_analyze_receives_non_none_weekly_df() | ~465 |
+| 10:13 | Edited tests/test_pipeline_weekly_confirm_wiring.py | modified test_weekly_columns_are_ohlcv_with_date() | ~1807 |
+| 10:13 | Edited tests/test_pipeline_capital_flow_wiring.py | inline fix | ~10 |
+| 10:14 | Edited src/core/pipeline.py | 4→3 lines | ~57 |
+| 10:14 | Edited src/core/pipeline.py | 3→3 lines | ~57 |
+| 10:14 | Edited src/core/pipeline.py | 3→4 lines | ~73 |
+| 10:14 | Edited src/core/pipeline.py | 4→4 lines | ~58 |
+| 10:14 | Edited src/core/pipeline.py | 4→4 lines | ~64 |
+| 10:14 | Edited src/core/pipeline.py | 7→7 lines | ~64 |
+| 10:15 | Edited src/core/pipeline.py | 7→7 lines | ~64 |
+| 10:15 | Edited src/core/pipeline.py | 7→7 lines | ~64 |
+| 10:15 | Edited src/core/pipeline.py | 4→5 lines | ~62 |
+| 10:15 | Edited src/core/pipeline.py | 5→4 lines | ~52 |
+| 10:16 | Edited tests/test_pipeline_weekly_confirm_wiring.py | modified test_partial_final_week_is_kept_with_partial_aggregate() | ~43 |
+| 10:19 | Session end: 104 writes across 29 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 50 reads | ~281283 tok |
+
+## 2026-05-22 — P0 三特性代码审查 + 修复（feat/p0-broker-queue-decision-core）
+- 3 路并行审查(python-reviewer / silent-failure-hunter / pr-test-analyzer mutation testing)。架构 sound, M5/M6 全满足, 无 CRITICAL 安全问题。
+- 修了 4 个真问题:
+  1. (测试 CRITICAL) 防休眠 spy 测试是 tautology(测试体内自己 new SignalContext)——mutation 证明删真实 kwarg 仍全绿。改成 conftest drive_decision_core 真正驱动 analyze_stock 跑到构造点, spy 捕获生产代码实际传的 kwargs。mutation 自验: 删 broker_queue=/capital_flow=/weekly_df= 任一→对应测试红。
+  2. (正确性 CRITICAL) pipeline 三个 _fetch_* 的 except Exception 吞编程错误当数据失败。改成 error marker(exc_info=True + data_source_availability 写 error=True)区分 bug vs outage。
+  3. (HIGH) 经纪队列失衡阈值口径错配: 富途 BROKER 只返席位不返量, 0.3 是量校准的。改: 删"口径一致"虚假声明, 常量改名 _SEAT_IMBALANCE_*, 加 _MIN_SEATS_FOR_SIGNAL=8 防薄盘误触, signal_engine import 单一真源。
+  4. (测试 HIGH) weekly resample 无 OHLC 值断言——mutation 证明 max→min 仍全绿。加精确 OHLCV 断言 + W-FRI 锚定 + 保留未完成周 pin 测试。
+  5. (记录 H3) CAPITAL_OUTFLOW 看空刹车数据缺失静默消失, 已注释+文档化为已知偏置(不改逻辑避免假看空)。
+- 验证: 59 failed/2460 passed, 基线 59/2315 = 零回归。buglog bug-053/054。

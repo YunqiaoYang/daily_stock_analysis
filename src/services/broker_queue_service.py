@@ -7,7 +7,11 @@
 **口径说明（重要）**：富途 BROKER 接口只返回经纪商**席位明细**
 （broker_id / broker_name / broker_pos 等），**不返回成交量**。因此本服务
 聚合的 ``bid_qty_total`` / ``ask_qty_total`` 是**席位数 / 挂单笔数**，而非成交量。
-失衡 ``imbalance`` 据此计算，阈值口径与 ``stock_analyzer.BrokerQueueStatus`` 一致。
+失衡 ``imbalance`` 因此是**席位数失衡 proxy**（seat-count imbalance），**不是
+成交量失衡**。下面的 ``_SEAT_IMBALANCE_INSTITUTIONAL_THRESHOLD`` 是保守经验阈值，
+**并非按成交量校准**，与 ``stock_analyzer`` 的成交量失衡阈值**口径不同**；待实盘
+席位数据回测后再校准。薄盘（买卖席位合计过少）时单席位变动即可越过阈值产生假信号，
+故另设 ``_MIN_SEATS_FOR_SIGNAL`` 最小席位门槛，门槛以下强制 NEUTRAL、不出方向。
 
 **分市场可用性**：富途 BROKER 只在 HK 有 LV2 实时；US 为延迟数据；CN 不支持。
 本服务按市场门控，CN 直接跳过不调用 fetcher。
@@ -27,9 +31,18 @@ from src.market_context import detect_market
 
 logger = logging.getLogger(__name__)
 
-# 失衡阈值口径，与 stock_analyzer._analyze_broker_queue 保持一致
-_INSTITUTIONAL_THRESHOLD = 0.3
-_IMBALANCE_THRESHOLD = 0.1
+# 席位数失衡阈值（seat-count imbalance proxy）。
+# 注意：富途 BROKER 仅返席位明细不返成交量，本失衡按席位/挂单笔数计；以下阈值是
+# 保守经验值，**非成交量校准**，与 stock_analyzer 的成交量失衡阈值口径不同，待实盘
+# 席位数据回测后再校准（详见模块 docstring「口径说明」）。
+_SEAT_IMBALANCE_INSTITUTIONAL_THRESHOLD = 0.3
+_SEAT_IMBALANCE_THRESHOLD = 0.1
+
+# 最小席位门槛：买卖席位合计低于此值视为薄盘，失衡不可靠（单席位变动即可越过 0.3），
+# 强制 NEUTRAL、不产出方向，避免如 4 vs 2(=6 席位, 失衡 0.33) 这类薄盘误触机构买入。
+# 取 8：在 0.3 机构阈值下，8 席位最小越阈组合需 6 vs 2(=0.5) 这类明显倾斜，而非
+# 单席位边际。值为保守经验门槛，待实盘席位数据回测后再校准。
+_MIN_SEATS_FOR_SIGNAL = 8
 
 
 @dataclass(frozen=True)
@@ -130,17 +143,28 @@ class BrokerQueueService:
     def _build_signal(
         self, code: str, market: str, raw: Dict[str, Any], market_note: str
     ) -> BrokerQueueSignal:
-        """把 raw 经纪队列 dict 聚合成信号对象。"""
+        """把 raw 经纪队列 dict 聚合成信号对象。
+
+        薄盘保护：当买卖席位合计 < ``_MIN_SEATS_FOR_SIGNAL`` 时，失衡（席位数 proxy）
+        不可靠（单席位变动即可越过阈值），强制 ``broker_status="NEUTRAL"`` 且
+        ``imbalance=None``，不向决策核输出方向；席位总量仍保留供监测。
+        """
         bid_total = self._count_seats(raw.get("bid_brokers"))
         ask_total = self._count_seats(raw.get("ask_brokers"))
 
         denom = bid_total + ask_total
-        if denom > 0:
-            imbalance: Optional[float] = (bid_total - ask_total) / denom
-            broker_status = self._classify(imbalance)
-        else:
-            imbalance = None
+        if denom < _MIN_SEATS_FOR_SIGNAL:
+            # 薄盘：保留席位总量（is_available 仍可为 True），但不出方向。
+            if 0 < denom < _MIN_SEATS_FOR_SIGNAL:
+                logger.debug(
+                    "[BrokerQueue] %s 薄盘 seats=%d < %d，失衡不可靠，强制 NEUTRAL",
+                    code, denom, _MIN_SEATS_FOR_SIGNAL,
+                )
+            imbalance: Optional[float] = None
             broker_status = "NEUTRAL"
+        else:
+            imbalance = (bid_total - ask_total) / denom
+            broker_status = self._classify(imbalance)
 
         return BrokerQueueSignal(
             code=code,
@@ -168,14 +192,17 @@ class BrokerQueueService:
 
     @staticmethod
     def _classify(imbalance: float) -> str:
-        """按 stock_analyzer 阈值口径分类经纪队列状态。"""
-        if imbalance > _INSTITUTIONAL_THRESHOLD:
+        """按席位数失衡 proxy 阈值分类经纪队列状态。
+
+        阈值为保守经验值（非成交量校准），与 stock_analyzer 成交量口径不同。
+        """
+        if imbalance > _SEAT_IMBALANCE_INSTITUTIONAL_THRESHOLD:
             return "INSTITUTIONAL_BUY"
-        if imbalance < -_INSTITUTIONAL_THRESHOLD:
+        if imbalance < -_SEAT_IMBALANCE_INSTITUTIONAL_THRESHOLD:
             return "INSTITUTIONAL_SELL"
-        if imbalance > _IMBALANCE_THRESHOLD:
+        if imbalance > _SEAT_IMBALANCE_THRESHOLD:
             return "IMBALANCE_BUY"
-        if imbalance < -_IMBALANCE_THRESHOLD:
+        if imbalance < -_SEAT_IMBALANCE_THRESHOLD:
             return "IMBALANCE_SELL"
         return "NEUTRAL"
 

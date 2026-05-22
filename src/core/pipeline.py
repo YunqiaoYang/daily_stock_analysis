@@ -288,6 +288,8 @@ class StockAnalysisPipeline:
             )
             bq_signal = bq_service.get_broker_queue_signal(code, market=detect_market(code))
             # Availability monitoring: log source_notes (mirrors capital_flow Step 6.7).
+            # 可预期的「无数据/未授权」(service 层已在 source_notes 标 disabled/
+            # cn_unsupported/opend_unavailable) 走 info；非异常，error=False。
             logger.info(
                 "[broker_queue] %s available=%s source_notes=%s",
                 code, bq_signal.is_available, bq_signal.source_notes,
@@ -297,28 +299,42 @@ class StockAnalysisPipeline:
                 return bq_signal.as_dict()
             return None
         except Exception as e:
-            logger.warning("[broker_queue] %s fail-soft: %s", code, e)
-            self._record_broker_queue_availability(enhanced_context, None)
+            # 真异常（多为本 wrapper 的构造/配置加载 bug，service 层已 fail-soft 不抛）：
+            # 带栈 ERROR 日志 + error=True 标记，使监测能区分「代码回归」与「数据缺失」，
+            # 而非静默降级成「数据不可用」。降级仍不阻断主流程。
+            logger.error("[broker_queue] %s fail-soft (exception): %s", code, e, exc_info=True)
+            self._record_broker_queue_availability(enhanced_context, None, error=True)
             return None
 
     @staticmethod
     def _record_broker_queue_availability(
         enhanced_context: Optional[Dict[str, Any]],
         bq_signal: Optional[Any],
+        error: bool = False,
     ) -> None:
         """Append broker_queue availability into the monitoring sub-block.
 
         Append-only: never clobbers existing ``enhanced_context`` keys nor the
         ``data_source_availability`` block. No-op when ``enhanced_context`` is None.
+
+        ``error`` distinguishes a code/exception failure (``error=True``) from a
+        normal data outage / unauthorized / unsupported (``error=False``), so the
+        监测 (data_source_availability) can tell a code regression apart from a
+        missing-data degradation (AGENTS.md §7 阶段化监测可区分性).
         """
         if enhanced_context is None:
             return
         if bq_signal is None:
-            payload: Dict[str, Any] = {"available": False, "source_notes": ("error",)}
+            payload: Dict[str, Any] = {
+                "available": False,
+                "source_notes": ("error",) if error else (),
+                "error": error,
+            }
         else:
             payload = {
                 "available": bool(bq_signal.is_available),
                 "source_notes": tuple(bq_signal.source_notes or ()),
+                "error": error,
             }
         availability = enhanced_context.setdefault("data_source_availability", {})
         availability["broker_queue"] = payload
@@ -366,6 +382,7 @@ class StockAnalysisPipeline:
         try:
             market = detect_market(code)
             capital_flow = service.get_capital_flow(code, market)
+            # 可预期的「无数据」由 capital_flow.is_available + source_notes 表达；非异常。
             logger.info(
                 "[capital_flow] %s available=%s source_notes=%s",
                 code, capital_flow.is_available, capital_flow.source_notes,
@@ -378,29 +395,41 @@ class StockAnalysisPipeline:
                 return capital_flow.as_dict()
             return None
         except Exception as e:
-            logger.warning("[capital_flow] %s fail-soft: %s", code, e)
-            self._record_capital_flow_availability(enhanced_context, None)
+            # 真异常（service 内部已 fail-soft；到这里多为本 wrapper 的 bug 或意外抛出）：
+            # 带栈 ERROR + error=True 标记，使监测能区分「代码回归」与「数据缺失」。
+            # 降级不阻断主流程。
+            logger.error("[capital_flow] %s fail-soft (exception): %s", code, e, exc_info=True)
+            self._record_capital_flow_availability(enhanced_context, None, error=True)
             return None
 
     @staticmethod
     def _record_capital_flow_availability(
         enhanced_context: Optional[Dict[str, Any]],
         capital_flow: Optional[Any],
+        error: bool = False,
     ) -> None:
         """Append capital_flow availability into the monitoring sub-block.
 
         Append-only: never clobbers existing ``enhanced_context`` keys nor the
         ``data_source_availability`` block. No-op when ``enhanced_context`` is None.
         ``source_notes`` is a list on ``CapitalFlow`` → normalized to a tuple.
+
+        ``error`` distinguishes an exception failure (``error=True``) from a normal
+        unavailable / disabled degradation (``error=False``) for 阶段化监测可区分性.
         """
         if enhanced_context is None:
             return
         if capital_flow is None:
-            payload: Dict[str, Any] = {"available": False, "source_notes": ()}
+            payload: Dict[str, Any] = {
+                "available": False,
+                "source_notes": ("error",) if error else (),
+                "error": error,
+            }
         else:
             payload = {
                 "available": bool(capital_flow.is_available),
                 "source_notes": tuple(capital_flow.source_notes or ()),
+                "error": error,
             }
         availability = enhanced_context.setdefault("data_source_availability", {})
         availability["capital_flow"] = payload
@@ -477,25 +506,36 @@ class StockAnalysisPipeline:
             self._record_weekly_availability(enhanced_context, weekly)
             return weekly
         except Exception as e:
-            logger.warning("[weekly_confirm] %s fail-soft: %s", code, e)
-            self._record_weekly_availability(enhanced_context, None)
+            # 真异常（db IO 失败，或 to_dict/resample 等纯逻辑触发的 AttributeError/
+            # TypeError/KeyError 编程 bug）：带栈 ERROR + error=True 标记，使监测能区分
+            # 「代码回归」与「数据缺失」。降级不阻断主流程（AGENTS.md §7 降级不阻断）。
+            logger.error("[weekly_confirm] %s fail-soft (exception): %s", code, e, exc_info=True)
+            self._record_weekly_availability(enhanced_context, None, error=True)
             return None
 
     @staticmethod
     def _record_weekly_availability(
         enhanced_context: Optional[Dict[str, Any]],
         weekly: Optional[Any],
+        error: bool = False,
     ) -> None:
         """Append weekly_confirm availability into the monitoring sub-block.
 
         Append-only: never clobbers existing ``enhanced_context`` keys nor the
         ``data_source_availability`` block. No-op when ``enhanced_context`` is None.
         ``weeks`` is the resampled weekly-bar count (0 when unavailable).
+
+        ``error`` distinguishes an exception failure (``error=True``) from a normal
+        insufficient-data degradation (``error=False``) for 阶段化监测可区分性.
         """
         if enhanced_context is None:
             return
         weeks = len(weekly) if weekly is not None else 0
-        payload: Dict[str, Any] = {"available": weeks >= 20, "weeks": weeks}
+        payload: Dict[str, Any] = {
+            "available": weeks >= 20,
+            "weeks": weeks,
+            "error": error,
+        }
         availability = enhanced_context.setdefault("data_source_availability", {})
         availability["weekly_confirm"] = payload
 
