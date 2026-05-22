@@ -1360,6 +1360,35 @@ class DataFetcherManager:
         logger.debug(f"[经纪队列] {stock_code} 未找到 FutuQuoteFetcher，跳过")
         return None
 
+    def get_option_iv_pc(self, underlying_code: str) -> Optional[Dict[str, Any]]:
+        """获取标的期权 ATM IV + Put/Call 比率——直通 FutuQuoteFetcher。
+
+        仅 FutuQuoteFetcher 提供期权数据；其余数据源不支持。
+        采取 fail-soft 策略：未找到 FutuQuoteFetcher、调用失败或抛异常时
+        统一返回 None，不向上抛出，避免拖垮市场情绪计算与主分析流程。
+
+        Args:
+            underlying_code: 富途格式标的代码（如 "US.SPY" / "HK.800000"）
+
+        Returns:
+            ``{"atm_iv": float|None, "put_call_ratio": float|None}``，
+            无可用数据源或获取失败时返回 None。
+        """
+        for fetcher in self._get_fetchers_snapshot():
+            if fetcher.name == "FutuQuoteFetcher":
+                try:
+                    return self._call_fetcher_method(
+                        fetcher, 'get_index_option_iv_pc', underlying_code,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"[期权IV] {underlying_code} FutuQuote 调用失败: {e}"
+                    )
+                    return None
+
+        logger.debug(f"[期权IV] {underlying_code} 未找到 FutuQuoteFetcher，跳过")
+        return None
+
     # Fields worth supplementing from secondary sources when the primary
     # source returns None for them. Ordered by importance.
     _SUPPLEMENT_FIELDS = [

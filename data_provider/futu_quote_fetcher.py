@@ -46,12 +46,16 @@ try:
         KLType,
         SubType,
         KL_FIELD,
+        OptionType,
+        OptionCondType,
     )
     FUTU_QUOTE_AVAILABLE = True
 except ImportError:
     FUTU_QUOTE_AVAILABLE = False
     logger.debug("futu-api 未安装，FutuQuoteFetcher 不可用")
-    # 定义占位常量，避免引用报错
+    # 定义占位常量，避免引用报错（futu 真实值 RET_OK = 0；缺失会让 ret != RET_OK
+    # 比较抛 NameError 被外层 except 吞成 None，掩盖「futu 未安装」与「调用失败」）
+    RET_OK = 0
     class KLType:
         K_DAY = 'K_DAY'
     class SubType:
@@ -59,6 +63,50 @@ except ImportError:
         BROKER = 'BROKER'
     class KL_FIELD:
         ALL = 'ALL'
+    class OptionType:
+        ALL = 'ALL'
+        CALL = 'CALL'
+        PUT = 'PUT'
+    class OptionCondType:
+        ALL = 'ALL'
+
+
+# 期权快照 IV / 未平仓量列名候选（OpenD 期权 snapshot 字段未公开文档化，
+# 不同 futu-api 版本命名可能不同，故防御性地按优先顺序探测）。
+_OPTION_IV_COLUMN_CANDIDATES = (
+    'option_implied_volatility',
+    'implied_volatility',
+    'option_iv',
+)
+_OPTION_OI_COLUMN_CANDIDATES = (
+    'option_open_interest',
+    'open_interest',
+    'oi',
+)
+
+
+def _first_present_column(df: 'pd.DataFrame', candidates) -> Optional[str]:
+    """返回 DataFrame 中第一个存在且至少有一个非空值的候选列名。
+
+    用于容忍 OpenD 期权快照在不同版本下的列名差异（IV/OI 字段未文档化）。
+    """
+    for col in candidates:
+        if col in df.columns and df[col].notna().any():
+            return col
+    return None
+
+
+def _normalize_iv_to_vix_scale(iv: Optional[float]) -> Optional[float]:
+    """把期权 IV 归一到与 VIX 可比的「点数」口径（如 22.5），供波动率回退使用。
+
+    OpenD 期权 snapshot 的 IV 单位未文档化，可能是小数（0.225）或百分点（22.5）。
+    下游 ``_compute_fear_greed`` 的 VIX 评分按点数口径（``100-(vix-10)*5``）计算，
+    若直接喂小数会被严重误标为「极度贪婪」。启发式：IV < 2.0 视为小数（×100），
+    否则视为已是点数。VIX 极少 < 2，期权 IV 小数极少 ≥ 2，两域基本不重叠。
+    """
+    if iv is None:
+        return None
+    return round(iv * 100, 2) if iv < 2.0 else round(iv, 2)
 
 
 def _is_hk_code(stock_code: str) -> bool:
@@ -534,6 +582,188 @@ class FutuQuoteFetcher(BaseFetcher):
         except Exception as e:
             logger.warning(f"[FutuQuote] 获取经纪队列失败: {e}")
             return None
+
+    def get_index_option_iv_pc(
+        self, underlying_code: str
+    ) -> Optional[Dict[str, Any]]:
+        """获取标的期权链的 ATM 隐含波动率 + 基于 OI 的 Put/Call 比率。
+
+        用途（喂给 MarketSentimentService 的 temperature）：
+        - ATM IV：VIX 等价物，VIX 不可用时作为波动率回退输入
+        - Put/Call 比率：sum(put OI) / sum(call OI)，替代不可靠的 yfinance ^PCE
+
+        流程：
+        1. get_option_expiration_date → 取最近到期日
+        2. get_option_chain → 取该到期日全部 CALL/PUT 合约
+        3. get_market_snapshot([标的]) → 读 last_price 选 ATM 行权价
+        4. get_market_snapshot([合约代码]) → 读 IV / OI（列名防御性探测）
+
+        采取 fail-soft 策略（对齐 get_broker_queue）：未连接 / ret != RET_OK /
+        无期权数据 / 无权限 / 抛异常时统一返回 None，不向上抛出。
+
+        Args:
+            underlying_code: 富途格式标的代码（如 "US.SPY" / "HK.800000"）
+
+        Returns:
+            ``{"atm_iv": float|None, "put_call_ratio": float|None}``；
+            两者都无法获取或任何步骤失败时返回 None。
+        """
+        if not self._ensure_connected():
+            return None
+
+        try:
+            # 1. 最近到期日
+            ret, exp_df = self._quote_ctx.get_option_expiration_date(underlying_code)
+            if ret != RET_OK or exp_df is None or exp_df.empty:
+                logger.debug(
+                    f"[FutuQuote] {underlying_code} 期权到期日不可用，跳过期权 IV/PC"
+                )
+                return None
+            expiry = self._pick_nearest_expiry(exp_df)
+            if not expiry:
+                return None
+
+            # 2. 期权链（最近到期日全部合约）
+            ret, chain_df = self._quote_ctx.get_option_chain(
+                underlying_code,
+                start=expiry,
+                end=expiry,
+                option_type=OptionType.ALL,
+                option_cond_type=OptionCondType.ALL,
+            )
+            if ret != RET_OK or chain_df is None or chain_df.empty:
+                logger.debug(
+                    f"[FutuQuote] {underlying_code} 期权链不可用（无数据/无权限），跳过"
+                )
+                return None
+
+            # 3. 标的现价 → 选 ATM 行权价
+            last_price = self._fetch_underlying_last_price(underlying_code)
+
+            # 4. 合约快照（IV / OI）
+            option_codes = [
+                str(c) for c in chain_df['code'].tolist()
+                if c is not None and str(c)
+            ] if 'code' in chain_df.columns else []
+            if not option_codes:
+                return None
+
+            ret, snap_df = self._quote_ctx.get_market_snapshot(option_codes)
+            if ret != RET_OK or snap_df is None or snap_df.empty:
+                return None
+
+            atm_iv = self._compute_atm_iv(chain_df, snap_df, last_price)
+            put_call_ratio = self._compute_put_call_ratio(chain_df, snap_df)
+
+            if atm_iv is None and put_call_ratio is None:
+                return None
+
+            return {"atm_iv": atm_iv, "put_call_ratio": put_call_ratio}
+
+        except Exception as e:
+            logger.warning(
+                f"[FutuQuote] {underlying_code} 期权 IV/PutCall 获取失败: {e}"
+            )
+            return None
+
+    @staticmethod
+    def _pick_nearest_expiry(exp_df: 'pd.DataFrame') -> Optional[str]:
+        """从到期日 DataFrame 中选最近到期日（strike_time 字符串）。"""
+        try:
+            if 'option_expiry_date_distance' in exp_df.columns:
+                ordered = exp_df.sort_values('option_expiry_date_distance')
+            else:
+                ordered = exp_df
+            if 'strike_time' in ordered.columns and not ordered.empty:
+                return str(ordered['strike_time'].iloc[0])
+        except Exception:
+            pass
+        return None
+
+    def _fetch_underlying_last_price(
+        self, underlying_code: str
+    ) -> Optional[float]:
+        """读取标的现价用于选 ATM；失败返回 None（不阻断 PCR 计算）。"""
+        try:
+            ret, snap = self._quote_ctx.get_market_snapshot([underlying_code])
+            if ret == RET_OK and snap is not None and not snap.empty:
+                if 'last_price' in snap.columns:
+                    val = snap['last_price'].iloc[0]
+                    return safe_float(val)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _compute_atm_iv(
+        chain_df: 'pd.DataFrame',
+        snap_df: 'pd.DataFrame',
+        last_price: Optional[float],
+    ) -> Optional[float]:
+        """ATM CALL 合约的隐含波动率（行权价最接近现价的 CALL）。"""
+        iv_col = _first_present_column(snap_df, _OPTION_IV_COLUMN_CANDIDATES)
+        if iv_col is None:
+            return None
+        if last_price is None or 'strike_price' not in chain_df.columns:
+            return None
+
+        calls = chain_df[
+            chain_df.get('option_type', '').astype(str).str.upper() == 'CALL'
+        ]
+        if calls.empty:
+            return None
+
+        # 选行权价最接近现价的 CALL
+        calls = calls.copy()
+        calls['_dist'] = (calls['strike_price'].astype(float) - float(last_price)).abs()
+        atm_row = calls.sort_values('_dist').iloc[0]
+        atm_code = str(atm_row.get('code', ''))
+        if not atm_code or 'code' not in snap_df.columns:
+            return None
+
+        iv_match = snap_df[snap_df['code'].astype(str) == atm_code]
+        if iv_match.empty:
+            return None
+        # 归一到 VIX 可比点数口径（OpenD IV 单位未文档化：小数 or 百分点）
+        return _normalize_iv_to_vix_scale(safe_float(iv_match[iv_col].iloc[0]))
+
+    @staticmethod
+    def _compute_put_call_ratio(
+        chain_df: 'pd.DataFrame',
+        snap_df: 'pd.DataFrame',
+    ) -> Optional[float]:
+        """基于未平仓量的 Put/Call 比率 = sum(put OI) / sum(call OI)。"""
+        oi_col = _first_present_column(snap_df, _OPTION_OI_COLUMN_CANDIDATES)
+        if oi_col is None:
+            return None
+        if 'code' not in chain_df.columns or 'option_type' not in chain_df.columns:
+            return None
+        if 'code' not in snap_df.columns:
+            return None
+
+        # 合约代码 → option_type 映射
+        type_by_code = {
+            str(r['code']): str(r['option_type']).upper()
+            for _, r in chain_df.iterrows()
+            if r.get('code') is not None
+        }
+
+        put_oi = 0.0
+        call_oi = 0.0
+        for _, row in snap_df.iterrows():
+            code = str(row.get('code', ''))
+            opt_type = type_by_code.get(code)
+            oi_val = safe_float(row.get(oi_col))
+            if opt_type is None or oi_val is None:
+                continue
+            if opt_type == 'PUT':
+                put_oi += oi_val
+            elif opt_type == 'CALL':
+                call_oi += oi_val
+
+        if call_oi <= 0:
+            return None
+        return round(put_oi / call_oi, 3)
 
     def get_stock_name(self, stock_code: str) -> Optional[str]:
         """获取股票名称"""

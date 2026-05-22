@@ -2,7 +2,7 @@
 """Unit tests for MarketSentimentService (offline, no network)."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from src.services.market_sentiment_service import (
     MarketSentiment,
@@ -246,6 +246,205 @@ class ConfigurableWeightsTest(unittest.TestCase):
         self.assertIsNotNone(score_default)
         self.assertIsNotNone(score_heavy)
         self.assertLess(score_heavy, score_default)
+
+
+class FutuOptionIvPutCallTest(unittest.TestCase):
+    """P1 — Futu option IV + OI put/call feeding temperature.
+
+    Integration mode:
+      (a) Futu OI put/call replaces the unreliable yfinance ^PCE feed.
+      (b) Futu ATM IV is a VIX-equivalent fallback when VIX is unavailable.
+
+    All gated behind ``futu_iv_enabled`` (default OFF — behavior unchanged
+    unless explicitly enabled). Fail-soft: any Futu error degrades back to
+    yfinance/akshare without interrupting the sentiment computation.
+    """
+
+    @staticmethod
+    def _service_with_manager(manager, *, futu_iv_enabled=True):
+        return MarketSentimentService(
+            enabled=True,
+            fetcher_manager=manager,
+            futu_iv_enabled=futu_iv_enabled,
+        )
+
+    # ── (a) US: Futu pcr replaces ^PCE ──────────────────────────────────
+
+    def test_us_futu_put_call_replaces_pce(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.return_value = {"atm_iv": 18.0, "put_call_ratio": 0.85}
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_us_vix", return_value=20.0), \
+             patch.object(MarketSentimentService, "_fetch_us_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_vix_history", return_value=[]), \
+             patch.object(
+                 MarketSentimentService, "_fetch_us_put_call_ratio", return_value=1.99
+             ) as pce_mock:
+            sentiment = svc._fetch_us_sentiment()
+
+        # Futu pcr wins; the unreliable ^PCE source is NOT consulted.
+        self.assertEqual(sentiment.put_call_ratio, 0.85)
+        pce_mock.assert_not_called()
+        self.assertIn("futu:US_PutCall", sentiment.source_notes)
+        # VIX present → Futu IV must NOT override it as the volatility input.
+        self.assertEqual(sentiment.vix_or_equivalent, 20.0)
+        self.assertNotIn("futu:US_IV", sentiment.source_notes)
+
+    def test_us_falls_back_to_pce_when_futu_pcr_missing(self):
+        manager = MagicMock()
+        # Futu returns IV but no put/call → fall back to ^PCE for pcr.
+        manager.get_option_iv_pc.return_value = {"atm_iv": 18.0, "put_call_ratio": None}
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_us_vix", return_value=20.0), \
+             patch.object(MarketSentimentService, "_fetch_us_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_vix_history", return_value=[]), \
+             patch.object(
+                 MarketSentimentService, "_fetch_us_put_call_ratio", return_value=1.10
+             ) as pce_mock:
+            sentiment = svc._fetch_us_sentiment()
+
+        pce_mock.assert_called_once()
+        self.assertEqual(sentiment.put_call_ratio, 1.10)
+        self.assertIn("yfinance:Put/Call", sentiment.source_notes)
+        self.assertNotIn("futu:US_PutCall", sentiment.source_notes)
+
+    # ── (b) US: Futu IV as VIX fallback when VIX is None ────────────────
+
+    def test_us_futu_iv_used_as_vix_fallback_when_vix_none(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.return_value = {"atm_iv": 26.5, "put_call_ratio": 0.9}
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_us_vix", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_put_call_ratio", return_value=None):
+            sentiment = svc._fetch_us_sentiment()
+
+        # IV stands in for the missing VIX as the volatility input.
+        self.assertEqual(sentiment.vix_or_equivalent, 26.5)
+        self.assertIn("futu:US_IV", sentiment.source_notes)
+        self.assertNotIn("yfinance:VIX", sentiment.source_notes)
+
+    def test_us_futu_iv_does_not_override_present_vix(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.return_value = {"atm_iv": 99.0, "put_call_ratio": None}
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_us_vix", return_value=15.0), \
+             patch.object(MarketSentimentService, "_fetch_us_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_vix_history", return_value=[]), \
+             patch.object(MarketSentimentService, "_fetch_us_put_call_ratio", return_value=None):
+            sentiment = svc._fetch_us_sentiment()
+
+        self.assertEqual(sentiment.vix_or_equivalent, 15.0)
+        self.assertNotIn("futu:US_IV", sentiment.source_notes)
+
+    # ── (c) HK: Futu pcr feeds put_call (new path) ──────────────────────
+
+    def test_hk_futu_put_call_feeds_temperature(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.return_value = {"atm_iv": 21.0, "put_call_ratio": 0.75}
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_hk_volatility", return_value=19.0), \
+             patch.object(MarketSentimentService, "_fetch_hk_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_hk_vix_history", return_value=[]):
+            sentiment = svc._fetch_hk_sentiment()
+
+        self.assertEqual(sentiment.put_call_ratio, 0.75)
+        self.assertIn("futu:HK_PutCall", sentiment.source_notes)
+        self.assertEqual(sentiment.vix_or_equivalent, 19.0)
+
+    def test_hk_futu_iv_used_as_vix_fallback_when_vix_none(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.return_value = {"atm_iv": 23.5, "put_call_ratio": None}
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_hk_volatility", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_hk_advance_decline", return_value=None):
+            sentiment = svc._fetch_hk_sentiment()
+
+        self.assertEqual(sentiment.vix_or_equivalent, 23.5)
+        self.assertIn("futu:HK_IV", sentiment.source_notes)
+        self.assertNotIn("akshare:恒生波指", sentiment.source_notes)
+
+    # ── (d) Fail-soft: Futu errors degrade to yfinance/akshare ──────────
+
+    def test_us_fail_soft_when_futu_raises(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.side_effect = RuntimeError("OpenD down")
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_us_vix", return_value=20.0), \
+             patch.object(MarketSentimentService, "_fetch_us_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_vix_history", return_value=[]), \
+             patch.object(MarketSentimentService, "_fetch_us_put_call_ratio", return_value=1.05):
+            sentiment = svc._fetch_us_sentiment()
+
+        # Did not crash; degraded to yfinance sources.
+        self.assertEqual(sentiment.market, "us")
+        self.assertEqual(sentiment.vix_or_equivalent, 20.0)
+        self.assertEqual(sentiment.put_call_ratio, 1.05)
+        self.assertIn("yfinance:Put/Call", sentiment.source_notes)
+        self.assertNotIn("futu:US_PutCall", sentiment.source_notes)
+
+    def test_hk_fail_soft_when_futu_raises(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.side_effect = RuntimeError("OpenD down")
+        svc = self._service_with_manager(manager)
+
+        with patch.object(MarketSentimentService, "_fetch_hk_volatility", return_value=18.0), \
+             patch.object(MarketSentimentService, "_fetch_hk_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_hk_vix_history", return_value=[]):
+            sentiment = svc._fetch_hk_sentiment()
+
+        self.assertEqual(sentiment.market, "hk")
+        self.assertEqual(sentiment.vix_or_equivalent, 18.0)
+        self.assertIsNone(sentiment.put_call_ratio)
+
+    # ── (e) Default OFF: Futu is NOT consulted ──────────────────────────
+
+    def test_futu_not_consulted_when_disabled(self):
+        manager = MagicMock()
+        manager.get_option_iv_pc.return_value = {"atm_iv": 18.0, "put_call_ratio": 0.85}
+        svc = self._service_with_manager(manager, futu_iv_enabled=False)
+
+        with patch.object(MarketSentimentService, "_fetch_us_vix", return_value=20.0), \
+             patch.object(MarketSentimentService, "_fetch_us_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_vix_history", return_value=[]), \
+             patch.object(MarketSentimentService, "_fetch_us_put_call_ratio", return_value=1.05):
+            sentiment = svc._fetch_us_sentiment()
+
+        manager.get_option_iv_pc.assert_not_called()
+        self.assertEqual(sentiment.put_call_ratio, 1.05)
+        self.assertNotIn("futu:US_PutCall", sentiment.source_notes)
+
+    def test_futu_not_consulted_when_no_manager(self):
+        # Even with futu_iv_enabled=True, absence of a manager must be inert.
+        svc = MarketSentimentService(enabled=True, futu_iv_enabled=True, fetcher_manager=None)
+
+        with patch.object(MarketSentimentService, "_fetch_us_vix", return_value=20.0), \
+             patch.object(MarketSentimentService, "_fetch_us_advance_decline", return_value=None), \
+             patch.object(MarketSentimentService, "_fetch_us_vix_history", return_value=[]), \
+             patch.object(MarketSentimentService, "_fetch_us_put_call_ratio", return_value=1.05):
+            sentiment = svc._fetch_us_sentiment()
+
+        self.assertEqual(sentiment.put_call_ratio, 1.05)
+        self.assertNotIn("futu:US_PutCall", sentiment.source_notes)
+
+
+class MarketSentimentConfigFutuIvTest(unittest.TestCase):
+    """P1 — config parsing for the new futu_iv_enabled switch + underlyings."""
+
+    def test_config_defaults_futu_iv_disabled(self):
+        from src.analysis_config import MarketSentimentConfig
+
+        cfg = MarketSentimentConfig()
+        self.assertFalse(cfg.futu_iv_enabled)
+        self.assertEqual(cfg.futu_us_option_underlying, "US.SPY")
+        self.assertEqual(cfg.futu_hk_option_underlying, "HK.800000")
 
 
 if __name__ == '__main__':

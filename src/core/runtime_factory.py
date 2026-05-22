@@ -83,8 +83,19 @@ def build_social_sentiment_service(config: Optional[Config] = None) -> SocialSen
     )
 
 
-def build_market_sentiment_service(config: Optional[Config] = None) -> MarketSentimentService:
-    """Create the optional market sentiment service with configurable weights."""
+def build_market_sentiment_service(
+    config: Optional[Config] = None,
+    *,
+    fetcher_manager: Optional[Any] = None,
+) -> MarketSentimentService:
+    """Create the optional market sentiment service with configurable weights.
+
+    P1: when ``futu_iv_enabled`` is set in ``market_sentiment`` config and a
+    ``fetcher_manager`` is supplied, the service uses Futu option-chain ATM IV +
+    OI-based put/call (US/HK) to improve the temperature signal, with fail-soft
+    degradation back to yfinance/akshare. ``fetcher_manager`` is passed by the
+    caller (pipeline reuses its shared manager) to avoid a duplicate instance.
+    """
     from src.services.market_sentiment_service import MarketSentimentService
     from src.analysis_config import load_market_sentiment_config
 
@@ -92,12 +103,19 @@ def build_market_sentiment_service(config: Optional[Config] = None) -> MarketSen
     ms_cfg = load_market_sentiment_config()
     weights = ms_cfg.fear_greed_weights if ms_cfg else None
     sector_enabled = ms_cfg.sector_sentiment_enabled if ms_cfg else False
+    futu_iv_enabled = ms_cfg.futu_iv_enabled if ms_cfg else False
+    us_underlying = ms_cfg.futu_us_option_underlying if ms_cfg else "US.SPY"
+    hk_underlying = ms_cfg.futu_hk_option_underlying if ms_cfg else "HK.800000"
 
     return MarketSentimentService(
         enabled=getattr(active_config, "market_sentiment_enabled", True),
         cache_ttl=getattr(active_config, "market_sentiment_cache_ttl", 300),
         weights=weights,
         sector_sentiment_enabled=sector_enabled,
+        fetcher_manager=fetcher_manager,
+        futu_iv_enabled=futu_iv_enabled,
+        futu_us_option_underlying=us_underlying,
+        futu_hk_option_underlying=hk_underlying,
     )
 
 

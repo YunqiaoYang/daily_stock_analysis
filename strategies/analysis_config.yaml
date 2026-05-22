@@ -161,6 +161,19 @@ market_sentiment:
   percentile_window_1y: 252
   percentile_window_3y: 756
 
+  # P1 — 富途期权 IV / OI Put-Call 增强（默认关闭，opt-in）
+  # 启用条件：本地 OpenD 在线 + 富途期权行情权限
+  #   - US 期权需账户资产 > $3000 解锁 LV1 期权行情
+  #   - HK 非中国大陆用户可免费获得 LV1 期权行情
+  # 启用后（仅 US / HK 生效）：
+  #   1. 用富途期权链 OI 计算的 Put/Call 比率替代不可靠的 yfinance ^PCE
+  #   2. VIX / 恒指波指不可用时，用 ATM 隐含波动率作为波动率回退输入
+  # 数据不可用 / 无权限 / OpenD 离线时自动降级回 yfinance / akshare，不阻断主流程
+  futu_iv_enabled: false
+  # 期权标的代码（富途格式，可覆盖）
+  futu_us_option_underlying: "US.SPY"
+  futu_hk_option_underlying: "HK.800000"
+
 # ============================================================
 # LLM 优化配置
 # ============================================================

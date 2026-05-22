@@ -940,6 +940,27 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-05-22T11:00:00.000Z"
+    },
+    {
+      "id": "bug-056",
+      "timestamp": "2026-05-22T11:40:00.000Z",
+      "error_message": "NameError: name 'RET_OK' is not defined (swallowed to None) when futu-api is not installed",
+      "file": "data_provider/futu_quote_fetcher.py",
+      "root_cause": "The `except ImportError` placeholder block defined KLType/SubType/KL_FIELD (and later OptionType/OptionCondType) but never RET_OK. So when futu-api is absent, any method comparing `ret != RET_OK` (get_broker_queue, the new get_index_option_iv_pc) raised NameError, caught by the outer except Exception and silently degraded to None — indistinguishable from a real call failure. Latent since P0; never surfaced because no test drove the real FutuQuoteFetcher methods in a futu-absent env.",
+      "fix": "Added `RET_OK = 0` (the real futu value) to the placeholder block. Exposed by the new P1-1 option-IV fetcher tests; also fixed those tests to override _ensure_connected (which returns False when futu-api is absent) so the injected stub ctx is used regardless of install state.",
+      "tags": [
+        "name-error",
+        "missing-placeholder",
+        "silent-swallow",
+        "futu",
+        "test-env-dependent",
+        "P1"
+      ],
+      "related_bugs": [
+        "bug-055"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-05-22T11:40:00.000Z"
     }
   ]
 }

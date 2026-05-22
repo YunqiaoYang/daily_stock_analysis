@@ -175,8 +175,10 @@ class StockAnalysisPipeline:
         if self.social_sentiment_service is not None and self.social_sentiment_service.is_available:
             logger.info("Social sentiment service enabled (Reddit/X/Polymarket, US stocks only)")
 
-        # 初始化市场情绪温度计
-        self.market_sentiment_service = market_sentiment_service or build_market_sentiment_service(self.config)
+        # 初始化市场情绪温度计（P1: 复用共享 fetcher_manager 以支持富途期权 IV/PC）
+        self.market_sentiment_service = market_sentiment_service or build_market_sentiment_service(
+            self.config, fetcher_manager=self.fetcher_manager
+        )
         if self.market_sentiment_service is not None and self.market_sentiment_service.enabled:
             logger.info("Market sentiment service enabled (market temperature + breadth + regime)")
 

@@ -14,12 +14,17 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
 _MARKET_SENTIMENT_CACHE_TTL_DEFAULT = 300
 _HISTORY_CACHE_TTL = 3600  # 1 hour for historical data
+
+# P1 — 富途期权标的默认代码（config 可覆盖）。
+# US 用流动性好的可期权 ETF 代理；HK 用恒指期权标的。
+_DEFAULT_US_OPTION_UNDERLYING = "US.SPY"
+_DEFAULT_HK_OPTION_UNDERLYING = "HK.800000"
 
 
 @dataclass
@@ -64,12 +69,22 @@ class MarketSentimentService:
         cache_ttl: int = _MARKET_SENTIMENT_CACHE_TTL_DEFAULT,
         weights: Optional[dict] = None,
         sector_sentiment_enabled: bool = False,
+        fetcher_manager: Optional[Any] = None,
+        futu_iv_enabled: bool = False,
+        futu_us_option_underlying: str = _DEFAULT_US_OPTION_UNDERLYING,
+        futu_hk_option_underlying: str = _DEFAULT_HK_OPTION_UNDERLYING,
     ):
         self._enabled = enabled
         self._cache_ttl = cache_ttl
         self._cache: dict[str, tuple[float, MarketSentiment]] = {}
         self._history_cache: dict[str, tuple[float, list[float]]] = {}
         self._sector_sentiment_enabled = sector_sentiment_enabled
+
+        # P1 — 富途期权 IV/PC（默认关闭：不配置也可运行，配置后增强能力）
+        self._fetcher_manager = fetcher_manager
+        self._futu_iv_enabled = futu_iv_enabled
+        self._futu_us_option_underlying = futu_us_option_underlying
+        self._futu_hk_option_underlying = futu_hk_option_underlying
 
         # T-018: 可配置权重
         w = weights or {}
@@ -250,22 +265,60 @@ class MarketSentimentService:
             return "ranging"
         return "trending_up"
 
+    # ── 富途期权 IV/PC（共用，fail-soft）─────────────────────
+
+    def _fetch_futu_option_iv_pc(
+        self, underlying_code: str
+    ) -> Optional[dict]:
+        """通过 fetcher_manager 取富途期权 ATM IV + Put/Call 比率。
+
+        门控：``futu_iv_enabled=False`` 或无 fetcher_manager 时直接返回 None
+        （不消费数据源、行为不变）。任何异常 fail-soft 返回 None，降级不阻断。
+
+        Returns:
+            ``{"atm_iv": float|None, "put_call_ratio": float|None}`` 或 None。
+        """
+        if not self._futu_iv_enabled or self._fetcher_manager is None:
+            return None
+        try:
+            return self._fetcher_manager.get_option_iv_pc(underlying_code)
+        except Exception as e:  # pragma: no cover - defensive, manager 已 fail-soft
+            logger.debug(f"富途期权 IV/PC 获取失败 ({underlying_code}): {e}")
+            return None
+
     # ── 美股 ──────────────────────────────────────────────
 
     def _fetch_us_sentiment(self) -> MarketSentiment:
         result = MarketSentiment(market="us", temperature="neutral")
+
+        # P1 — 富途期权数据（可选增强；失败/关闭时为 None，降级不阻断）
+        futu_opt = self._fetch_futu_option_iv_pc(self._futu_us_option_underlying)
+        futu_iv = futu_opt.get("atm_iv") if futu_opt else None
+        futu_pcr = futu_opt.get("put_call_ratio") if futu_opt else None
+
         vix = self._fetch_us_vix()
         if vix is not None:
             result.vix_or_equivalent = vix
             result.source_notes.append("yfinance:VIX")
+        elif futu_iv is not None:
+            # (b) VIX 不可用时，用富途 ATM IV 作为波动率回退输入
+            vix = futu_iv
+            result.vix_or_equivalent = futu_iv
+            result.source_notes.append("futu:US_IV")
         ad_ratio = self._fetch_us_advance_decline()
         if ad_ratio is not None:
             result.advance_decline_ratio = ad_ratio
             result.source_notes.append("yfinance:NYSE涨跌")
-        pcr = self._fetch_us_put_call_ratio()
-        if pcr is not None:
+        # (a) 富途 OI Put/Call 优先替代不可靠的 yfinance ^PCE；缺失才回退
+        if futu_pcr is not None:
+            pcr = futu_pcr
             result.put_call_ratio = pcr
-            result.source_notes.append("yfinance:Put/Call")
+            result.source_notes.append("futu:US_PutCall")
+        else:
+            pcr = self._fetch_us_put_call_ratio()
+            if pcr is not None:
+                result.put_call_ratio = pcr
+                result.source_notes.append("yfinance:Put/Call")
         result.fear_greed_score = self._compute_fear_greed(
             ad_ratio=ad_ratio, vix=vix, put_call=pcr, is_us=True
         )
@@ -377,15 +430,34 @@ class MarketSentimentService:
 
     def _fetch_hk_sentiment(self) -> MarketSentiment:
         result = MarketSentiment(market="hk", temperature="neutral")
+
+        # P1 — 富途期权数据（可选增强；失败/关闭时为 None，降级不阻断）
+        futu_opt = self._fetch_futu_option_iv_pc(self._futu_hk_option_underlying)
+        futu_iv = futu_opt.get("atm_iv") if futu_opt else None
+        futu_pcr = futu_opt.get("put_call_ratio") if futu_opt else None
+
         vix = self._fetch_hk_volatility()
         if vix is not None:
             result.vix_or_equivalent = vix
             result.source_notes.append("akshare:恒生波指")
+        elif futu_iv is not None:
+            # (b) 恒指波指不可用时，用富途 ATM IV 作为波动率回退输入
+            vix = futu_iv
+            result.vix_or_equivalent = futu_iv
+            result.source_notes.append("futu:HK_IV")
         ad_ratio = self._fetch_hk_advance_decline()
         if ad_ratio is not None:
             result.advance_decline_ratio = ad_ratio
             result.source_notes.append("akshare:港股涨跌")
-        result.fear_greed_score = self._compute_fear_greed(ad_ratio=ad_ratio, vix=vix)
+        # (a) 富途 OI Put/Call 喂给恐惧贪婪计算（港股原先无 put_call 路径）
+        put_call = None
+        if futu_pcr is not None:
+            put_call = futu_pcr
+            result.put_call_ratio = put_call
+            result.source_notes.append("futu:HK_PutCall")
+        result.fear_greed_score = self._compute_fear_greed(
+            ad_ratio=ad_ratio, vix=vix, put_call=put_call
+        )
         result.temperature_score = result.fear_greed_score
         result.temperature = self._score_to_temperature(result.fear_greed_score)
         result.breadth_health = self._compute_breadth_health(ad_ratio)

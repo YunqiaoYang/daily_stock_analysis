@@ -646,6 +646,12 @@ class MarketSentimentConfig:
     sector_sentiment_enabled: bool = False
     percentile_window_1y: int = 252
     percentile_window_3y: int = 756
+    # P1 — 富途期权 IV/PC 增强（默认关闭：需 OpenD + 期权权限）。
+    # 启用后：US/HK 用富途 OI Put/Call 替代不可靠的 yfinance ^PCE，
+    # 并在 VIX 不可用时以 ATM IV 作为波动率回退输入。
+    futu_iv_enabled: bool = False
+    futu_us_option_underlying: str = "US.SPY"
+    futu_hk_option_underlying: str = "HK.800000"
     fear_greed_weights: Dict[str, float] = field(default_factory=lambda: {
         "advance_decline": 0.30,
         "new_high_new_low": 0.25,
@@ -681,6 +687,13 @@ def load_market_sentiment_config(config_path: Optional[str] = None) -> MarketSen
     config.sector_sentiment_enabled = bool(ms.get("sector_sentiment_enabled", False))
     config.percentile_window_1y = int(ms.get("percentile_window_1y", 252))
     config.percentile_window_3y = int(ms.get("percentile_window_3y", 756))
+    config.futu_iv_enabled = bool(ms.get("futu_iv_enabled", False))
+    config.futu_us_option_underlying = str(
+        ms.get("futu_us_option_underlying", "US.SPY")
+    )
+    config.futu_hk_option_underlying = str(
+        ms.get("futu_hk_option_underlying", "HK.800000")
+    )
 
     weights = ms.get("fear_greed_weights", {})
     if weights:
