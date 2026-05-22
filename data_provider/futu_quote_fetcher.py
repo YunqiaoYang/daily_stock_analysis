@@ -26,6 +26,7 @@ FutuQuoteFetcher - 富途 OpenD 行情数据源
 """
 
 import logging
+import math
 import os
 import re
 from datetime import datetime, timedelta
@@ -96,6 +97,9 @@ def _first_present_column(df: 'pd.DataFrame', candidates) -> Optional[str]:
     return None
 
 
+_IV_VIX_SCALE_MAX_POINTS = 200.0  # IV 点数合理上限；>200（如单位错位）视为脏数据丢弃
+
+
 def _normalize_iv_to_vix_scale(iv: Optional[float]) -> Optional[float]:
     """把期权 IV 归一到与 VIX 可比的「点数」口径（如 22.5），供波动率回退使用。
 
@@ -103,10 +107,17 @@ def _normalize_iv_to_vix_scale(iv: Optional[float]) -> Optional[float]:
     下游 ``_compute_fear_greed`` 的 VIX 评分按点数口径（``100-(vix-10)*5``）计算，
     若直接喂小数会被严重误标为「极度贪婪」。启发式：IV < 2.0 视为小数（×100），
     否则视为已是点数。VIX 极少 < 2，期权 IV 小数极少 ≥ 2，两域基本不重叠。
+
+    sanity guard（review F5）：None / 非有限（NaN/inf）/ 非正（≤0）的 IV 直接返回
+    None（干净降级回 yfinance/akshare，绝不喂下游产生**捏造**的极端恐惧/贪婪分）；
+    归一后超出合理带（>200 点）的也丢弃——这些都是单位错位或脏数据，不是真信号。
     """
-    if iv is None:
+    if iv is None or not math.isfinite(iv) or iv <= 0:
         return None
-    return round(iv * 100, 2) if iv < 2.0 else round(iv, 2)
+    scaled = round(iv * 100, 2) if iv < 2.0 else round(iv, 2)
+    if scaled > _IV_VIX_SCALE_MAX_POINTS:
+        return None
+    return scaled
 
 
 def _is_hk_code(stock_code: str) -> bool:

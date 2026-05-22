@@ -87,55 +87,76 @@ class AlignmentDirectionTest(unittest.TestCase):
         self.assertIsNone(aligned.signal_override)
 
 
-class RiskVetoTest(unittest.TestCase):
-    """共存 Step B / R1-B — RiskAgent veto 优先于算法 long.
+class AgentAuthorityModeTest(unittest.TestCase):
+    """共存 Step B — agent_authority_mode：Agent 管线为方向权威.
 
-    Agent 路径用 risk_veto_active=True：算法 long 时，**不**强拉 buy，保留
-    Agent 看跌/持有结论，冲突记为有证据的 llm_override（veto 优先）。
-    普通模式 risk_veto_active=False（默认），行为不变（强制对齐）。
+    Agent 路径用 agent_authority_mode=True：算法 long 时，**不**强拉 buy，保留
+    Agent（含 RiskAgent）看跌/持有结论，冲突记为有证据的 llm_override（可审计）。
+    普通模式 agent_authority_mode=False（默认），行为不变（强制对齐）。
+    注意：该模式不读取具体 veto 信号，只是把方向权威让给 Agent 管线整体。
     """
 
-    def test_veto_keeps_sell_when_algo_long(self):
-        """veto 激活 + 算法 long + Agent 卖出 → 保留卖出(不强拉 buy)."""
+    def test_authority_keeps_sell_when_algo_long(self):
+        """权威模式 + 算法 long + Agent 卖出 → 保留卖出(不强拉 buy)."""
         result = _make_result(operation_advice="卖出", decision_type="sell")
         aligned = align_result_with_algorithm(
-            result, _make_algo(), risk_veto_active=True)
+            result, _make_algo(), agent_authority_mode=True)
         self.assertEqual(aligned.decision_type, "sell")
         self.assertEqual(aligned.operation_advice, "卖出")
 
-    def test_veto_records_evidenced_override(self):
-        """veto 优先时冲突仍记为 llm_override(可审计)."""
+    def test_authority_records_evidenced_override(self):
+        """权威模式冲突仍记为 llm_override(可审计)，文案诚实不假称 veto."""
         result = _make_result(operation_advice="卖出", decision_type="sell")
         aligned = align_result_with_algorithm(
-            result, _make_algo(), risk_veto_active=True)
+            result, _make_algo(), agent_authority_mode=True)
         self.assertIsNotNone(aligned.signal_override)
-        self.assertIn("veto takes precedence",
-                      aligned.signal_override.get("reason", ""))
+        reason = aligned.signal_override.get("reason", "")
+        self.assertIn("Agent authority kept over algorithm long", reason)
+        # F1: 文案不得假称具体 RiskAgent veto（审计诚实性）
+        self.assertNotIn("veto", reason.lower())
 
-    def test_without_veto_still_forces_buy(self):
-        """对照：无 veto(默认)时算法 long 仍强拉 buy(普通模式行为不变)."""
+    def test_without_authority_still_forces_buy(self):
+        """对照：默认(普通模式)算法 long 仍强拉 buy."""
         result = _make_result(operation_advice="卖出", decision_type="sell")
         aligned = align_result_with_algorithm(result, _make_algo())
         self.assertEqual(aligned.decision_type, "buy")
         self.assertEqual(aligned.operation_advice, "买入")
 
-    def test_veto_does_not_stamp_buy_sniper_points(self):
-        """veto 保留看跌时，不把算法买入 entry/stop 盖进 sniper_points."""
+    def test_authority_keeps_advice_bearish_when_decision_type_not_sell(self):
+        """F6: is_bearish(建议"清仓") 但 decision_type≠sell + 权威模式 → 保留, 不强拉."""
+        result = _make_result(operation_advice="清仓", decision_type="hold")
+        aligned = align_result_with_algorithm(
+            result, _make_algo(), agent_authority_mode=True)
+        # 保留 Agent 的看跌建议（不被算法 long 强拉成 buy）
+        self.assertEqual(aligned.operation_advice, "清仓")
+        self.assertEqual(aligned.decision_type, "hold")
+        self.assertIsNotNone(aligned.signal_override)
+
+    def test_authority_noop_when_agent_already_agrees_buy(self):
+        """F6-LOW: 权威模式 + 算法 long + Agent 已买入 → 无 override(一致不记冲突)."""
+        result = _make_result(operation_advice="买入", decision_type="buy")
+        aligned = align_result_with_algorithm(
+            result, _make_algo(), agent_authority_mode=True)
+        self.assertEqual(aligned.decision_type, "buy")
+        self.assertIsNone(aligned.signal_override)
+
+    def test_authority_does_not_stamp_buy_sniper_points(self):
+        """权威模式保留看跌时，不把算法买入 entry/stop 盖进 sniper_points."""
         dash = {"battle_plan": {"sniper_points": {"ideal_buy": 999.0, "stop_loss": 980.0}}}
         result = _make_result(
             operation_advice="卖出", decision_type="sell", dashboard=dash)
         aligned = align_result_with_algorithm(
             result, _make_algo(entry_price=1500.0, stop_loss=1450.0),
-            risk_veto_active=True)
+            agent_authority_mode=True)
         sp = aligned.dashboard["battle_plan"]["sniper_points"]
-        # ideal_buy 未被算法 entry(1500) 覆盖（veto 跳过 sniper 对齐）
+        # ideal_buy 未被算法 entry(1500) 覆盖（权威模式跳过 sniper 对齐）
         self.assertEqual(sp["ideal_buy"], 999.0)
 
-    def test_veto_irrelevant_when_algo_cash(self):
-        """算法 cash 时 veto 无影响：看多 LLM 仍被拦成 hold（与 veto 无关）."""
+    def test_authority_irrelevant_when_algo_cash(self):
+        """算法 cash 时权威模式无影响：看多 LLM 仍被拦成 hold（与该模式无关）."""
         result = _make_result(operation_advice="买入", decision_type="buy")
         aligned = align_result_with_algorithm(
-            result, _make_algo(direction="cash"), risk_veto_active=True)
+            result, _make_algo(direction="cash"), agent_authority_mode=True)
         self.assertEqual(aligned.decision_type, "hold")
 
     def test_no_algo_signal_passthrough(self):

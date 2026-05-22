@@ -1139,7 +1139,7 @@ def align_result_with_algorithm(
     algorithm_signal: Optional[Dict[str, Any]],
     position_sizing: Optional[Dict[str, Any]] = None,
     override_gate: Optional[Any] = None,
-    risk_veto_active: bool = False,
+    agent_authority_mode: bool = False,
 ) -> "AnalysisResult":
     """Enforce algorithm signal authority over LLM output (T-021 Gate 0).
 
@@ -1150,12 +1150,16 @@ def align_result_with_algorithm(
     - Position strategy suggested_position enforced from PositionSizer/Kelly
     - Conflicts are resolved to algorithm or recorded as llm_override
 
-    ``risk_veto_active`` (coexistence Step B / R1-B): when the Agent's RiskAgent
-    has vetoed a buy, an algorithm ``long`` direction must NOT be force-aligned
-    back to buy — the veto is a legitimate evidenced disagreement and takes
-    precedence. In that case the bearish/hold stance is kept and the conflict is
-    recorded as an ``llm_override`` (so the algorithm/veto disagreement is
-    auditable) rather than steam-rolled. Defaults False (normal mode unaffected).
+    ``agent_authority_mode`` (coexistence Step B): in Agent mode the multi-agent
+    pipeline (TechnicalAgent → IntelAgent → RiskAgent → DecisionAgent) is itself
+    the risk-considered decision authority — its bearish/hold conclusion already
+    incorporates RiskAgent's veto/downgrade. So an algorithm ``long`` must NOT be
+    force-aligned back to buy here; the Agent's stance is kept and the
+    algorithm-vs-Agent conflict is recorded as an ``llm_override`` (auditable)
+    rather than steam-rolled. NOTE: this flag does NOT itself read any RiskAgent
+    veto signal — it simply yields direction authority to the Agent pipeline as a
+    whole. Defaults False (normal mode has no such pipeline → algorithm direction
+    is force-enforced to prevent an unevidenced LLM reversal).
 
     Returns a new AnalysisResult with alignment applied (immutable pattern).
     """
@@ -1203,16 +1207,19 @@ def align_result_with_algorithm(
             "hold",
         )
         if is_bearish or result.decision_type in ("sell",):
-            if risk_veto_active:
-                # Coexistence R1-B: RiskAgent veto takes precedence over an
-                # algorithm long. Do NOT force buy; keep the bearish/hold stance
-                # and record the algorithm-vs-veto conflict as an evidenced
-                # override so it is auditable (algorithm authority yields to a
-                # higher-priority risk signal, not to an unevidenced LLM whim).
+            if agent_authority_mode:
+                # Coexistence Step B: in Agent mode the multi-agent pipeline
+                # (incl. RiskAgent) is the risk-considered decision authority, so
+                # an algorithm long does NOT force buy over the Agent's bearish/
+                # hold conclusion. Keep the Agent stance and record the
+                # algorithm-vs-Agent conflict as an evidenced override so it is
+                # auditable. (This does not assert a specific RiskAgent veto — it
+                # yields direction authority to the Agent pipeline as a whole.)
                 override_entries.append(
-                    f"algorithm direction is long but RiskAgent vetoed buy "
-                    f"(kept '{result.operation_advice}'/{result.decision_type}); "
-                    f"veto takes precedence"
+                    f"algorithm direction is long but the Agent pipeline "
+                    f"(risk-considered) concluded "
+                    f"'{result.operation_advice}'/{result.decision_type}; "
+                    f"Agent authority kept over algorithm long"
                 )
             else:
                 rl = result.report_language
@@ -1226,11 +1233,12 @@ def align_result_with_algorithm(
                 ))
 
         # Align sniper_points from dashboard if present.
-        # Coexistence R1-B: when RiskAgent vetoed the buy, we are NOT entering,
-        # so do NOT stamp the algorithm's buy entry/stop/tp into sniper_points
-        # (that would contradict the kept hold/sell stance). Skip the block.
+        # Coexistence Step B: under Agent authority mode the Agent's bearish/hold
+        # conclusion stands, so we are NOT entering — do NOT stamp the algorithm's
+        # buy entry/stop/tp into sniper_points (that would contradict the kept
+        # stance). Skip the block.
         dash = result.dashboard
-        if isinstance(dash, dict) and not risk_veto_active:
+        if isinstance(dash, dict) and not agent_authority_mode:
             bp = dash.get("battle_plan")
             if isinstance(bp, dict):
                 sp = bp.get("sniper_points")

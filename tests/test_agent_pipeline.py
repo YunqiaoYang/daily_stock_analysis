@@ -888,6 +888,115 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
             self.assertEqual(saved_kwargs["name"], "科创芯片ETF")
 
 
+class TestAnalyzeWithAgentDecisionCoreAlignment(unittest.TestCase):
+    """F4 — the REAL Agent-path L2 align block (pipeline._analyze_with_agent) runs.
+
+    Prior coverage only asserted `decision_core` is passed to a MOCKED
+    _analyze_with_agent. This drives the real method with a stubbed executor and
+    asserts the algorithm signal is (a) stamped onto the result and (b) actually
+    aligned at the production call site — a bullish Agent dashboard with an
+    algorithm `cash` signal must be forced to hold. Deleting the align call or
+    flipping agent_authority_mode would change these assertions.
+    """
+
+    def _make_pipeline(self):
+        with patch('src.core.pipeline.get_config') as mock_config, \
+             patch('src.core.pipeline.get_db'), \
+             patch('src.core.pipeline.DataFetcherManager'), \
+             patch('src.core.pipeline.GeminiAnalyzer'), \
+             patch('src.core.pipeline.NotificationService'), \
+             patch('src.core.runtime_factory.build_search_service') as mock_search:
+            mock_search.return_value = MagicMock(is_available=False)
+            mock_cfg = MagicMock()
+            mock_cfg.max_workers = 2
+            mock_cfg.agent_mode = True
+            mock_cfg.agent_max_steps = 10
+            mock_cfg.agent_skills = []
+            mock_cfg.bocha_api_keys = []
+            mock_cfg.tavily_api_keys = []
+            mock_cfg.brave_api_keys = []
+            mock_cfg.serpapi_keys = []
+            mock_cfg.searxng_base_urls = []
+            mock_cfg.searxng_public_instances_enabled = False
+            mock_cfg.news_max_age_days = 7
+            mock_cfg.enable_realtime_quote = True
+            mock_cfg.enable_chip_distribution = True
+            mock_cfg.realtime_source_priority = []
+            mock_cfg.report_integrity_enabled = False
+            mock_cfg.save_context_snapshot = False
+            mock_config.return_value = mock_cfg
+            from src.core.pipeline import StockAnalysisPipeline
+            pipeline = StockAnalysisPipeline(config=mock_cfg)
+            return pipeline
+
+    def _bullish_agent_result(self):
+        from src.agent.executor import AgentResult
+        return AgentResult(
+            success=True, content="{}",
+            dashboard={
+                "stock_name": "Apple", "sentiment_score": 85,
+                "trend_prediction": "看多", "operation_advice": "买入",
+                "decision_type": "buy",
+                "dashboard": {"battle_plan": {"sniper_points": {
+                    "ideal_buy": 200.0, "stop_loss": 190.0}}},
+            },
+            provider="test",
+        )
+
+    def test_cash_algo_forces_bullish_agent_to_hold(self):
+        from src.enums import ReportType
+        pipeline = self._make_pipeline()
+        with patch('src.agent.factory.build_agent_executor') as mock_build:
+            mock_exec = MagicMock()
+            mock_exec.run.return_value = self._bullish_agent_result()
+            mock_build.return_value = mock_exec
+
+            decision_core = {"algorithm_signal": {
+                "direction": "cash", "signal_source": "algorithm",
+                "confidence": 0.0, "triggered_rules": []}}
+            result = pipeline._analyze_with_agent(
+                code="AAPL", report_type=ReportType.SIMPLE, query_id="q-f4",
+                stock_name="Apple", realtime_quote=None, chip_data=None,
+                decision_core=decision_core,
+            )
+
+        self.assertIsNotNone(result)
+        # Real align ran: algo=cash forced the bullish Agent buy → hold.
+        self.assertEqual(result.decision_type, "hold")
+        # algorithm_signal stamped onto the result (was NULL before coexistence).
+        self.assertIsNotNone(result.algorithm_signal)
+        self.assertEqual(result.algorithm_signal["direction"], "cash")
+
+    def test_long_algo_agent_authority_keeps_agent_sell(self):
+        """算法 long + Agent 卖出 + Agent 权威模式 → 保留 sell（不强拉 buy），记 override."""
+        from src.enums import ReportType
+        from src.agent.executor import AgentResult
+        pipeline = self._make_pipeline()
+        bearish = AgentResult(
+            success=True, content="{}",
+            dashboard={"stock_name": "Apple", "sentiment_score": 30,
+                       "trend_prediction": "看空", "operation_advice": "卖出",
+                       "decision_type": "sell"},
+            provider="test")
+        with patch('src.agent.factory.build_agent_executor') as mock_build:
+            mock_exec = MagicMock()
+            mock_exec.run.return_value = bearish
+            mock_build.return_value = mock_exec
+            decision_core = {"algorithm_signal": {
+                "direction": "long", "signal_source": "algorithm",
+                "confidence": 0.7, "entry_price": 200.0, "triggered_rules": []}}
+            result = pipeline._analyze_with_agent(
+                code="AAPL", report_type=ReportType.SIMPLE, query_id="q-f4b",
+                stock_name="Apple", realtime_quote=None, chip_data=None,
+                decision_core=decision_core)
+
+        self.assertIsNotNone(result)
+        # Agent authority: sell kept (NOT force-flipped to buy).
+        self.assertEqual(result.decision_type, "sell")
+        self.assertIsNotNone(result.signal_override)
+        self.assertIn("Agent authority kept", result.signal_override.get("reason", ""))
+
+
 class TestUSDataEnrichment(unittest.TestCase):
     """US-specific data enrichment helpers."""
 

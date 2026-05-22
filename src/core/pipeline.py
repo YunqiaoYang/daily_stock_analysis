@@ -686,12 +686,18 @@ class StockAnalysisPipeline:
         current_price = float(getattr(realtime_quote, "price", 0) or 0)
         self._compute_position_sizing(code, stock_name, history_df, current_price, ec)
 
+        # F3: _fetch_capital_flow_dict 往 ec 写的是 CapitalFlow 对象（普通模式给
+        # analyzer 类型化格式化用）；Agent 路径走 json.dumps 注入 prompt，需转成 dict，
+        # 否则 default=str 出无用的 "CapitalFlow(...)" repr 串（与 broker_queue 的
+        # as_dict() 口径对齐）。
+        cf = ec.get("capital_flow")
+        capital_flow_dict = cf.as_dict() if hasattr(cf, "as_dict") else cf
         return {
             "algorithm_signal": ec.get("algorithm_signal"),
             "position_sizing": ec.get("position_sizing"),
             "atr_levels": ec.get("atr_levels"),
             "broker_queue": ec.get("broker_queue"),
-            "capital_flow": ec.get("capital_flow"),
+            "capital_flow": capital_flow_dict,
             "market_sentiment": ec.get("market_sentiment"),
             "sector_sentiment": ec.get("sector_sentiment"),
             "data_source_availability": ec.get("data_source_availability"),
@@ -2277,9 +2283,10 @@ class StockAnalysisPipeline:
         共存方案 Step B：``decision_core``（由 ``_compute_decision_core_for_agent``
         在分叉前算好）携带 SignalEngine 的 ``algorithm_signal`` + 凯利仓位。它被
         (L1) 注入 Agent 上下文供 LLM/DecisionAgent 知情推理，并在 result 装配后
-        (L2) 经 ``align_result_with_algorithm`` 强制对齐算法方向——但 RiskAgent 的
-        veto 通过 ``override_gate`` 优先（算法 long + veto 时不强拉 buy，记为有证据
-        的 override）。``decision_core`` 缺失时退化为旧行为（纯 Agent 自主）。
+        (L2) 经 ``align_result_with_algorithm(agent_authority_mode=True)`` 对齐：
+        Agent 管线（含 RiskAgent）作为风险已考量的方向权威，算法 long **不**强制
+        覆盖 Agent 的看跌/持有结论，冲突记为有证据的 ``llm_override``（可审计）。
+        ``decision_core`` 缺失时退化为旧行为（纯 Agent 自主）。
         """
         try:
             from src.agent.factory import build_agent_executor
@@ -2372,10 +2379,11 @@ class StockAnalysisPipeline:
                     result.change_pct = getattr(realtime_quote, 'change_pct', None)
 
             # 共存 Step B (L2) — 把分叉前算好的算法信号写进 result，并经
-            # align_result_with_algorithm 对齐。Agent 路径用 risk_veto_active=True：
+            # align_result_with_algorithm 对齐。Agent 路径用 agent_authority_mode=True：
             # 多 Agent 管线（含 RiskAgent）本身就是风险已考量的决策权威，故算法 long
-            # **不**强制覆盖 Agent 的看跌/持有结论，冲突记为有证据的 llm_override
-            # （R1-B：veto 优先）。decision_core 缺失则跳过（退化为旧 Agent 行为）。
+            # **不**强制覆盖 Agent 的看跌/持有结论，冲突记为有证据的 llm_override。
+            # 注意：这只是把方向权威让给 Agent 管线整体，并非读取某个具体 veto 信号。
+            # decision_core 缺失则跳过（退化为旧 Agent 行为）。
             algo_signal = (decision_core or {}).get("algorithm_signal")
             if result and algo_signal:
                 try:
@@ -2385,14 +2393,16 @@ class StockAnalysisPipeline:
                         result,
                         algo_signal,
                         position_sizing=(decision_core or {}).get("position_sizing"),
-                        risk_veto_active=True,
+                        agent_authority_mode=True,
                     )
                     logger.info(
-                        "[%s] Agent 决策核对齐: algo_dir=%s (veto 优先, 不强拉 buy)",
+                        "[%s] Agent 决策核对齐: algo_dir=%s (Agent 管线为方向权威, 算法 long 不强拉 buy)",
                         code, algo_signal.get("direction"),
                     )
                 except Exception as e:
-                    logger.warning("[%s] Agent 决策核对齐失败（fail-soft）: %s", code, e)
+                    # align 是「算法权威」强约束点（AGENTS.md §7），异常用 error+栈日志
+                    # 区分代码回归与数据问题，而非静默降级成未对齐输出。仍 fail-soft 不中断。
+                    logger.error("[%s] Agent 决策核对齐失败（fail-soft）: %s", code, e, exc_info=True)
 
             # Agent weak integrity: placeholder fill only, no LLM retry
             if result and getattr(self.config, "report_integrity_enabled", False):

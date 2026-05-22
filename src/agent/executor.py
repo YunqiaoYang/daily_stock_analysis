@@ -34,6 +34,36 @@ from src.market_context import get_market_role, get_market_guidelines
 logger = logging.getLogger(__name__)
 
 
+def _format_decision_core_block(context: Optional[Dict[str, Any]]) -> str:
+    """共存 Step B (L1) — 把分叉前算好的算法信号 / 凯利仓位 / 资金流序列化成 prompt 块.
+
+    作为权威参考注入 Agent prompt：LLM 应解释它、可提出有证据的异议，不应无证据地
+    推翻其方向。被 ``_build_user_message``（慢速工具路径）和 ``_run_bundle_dashboard``
+    （常用 fast-bundle 路径）共用——否则注入会在常用路径变成死代码（review F2）。
+    缺失字段不注入。
+    """
+    if not context:
+        return ""
+    blocks: List[str] = []
+    if context.get("algorithm_signal"):
+        blocks.append(
+            "\n[系统已计算的算法信号（权威参考，请解释并以此为决策基准；"
+            "如有不同意见须给出明确证据）]\n"
+            f"{json.dumps(context['algorithm_signal'], ensure_ascii=False, default=str)}"
+        )
+    if context.get("position_sizing"):
+        blocks.append(
+            "\n[系统已计算的凯利仓位建议]\n"
+            f"{json.dumps(context['position_sizing'], ensure_ascii=False, default=str)}"
+        )
+    if context.get("capital_flow"):
+        blocks.append(
+            "\n[系统已获取的资金流]\n"
+            f"{json.dumps(context['capital_flow'], ensure_ascii=False, default=str)}"
+        )
+    return "".join(blocks)
+
+
 # ============================================================
 # Agent result
 # ============================================================
@@ -727,6 +757,8 @@ class AgentExecutor:
         if not isinstance(bundle, dict):
             return AgentResult(success=False, error="analysis_bundle is required for fast dashboard path")
 
+        # 共存 Step B (L1) — fast-bundle 是常用路径，必须在这里也注入算法信号，
+        # 否则 _build_user_message 里的注入是死代码（review F2）。
         messages = [
             {"role": "system", "content": self._build_fast_system_prompt(context, chat_mode=False)},
             {
@@ -737,6 +769,7 @@ class AgentExecutor:
                     f"股票名称: {context.get('stock_name', '')}\n\n"
                     "以下是后端已聚合的 analysis_bundle，请直接基于它输出决策仪表盘 JSON：\n"
                     f"{json.dumps(bundle, ensure_ascii=False, default=str)}"
+                    f"{_format_decision_core_block(context)}"
                 ),
             },
         ]
@@ -1026,25 +1059,8 @@ class AgentExecutor:
                 parts.append(f"\n[系统已获取的筹码分布]\n{json.dumps(context['chip_distribution'], ensure_ascii=False)}")
             if context.get("news_context"):
                 parts.append(f"\n[系统已获取的新闻与舆情情报]\n{context['news_context']}")
-            # 共存 Step B (L1) — 注入分叉前算好的 SignalEngine 算法信号（含 P0/P1
-            # 触发规则）+ 凯利仓位，作为权威参考。LLM 应解释它、可提出有证据的异议，
-            # 不应无证据地推翻其方向。
-            if context.get("algorithm_signal"):
-                parts.append(
-                    "\n[系统已计算的算法信号（权威参考，请解释并以此为决策基准；"
-                    "如有不同意见须给出明确证据）]\n"
-                    f"{json.dumps(context['algorithm_signal'], ensure_ascii=False, default=str)}"
-                )
-            if context.get("position_sizing"):
-                parts.append(
-                    f"\n[系统已计算的凯利仓位建议]\n"
-                    f"{json.dumps(context['position_sizing'], ensure_ascii=False, default=str)}"
-                )
-            if context.get("capital_flow"):
-                parts.append(
-                    f"\n[系统已获取的资金流]\n"
-                    f"{json.dumps(context['capital_flow'], ensure_ascii=False, default=str)}"
-                )
+            # 共存 Step B (L1) — 注入分叉前算好的 SignalEngine 算法信号 + 凯利仓位。
+            parts.append(_format_decision_core_block(context))
 
         parts.append("\n请使用可用工具获取缺失的数据（如历史K线、新闻等），然后以决策仪表盘 JSON 格式输出分析结果。")
         return "\n".join(parts)

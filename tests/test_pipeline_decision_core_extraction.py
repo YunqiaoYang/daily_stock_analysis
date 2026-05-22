@@ -153,6 +153,74 @@ class TestComputeDecisionCoreForAgent:
             "AAPL", "Apple", trend, None, [], None, SimpleNamespace(price=0), None)
         assert out["algorithm_signal"] is None
 
+    @pytest.mark.unit
+    def test_capital_flow_returned_as_dict_not_dataclass(self):
+        """F3: capital_flow 必须是 dict（非 CapitalFlow 对象），否则注入 prompt
+        会序列化成无用 repr 串。"""
+        from src.services.capital_flow_service import CapitalFlow
+        pipe = _shell()
+        pipe.market_sentiment_service = None
+        pipe.sector_sentiment_service = None
+        pipe.position_sizer = None
+        pipe.signal_engine = None
+        cf = CapitalFlow(code="600519", market="cn", main_force_direction="inflow",
+                         source_notes=["akshare"])
+
+        def _fake_fetch_cf(code, enhanced_context=None):
+            # mirror production: _fetch_capital_flow_dict writes the OBJECT into ec
+            if enhanced_context is not None:
+                enhanced_context["capital_flow"] = cf
+            return cf.as_dict()
+        pipe._fetch_broker_queue_dict = lambda code, enhanced_context=None: None
+        pipe._fetch_capital_flow_dict = _fake_fetch_cf
+        pipe._build_sector_sentiment_dict = lambda code, enhanced_context=None: None
+        # signal_engine None → _compute_algorithm_signal returns early, but the
+        # capital_flow fetch helper isn't called then. Give a minimal engine so the
+        # fetch path runs and writes ec['capital_flow'].
+        pipe.signal_engine = MagicMock()
+        pipe.signal_engine.generate_signal.return_value = SimpleNamespace(
+            direction="cash", confidence=0.0, entry_price=None, stop_loss=None,
+            take_profit=None, breakout_price=None, signal_source="algorithm",
+            triggered_rules=[])
+
+        trend = SimpleNamespace(to_dict=lambda: {}, resistance_levels=[])
+        out = pipe._compute_decision_core_for_agent(
+            "600519", "茅台", trend, None, [], None, SimpleNamespace(price=100.0), None)
+
+        assert out["capital_flow"] is not None
+        assert isinstance(out["capital_flow"], dict)
+        assert out["capital_flow"]["main_force_direction"] == "inflow"
+        # 关键：不是 CapitalFlow 对象
+        assert not isinstance(out["capital_flow"], CapitalFlow)
+
+    @pytest.mark.unit
+    def test_fail_soft_when_sentiment_service_raises(self):
+        """F7: market/sector sentiment service 抛异常 → fail-soft，不抛，payload 稳定."""
+        pipe = _shell()
+        # services PRESENT and RAISING (the branch the earlier tests skipped by None)
+        ms = MagicMock()
+        ms.enabled = True
+        ms.get_sentiment.side_effect = RuntimeError("akshare down")
+        pipe.market_sentiment_service = ms
+        ss = MagicMock()
+        ss.enabled = True
+        ss.get_sector_sentiment.side_effect = RuntimeError("akshare down")
+        pipe.sector_sentiment_service = ss
+        pipe.position_sizer = None
+        pipe.signal_engine = None  # don't need engine for this fail-soft check
+        pipe._fetch_broker_queue_dict = lambda code, enhanced_context=None: None
+        pipe._fetch_capital_flow_dict = lambda code, enhanced_context=None: None
+        pipe._build_sector_sentiment_dict = lambda code, enhanced_context=None: None
+
+        trend = SimpleNamespace(to_dict=lambda: {}, resistance_levels=[])
+        # must NOT raise despite both sentiment services raising
+        out = pipe._compute_decision_core_for_agent(
+            "600519", "茅台", trend, None, [], None, SimpleNamespace(price=100.0), None)
+
+        assert out["market_sentiment"] is None
+        assert out["sector_sentiment"] is None
+        assert out["algorithm_signal"] is None  # signal_engine None
+
 
 if __name__ == "__main__":
     import sys

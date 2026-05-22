@@ -23,7 +23,7 @@ import pytest
 if importlib.util.find_spec("json_repair") is None and "json_repair" not in sys.modules:
     sys.modules["json_repair"] = MagicMock()
 
-from data_provider.futu_quote_fetcher import FutuQuoteFetcher
+from data_provider.futu_quote_fetcher import FutuQuoteFetcher, _normalize_iv_to_vix_scale
 
 # RET_OK in the real futu lib is 0; the placeholder fallback also resolves to a
 # stable sentinel. Import whatever the module resolved so the mock matches.
@@ -308,3 +308,46 @@ def test_put_call_only_when_iv_missing_returns_pcr():
     assert result is not None
     assert result["atm_iv"] is None
     assert result["put_call_ratio"] == pytest.approx(2.0)
+
+
+# ---------------------------------------------------------------------------
+# F5 — IV normalization sanity guards
+# ---------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad", [None, float("nan"), float("inf"), -0.5, 0.0])
+def test_normalize_iv_rejects_non_finite_or_nonpositive(bad):
+    """None/NaN/inf/negative/zero IV → None (clean degrade, no fabricated signal)."""
+    assert _normalize_iv_to_vix_scale(bad) is None
+
+
+@pytest.mark.unit
+def test_normalize_iv_decimal_scaled_to_points():
+    """合法小数 0.225 → 22.5 点数."""
+    assert _normalize_iv_to_vix_scale(0.225) == pytest.approx(22.5)
+
+
+@pytest.mark.unit
+def test_normalize_iv_points_passthrough():
+    """合法点数 22.5 → 22.5（不重复缩放）."""
+    assert _normalize_iv_to_vix_scale(22.5) == pytest.approx(22.5)
+
+
+@pytest.mark.unit
+def test_normalize_iv_drops_implausibly_large():
+    """超出合理带（>200 点，单位错位）→ None，不喂下游产生捏造极端分."""
+    assert _normalize_iv_to_vix_scale(250.0) is None
+    assert _normalize_iv_to_vix_scale(201.0) is None
+
+
+@pytest.mark.unit
+def test_normalize_iv_high_but_within_band_kept():
+    """带内的高值保留：1.99(小数)→199 点(≤200) 保留；150% 隐波 1.5→150 保留."""
+    assert _normalize_iv_to_vix_scale(1.99) == pytest.approx(199.0)
+    assert _normalize_iv_to_vix_scale(1.5) == pytest.approx(150.0)
+
+
+@pytest.mark.unit
+def test_normalize_iv_boundary_2_0_stays_points_but_within_band():
+    """边界 2.0 视为点数（2.0 VIX 点，极低但合法且在带内）→ 2.0."""
+    assert _normalize_iv_to_vix_scale(2.0) == pytest.approx(2.0)

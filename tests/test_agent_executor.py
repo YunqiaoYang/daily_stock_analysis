@@ -751,5 +751,62 @@ class TestAgentResult(unittest.TestCase):
         self.assertIsNone(r.error)
 
 
+class TestDecisionCoreInjection(unittest.TestCase):
+    """共存 Step B (F2) — 算法信号注入必须在常用 fast-bundle 路径生效.
+
+    `run()` 在能建 analysis_bundle 时短路到 `_run_bundle_dashboard`（不走
+    `_build_user_message`）。review F2 发现注入曾只挂在后者→常用路径死代码。
+    本测试驱动 fast-bundle 路径，断言算法信号确实进了喂给 LLM 的 messages。
+    """
+
+    def _adapter_returning_dashboard(self):
+        adapter = _make_mock_adapter()
+        adapter.call_text.return_value = LLMResponse(
+            content=json.dumps(SAMPLE_DASHBOARD, ensure_ascii=False),
+            tool_calls=[], usage={"total_tokens": 30}, provider="openai",
+        )
+        return adapter
+
+    def test_algorithm_signal_reaches_bundle_path_prompt(self):
+        adapter = self._adapter_returning_dashboard()
+        executor = AgentExecutor(_make_registry_with_echo(), adapter, max_steps=2)
+
+        algo = {"direction": "cash", "signal_source": "algorithm",
+                "triggered_rules": [{"name": "SECTOR_LEADING", "category": "sentiment"}]}
+        context = {
+            "stock_code": "AAPL",
+            "algorithm_signal": algo,
+            "position_sizing": {"position_pct": 12.5},
+            "capital_flow": {"main_force_direction": "inflow"},
+        }
+
+        # Force the fast-bundle path: build_analysis_bundle returns a usable bundle.
+        with patch("src.agent.tools.data_tools.build_analysis_bundle",
+                   return_value={"stock_code": "AAPL", "stock_name": "Apple"}):
+            with patch.object(executor, "_persist_fast_usage"):
+                result = executor.run("Analyze AAPL", context=context)
+
+        self.assertTrue(result.success)
+        # call_text (fast path), NOT call_with_tools (slow path) — confirms bundle path.
+        adapter.call_text.assert_called_once()
+        adapter.call_with_tools.assert_not_called()
+        user_msg = adapter.call_text.call_args.args[0][1]["content"]
+        # F2: the decision core block must be present in the bundle-path prompt.
+        self.assertIn("算法信号", user_msg)
+        self.assertIn("SECTOR_LEADING", user_msg)
+        self.assertIn("凯利仓位", user_msg)
+
+    def test_no_decision_core_no_injection(self):
+        """无 decision_core → bundle 路径不注入算法块（退化为旧行为）."""
+        adapter = self._adapter_returning_dashboard()
+        executor = AgentExecutor(_make_registry_with_echo(), adapter, max_steps=2)
+        with patch("src.agent.tools.data_tools.build_analysis_bundle",
+                   return_value={"stock_code": "AAPL", "stock_name": "Apple"}):
+            with patch.object(executor, "_persist_fast_usage"):
+                executor.run("Analyze AAPL", context={"stock_code": "AAPL"})
+        user_msg = adapter.call_text.call_args.args[0][1]["content"]
+        self.assertNotIn("算法信号", user_msg)
+
+
 if __name__ == '__main__':
     unittest.main()
