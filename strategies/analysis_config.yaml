@@ -250,6 +250,13 @@ signal_engine:
     BROKER_INSTITUTIONAL_BUY:
       weight: 0.3            # 经纪队列机构净买入；默认权威权重，分市场在 market_profile 覆盖
       enabled: true
+    # — volume (P0-b capital flow) —
+    CAPITAL_INFLOW_STRONG:
+      weight: 0.3            # 主力资金净流入；默认权重，分市场在 market_profile 覆盖（CN 权威）
+      enabled: true
+    CAPITAL_OUTFLOW:
+      weight: -0.4           # 主力资金净流出（看空，负权重）；分市场覆盖
+      enabled: true
 
   # ─────────────────────────────────────────────────────────────
   # P3 + Q0.5 — 市场分层规则覆盖
@@ -289,6 +296,13 @@ signal_engine:
         # P0 broker queue Phase 5：富途 BROKER 不支持 CN，显式禁用避免死规则进 scorecard
         BROKER_INSTITUTIONAL_BUY:
           enabled: false
+        # P0-b 资金流：CN 数据最全（北向 + 主力），政策市重资金流 → 权威权重（§7）
+        CAPITAL_INFLOW_STRONG:
+          weight: 0.4
+          enabled: true
+        CAPITAL_OUTFLOW:
+          weight: -0.5
+          enabled: true
     us:
       long_threshold: 1.0   # 动量市可堆叠较多正贡献，门槛适度下调
       rule_overrides:
@@ -332,6 +346,13 @@ signal_engine:
         # P0 broker queue Phase 5：US 经纪队列为延迟数据 → 决策核降权
         BROKER_INSTITUTIONAL_BUY:
           weight: 0.15
+          enabled: true
+        # P0-b 资金流：US 仅 yfinance volume 近似（弱代理）→ 降权
+        CAPITAL_INFLOW_STRONG:
+          weight: 0.15
+          enabled: true
+        CAPITAL_OUTFLOW:
+          weight: -0.2
           enabled: true
     hk:
       long_threshold: 0.85  # Final tuning post-Q4 sweep: 0.85 给 21 trades / 85.7% win / sharpe 1.22 / max_dd 12.86% — 满足 GOAL.md 北极星 #1 (sharpe ≥ 1.0, max_dd ≤ 25%)。曾用 0.65 (sharpe 0.90)、0.75 (0.89)、0.85+ (1.22)、1.2 (2.79 但 n=14)。Q0 #1 触发率 ≥ 5% 降为 2.3%（21/902）— quality 收益压倒频率代价。
@@ -380,6 +401,12 @@ signal_engine:
         BROKER_INSTITUTIONAL_BUY:
           weight: 0.3
           enabled: true
+        # P0-b 资金流：HK 无 main_force_direction（akshare 仅给港股通净流入），
+        # 资金流方向规则基本不 fire → 显式禁用，避免死规则进 scorecard
+        CAPITAL_INFLOW_STRONG:
+          enabled: false
+        CAPITAL_OUTFLOW:
+          enabled: false
 
 # ============================================================
 # 仓位管理系统（Position Sizer）-- T-019

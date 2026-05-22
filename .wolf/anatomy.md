@@ -1,12 +1,14 @@
 # anatomy.md
 
-> Auto-maintained by OpenWolf. Last scanned: 2026-05-22T00:32:56.462Z
-> Files: 531 tracked | Anatomy hits: 0 | Misses: 0
+> Auto-maintained by OpenWolf. Last scanned: 2026-05-22T00:52:22.880Z
+> Files: 536 tracked | Anatomy hits: 0 | Misses: 0
 
 ## ../../.claude/projects/-Users-yunqiaoy-Play-daily-stock-analysis/memory/
 
-- `MEMORY.md` (~170 tok)
+- `MEMORY.md` (~272 tok)
 - `project_futu_empowerment.md` — Declares rule (~492 tok)
+- `project_p0_broker_queue.md` — Declares with (~602 tok)
+- `reference_futu_entitlement.md` (~546 tok)
 
 ## ./
 
@@ -612,7 +614,7 @@
 - `architecture-modernization-roadmap.md` — 前后端工业化升级路线图 (~703 tok)
 - `bot-command_EN.md` — Bot Integration Guide (~2280 tok)
 - `bot-command.md` — 一、整体设计 (~1756 tok)
-- `CHANGELOG.md` — Changelog (~24646 tok)
+- `CHANGELOG.md` — Changelog (~24769 tok)
 - `CONTRIBUTING_EN.md` — Contributing Guide (~908 tok)
 - `CONTRIBUTING.md` — 贡献指南 (~478 tok)
 - `data-source-fallback.md` — 数据源 fallback 与异常文案 (~1629 tok)
@@ -786,23 +788,26 @@
 
 ## src/core/
 
-- `pipeline.py` — -*- coding: utf-8 -*- (~42932 tok)
+- `pipeline.py` — -*- coding: utf-8 -*- (~44210 tok)
 
 ## src/services/
 
 - `broker_queue_service.py` — 经纪队列信号服务 — P0 broker queue Phase 1. (~1726 tok)
-- `signal_engine.py` — 算法信号引擎 — Scorecard 规则模型替代 LLM 交易决策. (~10754 tok)
+- `capital_flow_service.py` — 资金流与微观结构数据服务 — T-020. (~3562 tok)
+- `signal_engine.py` — 算法信号引擎 — Scorecard 规则模型替代 LLM 交易决策. (~11138 tok)
 
 ## strategies/
 
-- `analysis_config.yaml` — 分析器配置文件 (~3856 tok)
+- `analysis_config.yaml` — 分析器配置文件 (~4106 tok)
 
 ## tests/
 
 - `test_broker_queue_config.py` — P0 broker queue Phase 5 — broker_queue config loader 测试. (~693 tok)
 - `test_broker_queue_service.py` — Unit tests for BrokerQueueService — P0 broker queue Phase 1. (~2701 tok)
 - `test_broker_queue_signal_rule.py` — P0 broker queue Phase 3 — SignalContext.broker_queue + BROKER_INSTITUTIONAL_BUY 规则单测. (~1659 tok)
+- `test_capital_flow_signal_rule.py` — P0-b — SignalContext.capital_flow + CAPITAL_INFLOW_STRONG / CAPITAL_OUTFLOW 规则单测. (~2658 tok)
 - `test_data_fetcher_manager_broker_queue.py` — Unit tests for DataFetcherManager.get_broker_queue passthrough. (~900 tok)
-- `test_market_profile.py` — P3 单元测试: 市场分层规则权重 (market_profile). (~4186 tok)
+- `test_market_profile.py` — P3 单元测试: 市场分层规则权重 (market_profile). (~5779 tok)
 - `test_pipeline_broker_queue_wiring.py` — P0 broker queue Phase 4 — pipeline → SignalContext 接线测试. (~2922 tok)
+- `test_pipeline_capital_flow_wiring.py` — P0-b — pipeline → SignalContext 接线测试 (capital_flow). (~2263 tok)
 - `test_signal_engine.py` — T-017 SignalEngine 单元测试 — 6 个核心场景. (~5738 tok)

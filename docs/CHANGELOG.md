@@ -154,6 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] 首页股票列表、可立刻操作和日志文件三栏改为固定高度内部滚动，避免长列表撑开首屏报告内容。
 - [文档] 新增 `docs/network-validation-boundaries.md`，区分离线 gate、网络 smoke、公共 SearXNG 实例禁用策略和 rate limit 风险，并收口 quick smoke 禁用通知与手动环境脚本 pytest 收集边界。
 - [新功能] P0 富途经纪队列接入决策核：新增 `BrokerQueueService`（席位明细聚合成 bid/ask 总量 + 失衡度，分市场门控 HK 实时/US 延迟/CN 不支持，fail-soft）、`DataFetcherManager.get_broker_queue` 直通方法；`SignalContext` 新增可选 `broker_queue` 字段，`SignalEngine` 新增 `BROKER_INSTITUTIONAL_BUY` 规则（volume 类，机构净买入失衡 > 0.3）；pipeline 在构造 SignalContext 前 fetch 并注入（进决策核，非 prompt-only）；`analysis_config.yaml` 新增 `broker_queue.enabled` 开关与分市场 `rule_overrides`（HK 0.3 启用 / US 0.15 降权 / CN 禁用）；`enhanced_context.data_source_availability.broker_queue` 记录可用率与 source_notes。口径说明：富途 BROKER 接口仅返席位明细不返成交量，失衡按席位/挂单笔数计；降级不阻断主流程
+- [新功能] P0-b 资金流接入决策核：`CapitalFlow` 新增 `as_dict()`；`SignalContext` 新增可选 `capital_flow` 字段，`SignalEngine` 新增 `CAPITAL_INFLOW_STRONG`（+0.3）/ `CAPITAL_OUTFLOW`（-0.4）两条 volume 类规则（读 `main_force_direction` 三态方向）；pipeline 把原本 prompt-only 的 capital_flow fetch 上移到 SignalContext 构造前并注入（进决策核，避免双 fetch）；分市场 `rule_overrides` 与经纪队列镜像——CN 权威（0.4/-0.5，政策市重资金流）/ US 降权（0.15/-0.2，volume 近似）/ HK 禁用（无主力方向）；`enhanced_context.data_source_availability.capital_flow` 记录可用率。数据源仍为 akshare/yfinance（非富途），降级不阻断主流程
 ## [3.14.2] - 2026-04-30
 
 ### 发布亮点

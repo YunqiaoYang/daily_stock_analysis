@@ -308,6 +308,121 @@ class BrokerInstitutionalBuyMarketOverrideTest(unittest.TestCase):
         self.assertAlmostEqual(rc.weight, 0.3)
 
 
+def _ctx_capital_inflow(market: str) -> SignalContext:
+    """SignalContext where only CAPITAL_INFLOW_STRONG fires (single-rule deterministic)."""
+    return SignalContext(
+        code="600519",
+        market=market,
+        capital_flow={"main_force_direction": "inflow"},
+    )
+
+
+class CapitalFlowMarketOverrideTest(unittest.TestCase):
+    """P0-b — per-market rule_overrides for CAPITAL_INFLOW_STRONG / CAPITAL_OUTFLOW.
+
+    CN is the authoritative source (政策市重资金流, weight 0.4); US is a weak
+    yfinance volume proxy → de-weighted (0.15); HK has no main_force_direction →
+    disabled so the rule never becomes a dead rule in the scorecard.
+    """
+
+    _INFLOW = "CAPITAL_INFLOW_STRONG"
+    _OUTFLOW = "CAPITAL_OUTFLOW"
+
+    def test_cn_inflow_fires_and_drives_long(self):
+        """CN authoritative: a loose threshold lets the inflow rule fire long."""
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 1.5
+        cfg.market_profiles = {
+            "cn": MarketProfileConfig(
+                rule_overrides={
+                    self._INFLOW: SignalEngineRuleConfig(weight=0.4, enabled=True),
+                },
+                long_threshold=0.3,  # below CN weight 0.4 → long
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        signal = engine.generate_signal("600519", _ctx_capital_inflow("cn"))
+        names = {r["name"] for r in (signal.triggered_rules or [])}
+        self.assertIn(self._INFLOW, names, "CN capital inflow rule must fire")
+        self.assertEqual(signal.direction, "long",
+                         "CN weight 0.4 > threshold 0.3 should be long")
+
+    def test_hk_disabled_does_not_go_long_on_inflow(self):
+        """HK: enabled=false → rule never fires even with a loose threshold."""
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 0.1  # very loose — only suppression keeps it cash
+        cfg.market_profiles = {
+            "hk": MarketProfileConfig(
+                rule_overrides={
+                    self._INFLOW: SignalEngineRuleConfig(weight=0.4, enabled=False),
+                },
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        signal = engine.generate_signal("hk00700", _ctx_capital_inflow("hk"))
+        names = {r["name"] for r in (signal.triggered_rules or [])}
+        self.assertNotIn(self._INFLOW, names,
+                         "HK capital inflow rule disabled per profile must not fire")
+        self.assertNotEqual(signal.direction, "long",
+                            "With the only rule disabled, HK must not go long")
+
+    def test_us_de_weighted_below_cn(self):
+        """US weight 0.15 (yfinance proxy) < CN 0.4. Same threshold ⇒ US cash, CN long."""
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 1.5
+        shared_threshold = 0.3
+        cfg.market_profiles = {
+            "us": MarketProfileConfig(
+                rule_overrides={
+                    self._INFLOW: SignalEngineRuleConfig(weight=0.15, enabled=True),
+                },
+                long_threshold=shared_threshold,
+            ),
+            "cn": MarketProfileConfig(
+                rule_overrides={
+                    self._INFLOW: SignalEngineRuleConfig(weight=0.4, enabled=True),
+                },
+                long_threshold=shared_threshold,
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        us_signal = engine.generate_signal("AAPL", _ctx_capital_inflow("us"))
+        cn_signal = engine.generate_signal("600519", _ctx_capital_inflow("cn"))
+        us_names = {r["name"] for r in (us_signal.triggered_rules or [])}
+        self.assertIn(self._INFLOW, us_names, "US capital inflow rule still fires (enabled)")
+        self.assertEqual(us_signal.direction, "cash",
+                         "US weight 0.15 < threshold 0.3 should stay cash")
+        self.assertEqual(cn_signal.direction, "long",
+                         "CN weight 0.4 > threshold 0.3 should be long")
+
+    def test_live_yaml_capital_flow_overrides_per_market(self):
+        """Live repo YAML — CN authoritative > US de-weighted; HK disabled."""
+        cfg = load_signal_engine_config()
+        cn = cfg.market_profiles["cn"].rule_overrides.get(self._INFLOW)
+        us = cfg.market_profiles["us"].rule_overrides.get(self._INFLOW)
+        hk = cfg.market_profiles["hk"].rule_overrides.get(self._INFLOW)
+        self.assertIsNotNone(cn, "CN must declare a CAPITAL_INFLOW_STRONG override")
+        self.assertIsNotNone(us, "US must declare a CAPITAL_INFLOW_STRONG override")
+        self.assertIsNotNone(hk, "HK must declare a CAPITAL_INFLOW_STRONG override")
+        self.assertTrue(cn.enabled)
+        self.assertTrue(us.enabled)
+        self.assertFalse(hk.enabled, "HK must disable CAPITAL_INFLOW_STRONG")
+        # CN (authoritative) must weight the rule above US (proxy).
+        self.assertGreater(cn.weight, us.weight,
+                           "CN authoritative capital weight must exceed US proxy weight")
+
+    def test_live_yaml_top_level_rule_defaults(self):
+        """signal_engine.rules must carry both capital-flow rule defaults."""
+        cfg = load_signal_engine_config()
+        inflow = cfg.rules.get(self._INFLOW)
+        outflow = cfg.rules.get(self._OUTFLOW)
+        self.assertIsNotNone(inflow, "top-level rules must define CAPITAL_INFLOW_STRONG")
+        self.assertIsNotNone(outflow, "top-level rules must define CAPITAL_OUTFLOW")
+        self.assertTrue(inflow.enabled)
+        self.assertGreater(inflow.weight, 0)
+        self.assertLess(outflow.weight, 0, "CAPITAL_OUTFLOW must carry a negative weight")
+
+
 class BackwardCompatTest(unittest.TestCase):
     def test_signal_engine_with_no_config(self):
         """Constructing SignalEngine without any config must still work."""

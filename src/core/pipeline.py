@@ -323,6 +323,88 @@ class StockAnalysisPipeline:
         availability = enhanced_context.setdefault("data_source_availability", {})
         availability["broker_queue"] = payload
 
+    def _fetch_capital_flow_dict(
+        self,
+        code: str,
+        enhanced_context: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch capital-flow aggregate for SignalContext (P0-b decision-core wiring).
+
+        Fetches the capital flow **once** via the shared ``capital_flow_service``
+        and returns its ``as_dict()`` payload when available, else ``None``.
+        Mirrors the broker_queue helper template (Step 6.7), but the source
+        object (``CapitalFlow``) is also returned to the caller via
+        ``enhanced_context['capital_flow']`` so the LLM can explain it — there is
+        no second fetch (avoids the double-fetch the prompt-only path used to do).
+
+        Wiring contract:
+        - ``enabled`` is read from the service (``capital_flow.enabled`` in YAML).
+        - When ``enhanced_context`` is provided, source_notes / availability are
+          surfaced into ``enhanced_context['data_source_availability']
+          ['capital_flow']`` (append-only) so availability is monitorable
+          (AGENTS.md §7 阶段化监测).
+        - When available, the source ``CapitalFlow`` object is attached to
+          ``enhanced_context['capital_flow']`` (append-only) for LLM explanation.
+
+        Fail-soft contract: any exception degrades to ``None`` and never
+        interrupts the main analysis flow. Market is resolved via detect_market.
+
+        Args:
+            code: Stock code (cn/hk/us).
+            enhanced_context: Optional analysis context dict; when supplied the
+                availability sub-block and the source object are written into it.
+
+        Returns:
+            Capital-flow aggregate dict (main_force_direction / net flow / ...)
+            when available, else ``None``.
+        """
+        service = getattr(self, "capital_flow_service", None)
+        if service is None or not getattr(service, "enabled", False):
+            self._record_capital_flow_availability(enhanced_context, None)
+            return None
+
+        try:
+            market = detect_market(code)
+            capital_flow = service.get_capital_flow(code, market)
+            logger.info(
+                "[capital_flow] %s available=%s source_notes=%s",
+                code, capital_flow.is_available, capital_flow.source_notes,
+            )
+            self._record_capital_flow_availability(enhanced_context, capital_flow)
+            if capital_flow.is_available:
+                # Append-only: attach source object for LLM explanation (no 2nd fetch).
+                if enhanced_context is not None:
+                    enhanced_context["capital_flow"] = capital_flow
+                return capital_flow.as_dict()
+            return None
+        except Exception as e:
+            logger.warning("[capital_flow] %s fail-soft: %s", code, e)
+            self._record_capital_flow_availability(enhanced_context, None)
+            return None
+
+    @staticmethod
+    def _record_capital_flow_availability(
+        enhanced_context: Optional[Dict[str, Any]],
+        capital_flow: Optional[Any],
+    ) -> None:
+        """Append capital_flow availability into the monitoring sub-block.
+
+        Append-only: never clobbers existing ``enhanced_context`` keys nor the
+        ``data_source_availability`` block. No-op when ``enhanced_context`` is None.
+        ``source_notes`` is a list on ``CapitalFlow`` → normalized to a tuple.
+        """
+        if enhanced_context is None:
+            return
+        if capital_flow is None:
+            payload: Dict[str, Any] = {"available": False, "source_notes": ()}
+        else:
+            payload = {
+                "available": bool(capital_flow.is_available),
+                "source_notes": tuple(capital_flow.source_notes or ()),
+            }
+        availability = enhanced_context.setdefault("data_source_availability", {})
+        availability["capital_flow"] = payload
+
     def _emit_progress(self, progress: int, message: str) -> None:
         """Best-effort bridge from pipeline stages to task SSE progress."""
         callback = getattr(self, "progress_callback", None)
@@ -1147,6 +1229,16 @@ class StockAnalysisPipeline:
                     broker_queue_dict = self._fetch_broker_queue_dict(
                         code, enhanced_context=enhanced_context
                     )
+                    # P0-b — fetch capital-flow aggregate ONCE here and feed it
+                    # into the SignalContext (decision core, NOT prompt-only). The
+                    # helper also attaches the source CapitalFlow object to
+                    # enhanced_context['capital_flow'] for LLM explanation, so the
+                    # later Step 6.7 must NOT fetch again (avoids double fetch).
+                    # Fail-soft inside the helper. Must be a SignalContext kwarg so
+                    # the CAPITAL_INFLOW_STRONG / CAPITAL_OUTFLOW rules are not dormant.
+                    capital_flow_dict = self._fetch_capital_flow_dict(
+                        code, enhanced_context=enhanced_context
+                    )
                     signal_ctx = SignalContext(
                         code=code,
                         market=detect_market(code),
@@ -1156,6 +1248,7 @@ class StockAnalysisPipeline:
                         chip_data=fallback_chip_data,
                         chan_result=chan_result.to_dict() if chan_result and hasattr(chan_result, 'to_dict') else None,
                         broker_queue=broker_queue_dict,
+                        capital_flow=capital_flow_dict,
                     )
                     # Optional: also surface to enhanced_context so the LLM can
                     # explain the structural signal (explanation only — the
@@ -1274,23 +1367,19 @@ class StockAnalysisPipeline:
                 except Exception as e:
                     logger.warning("%s(%s) PositionSizer 调用失败: %s", stock_name, code, e)
 
-            # Step 6.7: 资金流与微观结构数据 (T-020)
+            # Step 6.7: 板块轮动数据 (T-020)
+            # NOTE: 个股 capital_flow 已在上方 SignalContext 构造前由
+            # _fetch_capital_flow_dict 取一次（进决策核 + 挂 enhanced_context['capital_flow']
+            # 供 LLM 解释），此处**不再二次 fetch**，仅补板块轮动信号（独立数据源）。
             if self.capital_flow_service is not None and self.capital_flow_service.enabled:
                 try:
-                    _mkt = detect_market(code)
-                    capital_flow = self.capital_flow_service.get_capital_flow(code, _mkt)
-                    if capital_flow.is_available:
-                        enhanced_context["capital_flow"] = capital_flow
-                        logger.info(
-                            "%s(%s) 资金流: sources=%s",
-                            stock_name, code, capital_flow.source_notes,
-                        )
                     if self.capital_flow_service._sector_rotation:
+                        _mkt = detect_market(code)
                         sector_rot = self.capital_flow_service.get_sector_rotation(_mkt)
                         if sector_rot:
                             enhanced_context["sector_rotation"] = sector_rot
                 except Exception as e:
-                    logger.warning("%s(%s) 资金流数据获取失败: %s", stock_name, code, e)
+                    logger.warning("%s(%s) 板块轮动数据获取失败: %s", stock_name, code, e)
 
             # Step 7: 调用 AI 分析（传入增强的上下文和新闻）
             llm_progress_state = {"last_progress": 64}

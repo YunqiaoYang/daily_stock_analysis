@@ -765,3 +765,31 @@
 - 注意: 仓库里有个无关的早期 stash (WIP on main, backtest 相关 2026-05-15), 未触碰。
 - 未 commit/push, 待用户确认。
 | 08:34 | Session end: 31 writes across 19 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 32 reads | ~159024 tok |
+| 08:36 | Session end: 31 writes across 19 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 32 reads | ~159024 tok |
+| 08:42 | Created ../../.claude/projects/-Users-yunqiaoy-Play-daily-stock-analysis/memory/reference_futu_entitlement.md | — | ~561 |
+| 08:42 | Edited ../../.claude/projects/-Users-yunqiaoy-Play-daily-stock-analysis/memory/MEMORY.md | 1→3 lines | ~170 |
+| 08:43 | Created ../../.claude/projects/-Users-yunqiaoy-Play-daily-stock-analysis/memory/project_p0_broker_queue.md | — | ~621 |
+| 08:45 | Created tests/test_capital_flow_signal_rule.py | — | ~2658 |
+| 08:46 | Created tests/test_pipeline_capital_flow_wiring.py | — | ~2263 |
+| 08:46 | Edited tests/test_market_profile.py | modified _ctx_capital_inflow() | ~1620 |
+| 08:47 | Edited src/services/capital_flow_service.py | modified is_available() | ~185 |
+| 08:47 | Edited src/services/signal_engine.py | modified __init__() | ~269 |
+| 08:47 | Edited src/services/signal_engine.py | 2→4 lines | ~61 |
+| 08:47 | Edited src/services/signal_engine.py | expanded (+7 lines) | ~167 |
+| 08:47 | Edited src/services/signal_engine.py | modified _rule_capital_inflow_strong() | ~285 |
+| 08:47 | Edited strategies/analysis_config.yaml | expanded (+7 lines) | ~119 |
+| 08:47 | Edited strategies/analysis_config.yaml | expanded (+7 lines) | ~98 |
+| 08:47 | Edited strategies/analysis_config.yaml | expanded (+7 lines) | ~99 |
+| 08:48 | Edited strategies/analysis_config.yaml | expanded (+6 lines) | ~103 |
+| 08:48 | Edited src/core/pipeline.py | modified _fetch_capital_flow_dict() | ~1166 |
+| 08:48 | Edited src/core/pipeline.py | expanded (+11 lines) | ~425 |
+| 08:48 | Edited src/core/pipeline.py | 17→13 lines | ~228 |
+| 08:52 | Edited docs/CHANGELOG.md | 2→3 lines | ~172 |
+| 08:53 | Session end: 50 writes across 24 files (futu-empowerment-analysis.md, project_futu_empowerment.md, MEMORY.md, p0-broker-queue-decision-core-plan.md, test_broker_queue_service.py) | 37 reads | ~190881 tok |
+
+## 2026-05-22 — P0-b 资金流接通决策核（同分支 feat/p0-broker-queue-decision-core）
+- 仿 broker_queue 模式：CapitalFlow.as_dict(); SignalContext.capital_flow Optional 槽; CAPITAL_INFLOW_STRONG(+0.3)/CAPITAL_OUTFLOW(-0.4) 规则读 main_force_direction 三态; pipeline 把原 prompt-only 的 capital_flow fetch 上移到 SignalContext 构造前(避免双 fetch, mock call_count==1 验证); data_source_availability.capital_flow 监测。
+- 市场门控与 broker 镜像: CN 权威 0.4/-0.5(政策市重资金流, akshare 数据最全) / US 降权 0.15/-0.2(yfinance volume 近似) / HK 禁用(无 main_force_direction)。
+- 数据源是 akshare/yfinance(非富途)。CapitalFlow dataclass 本就 frozen+Optional+is_available, 比 broker 省事。
+- 验证: 全离线套件 59 failed/2412 passed, 对比基线 59/2315 = 零回归, 累计 +97 测试。新增 pre-existing 失败: nacl 缺失(discord)、query_source 属性(pipeline notify 测试)——均与本改动无关。
+- 待 commit on feature branch。

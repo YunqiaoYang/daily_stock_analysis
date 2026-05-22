@@ -48,11 +48,13 @@ class SignalContext:
 
     P2 字段追加: fundamental_signal / news_signal. 现有字段语义不变。
     P0 broker queue Phase 3 字段追加: broker_queue（经纪队列聚合 dict）。
+    P0-b 字段追加: capital_flow（资金流聚合 dict）。
     """
 
     __slots__ = ("code", "market", "trend_analysis", "patterns",
                  "market_sentiment", "chip_data", "chan_result",
-                 "fundamental_signal", "news_signal", "broker_queue")
+                 "fundamental_signal", "news_signal", "broker_queue",
+                 "capital_flow")
 
     def __init__(
         self,
@@ -66,6 +68,7 @@ class SignalContext:
         fundamental_signal: Optional[Any] = None,
         news_signal: Optional[Any] = None,
         broker_queue: Optional[Dict[str, Any]] = None,
+        capital_flow: Optional[Dict[str, Any]] = None,
     ):
         self.code = code
         self.market = market  # "cn" / "hk" / "us"
@@ -79,6 +82,8 @@ class SignalContext:
         self.news_signal = news_signal
         # P0 broker queue Phase 3 — 经纪队列聚合 dict；fail-soft: 缺失时空 dict
         self.broker_queue = broker_queue or {}
+        # P0-b — 资金流聚合 dict；fail-soft: 缺失时空 dict
+        self.capital_flow = capital_flow or {}
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -280,6 +285,13 @@ class SignalEngine:
             SignalRule("BROKER_INSTITUTIONAL_BUY", "volume",
                        _rule_broker_institutional_buy, 0.3,
                        "经纪队列机构净买入"),
+            # ── volume (P0-b capital flow) ────────────────────────
+            SignalRule("CAPITAL_INFLOW_STRONG", "volume",
+                       _rule_capital_inflow_strong, 0.3,
+                       "主力资金净流入"),
+            SignalRule("CAPITAL_OUTFLOW", "volume",
+                       _rule_capital_outflow, -0.4,
+                       "主力资金净流出"),
             # ── fundamental (P2) ──────────────────────────────────
             SignalRule("FUND_VALUATION_LOW", "fundamental",
                        _rule_fund_valuation_low, 0.5,
@@ -757,6 +769,30 @@ def _rule_broker_institutional_buy(ta: dict, ctx: SignalContext) -> bool:
         status == "INSTITUTIONAL_BUY"
         or imbalance > BROKER_INSTITUTIONAL_IMBALANCE_THRESHOLD
     )
+
+
+# ── P0-b — 资金流规则 ──────────────────────────────────────────────────────────
+
+
+def _rule_capital_inflow_strong(ta: dict, ctx: SignalContext) -> bool:
+    """主力资金净流入 → 看多信号（volume 类）.
+
+    判定：capital_flow.main_force_direction == "inflow"。降级不阻断：
+    capital_flow 缺失/空/字段缺失（balanced / None）时安全返回 False。
+    方向口径与 CapitalFlowService._fetch_main_force / _fetch_us_flow 一致。
+    """
+    cf = ctx.capital_flow or {}
+    return cf.get("main_force_direction") == "inflow"
+
+
+def _rule_capital_outflow(ta: dict, ctx: SignalContext) -> bool:
+    """主力资金净流出 → 看空信号（volume 类，负权重）.
+
+    判定：capital_flow.main_force_direction == "outflow"。降级不阻断：
+    缺失/空/balanced/None 时安全返回 False。
+    """
+    cf = ctx.capital_flow or {}
+    return cf.get("main_force_direction") == "outflow"
 
 
 # ── P0-2 — single-source stop-loss reconciliation ────────────────────────────

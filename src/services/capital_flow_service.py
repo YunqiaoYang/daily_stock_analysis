@@ -42,6 +42,19 @@ class CapitalFlow:
     def is_available(self) -> bool:
         return bool(self.source_notes)
 
+    def as_dict(self) -> Dict[str, Any]:
+        """供 SignalEngine 规则 / SignalContext.capital_flow 槽位读取的 dict 形状.
+
+        仅暴露规则要读的资金面字段（append-only：不删改 dataclass 字段）。
+        """
+        return {
+            "main_force_direction": self.main_force_direction,
+            "main_force_net_flow_5d": self.main_force_net_flow_5d,
+            "north_bound_flow_5d": self.north_bound_flow_5d,
+            "large_order_ratio_5d": self.large_order_ratio_5d,
+            "sector_rotation_signal": self.sector_rotation_signal,
+        }
+
 
 class CapitalFlowService:
     """资金流数据服务 — 配置门控，异常降级，不阻断主流程."""
