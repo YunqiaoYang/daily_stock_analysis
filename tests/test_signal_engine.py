@@ -62,7 +62,7 @@ def _make_sentiment(temperature="neutral"):
 
 
 def _ctx(market="cn", ta=None, patterns=None, sentiment=None, chip=None,
-         broker_queue=None):
+         broker_queue=None, sector_sentiment=None):
     return SignalContext(
         code="600519",
         market=market,
@@ -71,6 +71,7 @@ def _ctx(market="cn", ta=None, patterns=None, sentiment=None, chip=None,
         market_sentiment=sentiment,
         chip_data=chip,
         broker_queue=broker_queue,
+        sector_sentiment=sector_sentiment,
     )
 
 
@@ -350,6 +351,52 @@ class ChipProfitHighRuleTestCase(TestCase):
     def test_empty_chip_does_not_fire(self):
         """无筹码数据 → 安全不触发(降级不阻断)."""
         self.assertFalse(self._fires({}))
+
+
+class SectorRuleTestCase(TestCase):
+    """P1③ — SECTOR_LEADING / SECTOR_ROTATING_OUT 市场级语义.
+
+    市场级语义：个股→板块映射不可靠(港/美股无 belong_boards)，故规则消费
+    市场级聚合 dict —— SECTOR_LEADING = 市场存在领涨板块(leading_count>0)；
+    SECTOR_ROTATING_OUT = 市场存在轮出板块(rotating_out_count>0)。降级不阻断：
+    聚合 dict 缺失/空 → 规则安全不触发。
+    """
+
+    def setUp(self):
+        self.engine = SignalEngine()
+
+    def _names(self, sector_sentiment, market="hk"):
+        signal = self.engine.generate_signal(
+            "hk00700", _ctx(market=market, sector_sentiment=sector_sentiment))
+        return {r["name"] for r in (signal.triggered_rules or [])}
+
+    def test_leading_fires_when_market_has_leading_sector(self):
+        names = self._names({"leading_count": 2, "rotating_out_count": 0,
+                             "max_strength_z": 1.5, "available": True})
+        self.assertIn("SECTOR_LEADING", names)
+
+    def test_leading_not_fired_when_no_leading_sector(self):
+        names = self._names({"leading_count": 0, "rotating_out_count": 0,
+                             "max_strength_z": 0.2, "available": True})
+        self.assertNotIn("SECTOR_LEADING", names)
+
+    def test_rotating_out_fires_when_market_has_rotating_sector(self):
+        names = self._names({"leading_count": 0, "rotating_out_count": 1,
+                             "max_strength_z": -0.8, "available": True})
+        self.assertIn("SECTOR_ROTATING_OUT", names)
+
+    def test_rotating_out_not_fired_without_rotating_sector(self):
+        names = self._names({"leading_count": 1, "rotating_out_count": 0,
+                             "max_strength_z": 1.5, "available": True})
+        self.assertNotIn("SECTOR_ROTATING_OUT", names)
+
+    def test_missing_sector_data_does_not_fire(self):
+        """sector_sentiment 缺失/空 → 两条规则都安全不触发(降级不阻断)."""
+        names = self._names({})
+        self.assertNotIn("SECTOR_LEADING", names)
+        self.assertNotIn("SECTOR_ROTATING_OUT", names)
+        names_none = self._names(None)
+        self.assertNotIn("SECTOR_LEADING", names_none)
 
 
 class ReconcileStopLossTestCase(TestCase):

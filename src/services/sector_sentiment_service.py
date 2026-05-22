@@ -85,6 +85,40 @@ class SectorSentimentService:
             "consumer": SectorSentiment(sector="consumer"),
         }
 
+    @staticmethod
+    def as_market_signal_dict(
+        sectors: Optional[dict[str, "SectorSentiment"]],
+    ) -> dict:
+        """P1③ — 把四大板块情绪压成市场级聚合 dict 供 SignalEngine 规则消费.
+
+        **市场级语义**（非个股级）：个股→板块映射不可靠（港/美股 belong_boards
+        缺失、A 股概念股多板块归属），故聚合为「该市场是否存在领涨/轮出板块」，
+        让 SECTOR_LEADING / SECTOR_ROTATING_OUT 规则消费扁平 dict（与
+        BrokerQueueSignal.as_dict 同款解耦，规则不直接耦合 SectorSentiment 数据类）。
+
+        Returns:
+            {leading_count, rotating_out_count, max_strength_z, available}。
+            ``available`` = 任一板块带 source_notes（数据真实到位）；
+            fail-soft：sectors 为 None / 空时返回零值占位，规则因此安全不触发。
+        """
+        if not sectors:
+            return {
+                "leading_count": 0,
+                "rotating_out_count": 0,
+                "max_strength_z": None,
+                "available": False,
+            }
+        leading = sum(1 for s in sectors.values() if s.heat == "leading")
+        rotating_out = sum(1 for s in sectors.values() if s.heat == "rotating_out")
+        strengths = [s.strength_z for s in sectors.values() if s.strength_z is not None]
+        available = any(s.source_notes for s in sectors.values())
+        return {
+            "leading_count": leading,
+            "rotating_out_count": rotating_out,
+            "max_strength_z": max(strengths) if strengths else None,
+            "available": available,
+        }
+
     # ── A 股板块情绪 ──────────────────────────────────────
 
     def _fetch_cn(self) -> dict[str, SectorSentiment]:

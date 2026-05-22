@@ -62,12 +62,13 @@ class SignalContext:
     P2 字段追加: fundamental_signal / news_signal. 现有字段语义不变。
     P0 broker queue Phase 3 字段追加: broker_queue（经纪队列聚合 dict）。
     P0-b 字段追加: capital_flow（资金流聚合 dict）。
+    P1③ 字段追加: sector_sentiment（市场级板块聚合 dict）。
     """
 
     __slots__ = ("code", "market", "trend_analysis", "patterns",
                  "market_sentiment", "chip_data", "chan_result",
                  "fundamental_signal", "news_signal", "broker_queue",
-                 "capital_flow")
+                 "capital_flow", "sector_sentiment")
 
     def __init__(
         self,
@@ -82,6 +83,7 @@ class SignalContext:
         news_signal: Optional[Any] = None,
         broker_queue: Optional[Dict[str, Any]] = None,
         capital_flow: Optional[Dict[str, Any]] = None,
+        sector_sentiment: Optional[Dict[str, Any]] = None,
     ):
         self.code = code
         self.market = market  # "cn" / "hk" / "us"
@@ -97,6 +99,9 @@ class SignalContext:
         self.broker_queue = broker_queue or {}
         # P0-b — 资金流聚合 dict；fail-soft: 缺失时空 dict
         self.capital_flow = capital_flow or {}
+        # P1③ — 市场级板块聚合 dict（leading_count/rotating_out_count/
+        # max_strength_z/available）；fail-soft: 缺失时空 dict
+        self.sector_sentiment = sector_sentiment or {}
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -294,6 +299,13 @@ class SignalEngine:
             SignalRule("MARKET_RISK_OFF", "sentiment",
                        _rule_sentiment_risk_off, -0.4,
                        "市场情绪 Risk-Off"),
+            # ── sentiment (P1③ sector strength, 市场级语义) ────────
+            SignalRule("SECTOR_LEADING", "sentiment",
+                       _rule_sector_leading, 0.25,
+                       "市场存在领涨板块(结构偏进攻)"),
+            SignalRule("SECTOR_ROTATING_OUT", "sentiment",
+                       _rule_sector_rotating_out, -0.3,
+                       "市场存在板块资金轮出(结构转防御)"),
             # ── chip ──────────────────────────────────────────────
             SignalRule("CHIP_PROFIT_HIGH", "chip",
                        _rule_chip_high_profit, 0.4,
@@ -841,6 +853,31 @@ def _rule_capital_outflow(ta: dict, ctx: SignalContext) -> bool:
     """
     cf = ctx.capital_flow or {}
     return cf.get("main_force_direction") == "outflow"
+
+
+# ── P1③ — 板块强弱规则（市场级语义）──────────────────────────────────────────────
+
+
+def _rule_sector_leading(ta: dict, ctx: SignalContext) -> bool:
+    """市场存在领涨板块 → 看多信号（sentiment 类）.
+
+    **市场级语义**（非个股级）：个股→板块映射不可靠（港/美股无 belong_boards），
+    故规则消费市场级聚合 ``leading_count`` —— 该市场存在 ≥1 个 ``heat=="leading"``
+    板块即「市场结构偏进攻、有热点在跑」。不宣称「该股所属板块在领涨」。
+    降级不阻断：sector_sentiment 缺失/空/字段缺失时安全返回 False。
+    """
+    ss = ctx.sector_sentiment or {}
+    return _to_float(ss.get("leading_count")) > 0
+
+
+def _rule_sector_rotating_out(ta: dict, ctx: SignalContext) -> bool:
+    """市场存在板块资金轮出 → 看空信号（sentiment 类，负权重）.
+
+    **市场级语义**：该市场存在 ≥1 个 ``heat=="rotating_out"`` 板块（强度走弱 +
+    放量出货）即市场结构转防御。降级不阻断：缺失/空时安全返回 False（不静默看空）。
+    """
+    ss = ctx.sector_sentiment or {}
+    return _to_float(ss.get("rotating_out_count")) > 0
 
 
 # ── P0-2 — single-source stop-loss reconciliation ────────────────────────────

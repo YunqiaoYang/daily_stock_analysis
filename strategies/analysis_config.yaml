@@ -247,6 +247,13 @@ signal_engine:
     CHIP_PROFIT_HIGH:
       weight: 0.4
       enabled: true
+    # — sentiment (P1③ sector strength, 市场级语义) —
+    SECTOR_LEADING:
+      weight: 0.25           # 市场存在领涨板块(结构偏进攻)；分市场在 market_profile 覆盖
+      enabled: true
+    SECTOR_ROTATING_OUT:
+      weight: -0.3           # 市场存在板块资金轮出(看空，负权重)；分市场覆盖
+      enabled: true
     ICHIMOKU_ABOVE_CLOUD:
       weight: 0.3
       enabled: true
@@ -311,6 +318,13 @@ signal_engine:
         WEEKLY_TREND_CONFIRMED:
           weight: 0.5
           enabled: true
+        # P1③ 板块强弱：CN 用 akshare 行业资金流关键词映射（近似口径）→ 适度降权
+        SECTOR_LEADING:
+          weight: 0.2
+          enabled: true
+        SECTOR_ROTATING_OUT:
+          weight: -0.25
+          enabled: true
     us:
       long_threshold: 1.0   # 动量市可堆叠较多正贡献，门槛适度下调
       rule_overrides:
@@ -361,6 +375,13 @@ signal_engine:
           enabled: true
         CAPITAL_OUTFLOW:
           weight: -0.2
+          enabled: true
+        # P1③ 板块强弱：US 用行业 ETF(XLK/XLF/XLE/XLP) vs SPY 超额收益 → 数据干净，权威权重
+        SECTOR_LEADING:
+          weight: 0.25
+          enabled: true
+        SECTOR_ROTATING_OUT:
+          weight: -0.3
           enabled: true
     hk:
       long_threshold: 0.85  # Final tuning post-Q4 sweep: 0.85 给 21 trades / 85.7% win / sharpe 1.22 / max_dd 12.86% — 满足 GOAL.md 北极星 #1 (sharpe ≥ 1.0, max_dd ≤ 25%)。曾用 0.65 (sharpe 0.90)、0.75 (0.89)、0.85+ (1.22)、1.2 (2.79 但 n=14)。Q0 #1 触发率 ≥ 5% 降为 2.3%（21/902）— quality 收益压倒频率代价。
@@ -415,6 +436,13 @@ signal_engine:
           enabled: false
         CAPITAL_OUTFLOW:
           enabled: false
+        # P1③ 板块强弱：HK 用恒生行业指数（akshare）→ 数据较干净，保留默认权威权重
+        SECTOR_LEADING:
+          weight: 0.25
+          enabled: true
+        SECTOR_ROTATING_OUT:
+          weight: -0.3
+          enabled: true
 
 # ============================================================
 # 仓位管理系统（Position Sizer）-- T-019

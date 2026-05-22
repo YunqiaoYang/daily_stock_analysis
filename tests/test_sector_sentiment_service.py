@@ -115,5 +115,56 @@ class SafeFloatTest(unittest.TestCase):
         self.assertIsNone(_safe_float("abc"))
 
 
+class AsMarketSignalDictTest(unittest.TestCase):
+    """P1③ — 市场级板块聚合 dict（喂给 SECTOR_LEADING/ROTATING_OUT 规则）.
+
+    市场级语义：个股→板块映射不可靠（港/美股无 belong_boards），故聚合为
+    「该市场是否存在领涨/轮出板块」，而非个股所属板块是否领先。
+    """
+
+    def _sectors(self, **heats):
+        """Build a {key: SectorSentiment} dict with given heat per sector."""
+        out = {}
+        for key in ("technology", "finance", "energy", "consumer"):
+            heat = heats.get(key, "neutral")
+            strength = {"leading": 1.5, "rotating_out": -0.8}.get(heat)
+            notes = ["akshare:sector"] if heat != "neutral" else []
+            out[key] = SectorSentiment(
+                sector=key, heat=heat, strength_z=strength, source_notes=notes)
+        return out
+
+    def test_counts_leading_sectors(self):
+        d = SectorSentimentService.as_market_signal_dict(
+            self._sectors(technology="leading", energy="leading"))
+        self.assertEqual(d["leading_count"], 2)
+
+    def test_counts_rotating_out_sectors(self):
+        d = SectorSentimentService.as_market_signal_dict(
+            self._sectors(finance="rotating_out"))
+        self.assertEqual(d["rotating_out_count"], 1)
+
+    def test_max_strength_z(self):
+        d = SectorSentimentService.as_market_signal_dict(
+            self._sectors(technology="leading"))
+        self.assertEqual(d["max_strength_z"], 1.5)
+
+    def test_available_true_when_any_source_note(self):
+        d = SectorSentimentService.as_market_signal_dict(
+            self._sectors(technology="leading"))
+        self.assertTrue(d["available"])
+
+    def test_available_false_when_all_empty(self):
+        d = SectorSentimentService.as_market_signal_dict(
+            SectorSentimentService._empty_result())
+        self.assertFalse(d["available"])
+        self.assertEqual(d["leading_count"], 0)
+
+    def test_none_input_is_empty_payload(self):
+        d = SectorSentimentService.as_market_signal_dict(None)
+        self.assertFalse(d["available"])
+        self.assertEqual(d["leading_count"], 0)
+        self.assertIsNone(d["max_strength_z"])
+
+
 if __name__ == '__main__':
     unittest.main()

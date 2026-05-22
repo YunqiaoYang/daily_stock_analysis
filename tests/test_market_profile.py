@@ -472,6 +472,86 @@ class WeeklyTrendMarketOverrideTest(unittest.TestCase):
                                 "CN weekly confirm weight must be >= default")
 
 
+def _ctx_sector_leading(market: str) -> SignalContext:
+    """SignalContext where only SECTOR_LEADING fires (single-rule deterministic)."""
+    return SignalContext(
+        code="hk00700",
+        market=market,
+        sector_sentiment={"leading_count": 1, "rotating_out_count": 0,
+                          "max_strength_z": 1.5, "available": True},
+    )
+
+
+class SectorMarketOverrideTest(unittest.TestCase):
+    """P1③ — per-market rule_overrides for SECTOR_LEADING / SECTOR_ROTATING_OUT.
+
+    Market-level semantics. HK/US use clean sector index/ETF data → authoritative
+    weight (0.25); CN uses akshare fund-flow keyword mapping (approximate) →
+    de-weighted (0.20).
+    """
+
+    _LEADING = "SECTOR_LEADING"
+    _ROTATING = "SECTOR_ROTATING_OUT"
+
+    def test_live_yaml_top_level_rule_default(self):
+        """signal_engine.rules must carry the SECTOR_LEADING / ROTATING_OUT defaults."""
+        cfg = load_signal_engine_config()
+        lead = cfg.rules.get(self._LEADING)
+        rot = cfg.rules.get(self._ROTATING)
+        self.assertIsNotNone(lead, "top-level rules must define SECTOR_LEADING")
+        self.assertIsNotNone(rot, "top-level rules must define SECTOR_ROTATING_OUT")
+        self.assertTrue(lead.enabled)
+        self.assertAlmostEqual(lead.weight, 0.25)
+        self.assertTrue(rot.enabled)
+        self.assertAlmostEqual(rot.weight, -0.3)
+
+    def test_live_yaml_sector_overrides_per_market(self):
+        """Live repo YAML — HK/US authoritative 0.25, CN de-weighted 0.20."""
+        cfg = load_signal_engine_config()
+        for mkt in ("cn", "us", "hk"):
+            lead = cfg.market_profiles[mkt].rule_overrides.get(self._LEADING)
+            self.assertIsNotNone(lead, f"{mkt} must declare a SECTOR_LEADING override")
+            self.assertTrue(lead.enabled)
+        hk = cfg.market_profiles["hk"].rule_overrides[self._LEADING]
+        us = cfg.market_profiles["us"].rule_overrides[self._LEADING]
+        cn = cfg.market_profiles["cn"].rule_overrides[self._LEADING]
+        self.assertAlmostEqual(hk.weight, 0.25)
+        self.assertAlmostEqual(us.weight, 0.25)
+        self.assertAlmostEqual(cn.weight, 0.20)
+        # CN keyword-mapped fund-flow is approximate → must be ≤ HK/US clean data.
+        self.assertLessEqual(cn.weight, hk.weight,
+                             "CN approximate sector weight must be <= HK clean data")
+
+    def test_cn_de_weighted_vs_hk(self):
+        """Same threshold: CN (0.20) below it stays cash; HK (0.25) above goes long."""
+        cfg = SignalEngineConfig()
+        cfg.long_threshold = 1.5
+        shared_threshold = 0.22
+        cfg.market_profiles = {
+            "cn": MarketProfileConfig(
+                rule_overrides={
+                    self._LEADING: SignalEngineRuleConfig(weight=0.20, enabled=True),
+                },
+                long_threshold=shared_threshold,
+            ),
+            "hk": MarketProfileConfig(
+                rule_overrides={
+                    self._LEADING: SignalEngineRuleConfig(weight=0.25, enabled=True),
+                },
+                long_threshold=shared_threshold,
+            ),
+        }
+        engine = SignalEngine(config=cfg)
+        cn_signal = engine.generate_signal("600519", _ctx_sector_leading("cn"))
+        hk_signal = engine.generate_signal("hk00700", _ctx_sector_leading("hk"))
+        cn_names = {r["name"] for r in (cn_signal.triggered_rules or [])}
+        self.assertIn(self._LEADING, cn_names, "CN sector rule still fires (enabled)")
+        self.assertEqual(cn_signal.direction, "cash",
+                         "CN weight 0.20 < threshold 0.22 should stay cash")
+        self.assertEqual(hk_signal.direction, "long",
+                         "HK weight 0.25 > threshold 0.22 should be long")
+
+
 class BackwardCompatTest(unittest.TestCase):
     def test_signal_engine_with_no_config(self):
         """Constructing SignalEngine without any config must still work."""

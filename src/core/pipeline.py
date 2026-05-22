@@ -339,6 +339,85 @@ class StockAnalysisPipeline:
         availability = enhanced_context.setdefault("data_source_availability", {})
         availability["broker_queue"] = payload
 
+    def _build_sector_sentiment_dict(
+        self,
+        code: str,
+        enhanced_context: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Build market-level sector aggregate for SignalContext (P1③ wiring).
+
+        Sector sentiment is already fetched upstream (Step 6) into
+        ``enhanced_context['sector_sentiment']`` as a raw
+        ``dict[str, SectorSentiment]`` for prompt injection. This helper reads
+        that (NO re-fetch, mirrors the capital_flow "fetch once" discipline) and
+        collapses it into a market-level aggregate dict via
+        ``SectorSentimentService.as_market_signal_dict`` so the SECTOR_LEADING /
+        SECTOR_ROTATING_OUT rules consume a flat dict.
+
+        **Market-level semantics**: individual-stock→sector mapping is unreliable
+        (HK/US have no belong_boards; A-share concept stocks span multiple
+        boards), so the signal answers "does this market have leading / rotating
+        sectors" rather than "is this stock's own sector leading".
+
+        Fail-soft: missing / empty sector_sentiment, or any exception, degrades to
+        ``None`` and never interrupts the main flow. Availability is surfaced into
+        ``enhanced_context['data_source_availability']['sector_sentiment']``.
+
+        Returns:
+            Market-level aggregate dict (leading_count / rotating_out_count /
+            max_strength_z / available) when sector data is available, else
+            ``None``.
+        """
+        try:
+            from src.services.sector_sentiment_service import SectorSentimentService
+
+            raw = None
+            if isinstance(enhanced_context, dict):
+                raw = enhanced_context.get('sector_sentiment')
+            agg = SectorSentimentService.as_market_signal_dict(raw)
+            logger.info(
+                "[sector_sentiment] %s available=%s leading=%s rotating_out=%s",
+                code, agg.get("available"), agg.get("leading_count"),
+                agg.get("rotating_out_count"),
+            )
+            self._record_sector_sentiment_availability(enhanced_context, agg)
+            if agg.get("available"):
+                return agg
+            return None
+        except Exception as e:
+            # 真异常（多为本 wrapper 的聚合/导入 bug；service 层与 fetch 已 fail-soft）：
+            # 带栈 ERROR 日志 + error=True 标记，使监测能区分代码回归与数据缺失。
+            logger.error("[sector_sentiment] %s fail-soft (exception): %s", code, e, exc_info=True)
+            self._record_sector_sentiment_availability(enhanced_context, None, error=True)
+            return None
+
+    @staticmethod
+    def _record_sector_sentiment_availability(
+        enhanced_context: Optional[Dict[str, Any]],
+        agg: Optional[Dict[str, Any]],
+        error: bool = False,
+    ) -> None:
+        """Append sector_sentiment availability into the monitoring sub-block.
+
+        Append-only; no-op when ``enhanced_context`` is None. ``error`` separates a
+        code/exception failure (``error=True``) from a normal data outage
+        (``error=False``) so 阶段化监测 can tell a regression apart from missing
+        data (AGENTS.md §7).
+        """
+        if enhanced_context is None:
+            return
+        if agg is None:
+            payload: Dict[str, Any] = {"available": False, "error": error}
+        else:
+            payload = {
+                "available": bool(agg.get("available")),
+                "leading_count": agg.get("leading_count", 0),
+                "rotating_out_count": agg.get("rotating_out_count", 0),
+                "error": error,
+            }
+        availability = enhanced_context.setdefault("data_source_availability", {})
+        availability["sector_sentiment"] = payload
+
     def _fetch_capital_flow_dict(
         self,
         code: str,
@@ -1355,7 +1434,10 @@ class StockAnalysisPipeline:
             # Step 6.5: 算法信号引擎 (T-017) — 生成 TradeSignal 注入上下文
             if self.signal_engine is not None:
                 try:
-                    from src.market_context import detect_market
+                    # detect_market 已在模块顶部 import（:54）；此处不可再 local import，
+                    # 否则 Python 会把 detect_market 视为函数局部变量，使更早处（Step 6
+                    # 板块情绪 fetch :1422）的同名调用触发 UnboundLocalError 而被静默吞掉
+                    # （T-018 板块情绪 prompt 注入曾因此长期失效；P1③ 接线测试暴露）。
                     trend_dict = trend_result.to_dict() if hasattr(trend_result, 'to_dict') else {}
                     # P0-4 — Inject swing_high / resistance into trend_analysis so
                     # SignalEngine._resolve_breakout_price and _resolve_take_profit
@@ -1392,6 +1474,14 @@ class StockAnalysisPipeline:
                     capital_flow_dict = self._fetch_capital_flow_dict(
                         code, enhanced_context=enhanced_context
                     )
+                    # P1③ — collapse the already-fetched sector_sentiment (Step 6)
+                    # into a market-level aggregate and feed it into SignalContext
+                    # (decision core, NOT prompt-only). No re-fetch. Fail-soft inside
+                    # the helper. Must be a SignalContext kwarg so SECTOR_LEADING /
+                    # SECTOR_ROTATING_OUT are not dormant.
+                    sector_sentiment_dict = self._build_sector_sentiment_dict(
+                        code, enhanced_context=enhanced_context
+                    )
                     signal_ctx = SignalContext(
                         code=code,
                         market=detect_market(code),
@@ -1402,6 +1492,7 @@ class StockAnalysisPipeline:
                         chan_result=chan_result.to_dict() if chan_result and hasattr(chan_result, 'to_dict') else None,
                         broker_queue=broker_queue_dict,
                         capital_flow=capital_flow_dict,
+                        sector_sentiment=sector_sentiment_dict,
                     )
                     # Optional: also surface to enhanced_context so the LLM can
                     # explain the structural signal (explanation only — the

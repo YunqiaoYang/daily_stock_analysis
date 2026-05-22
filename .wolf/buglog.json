@@ -921,6 +921,25 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-05-22T02:01:35.833827Z"
+    },
+    {
+      "id": "bug-055",
+      "timestamp": "2026-05-22T11:00:00.000Z",
+      "error_message": "cannot access local variable 'detect_market' where it is not associated with a value (UnboundLocalError, silently swallowed)",
+      "file": "src/core/pipeline.py",
+      "root_cause": "A redundant local 'from src.market_context import detect_market' inside analyze_stock Step 6.5 made Python treat detect_market as a function-local throughout analyze_stock; the earlier Step 6 sector-sentiment fetch called detect_market(code) before that local import line, raising UnboundLocalError which the surrounding except swallowed. Result: T-018 sector sentiment never reached enhanced_context (prompt injection long-broken).",
+      "fix": "Removed the redundant local import (detect_market already imported at module top-level :54). Discovered by the P1-3 sector-sentiment wiring test (anti-tautology drive of real analyze_stock construction point).",
+      "tags": [
+        "unbound-local",
+        "shadowed-import",
+        "silent-swallow",
+        "python",
+        "decision-core",
+        "P1"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-05-22T11:00:00.000Z"
     }
   ]
 }

@@ -78,6 +78,8 @@ def drive_decision_core(
     broker_queue_raw: Optional[Dict[str, Any]] = None,
     capital_flow: Optional[Any] = None,
     capital_flow_enabled: bool = False,
+    sector_sentiment: Optional[Dict[str, Any]] = None,
+    sector_sentiment_enabled: bool = False,
     daily_bars: Optional[List[Any]] = None,
 ) -> DecisionCoreCapture:
     """Drive the real ``analyze_stock`` up to the decision-core construction point.
@@ -94,6 +96,10 @@ def drive_decision_core(
         capital_flow: a real ``CapitalFlow`` the mocked capital_flow_service returns;
             the REAL ``_fetch_capital_flow_dict`` processes it.
         capital_flow_enabled: gates the mocked capital_flow_service.
+        sector_sentiment: a raw ``dict[str, SectorSentiment]`` the mocked
+            sector_sentiment_service returns; the REAL ``_build_sector_sentiment_dict``
+            collapses it into the market-level aggregate (P1③).
+        sector_sentiment_enabled: gates the mocked sector_sentiment_service.
         daily_bars: bars returned by ``db.get_data_range`` (used by BOTH the Step-3
             89-day history pull and the ``_fetch_weekly_df`` 200-day pull). Provide
             ≥200 trading-day bars to exercise the real weekly resample + the real
@@ -143,7 +149,13 @@ def drive_decision_core(
     )
 
     pipe.market_sentiment_service = None
-    pipe.sector_sentiment_service = None
+    if sector_sentiment_enabled:
+        ss_service = MagicMock()
+        ss_service.enabled = True
+        ss_service.get_sector_sentiment.return_value = sector_sentiment
+        pipe.sector_sentiment_service = ss_service
+    else:
+        pipe.sector_sentiment_service = None
     pipe.social_sentiment_service = None
     pipe.position_sizer = None
     pipe.pattern_detector = None
