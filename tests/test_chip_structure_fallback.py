@@ -243,3 +243,72 @@ class TestFillChipStructureIfNeeded(unittest.TestCase):
         cs = result.dashboard["data_perspective"]["chip_structure"]
         self.assertEqual(cs["profit_ratio"], "67.0%")
         self.assertEqual(cs["custom_note"], "LLM added this")
+
+
+class TestBuildFutuChipFallback(unittest.TestCase):
+    """P1② — _build_futu_chip_fallback 诚实数值键.
+
+    数据源是个人持仓 FutuPosition（仅自己账户的成本/盈亏），**语义上算不出**
+    市场级 profit_ratio（市场获利盘比例）/ concentration_90（筹码集中度），故只
+    诚实补 avg_cost（= cost_price）+ source 标记，profit_ratio/concentration_90
+    置 None（不伪造），让 CHIP_PROFIT_HIGH 规则不会被假数据误触发。
+    """
+
+    @staticmethod
+    def _pipe(snapshots):
+        """Bare pipeline with only futu_positions_context set (bypass heavy __init__)."""
+        from src.core.pipeline import StockAnalysisPipeline
+        pipe = object.__new__(StockAnalysisPipeline)
+        pipe.futu_positions_context = {"snapshots": snapshots}
+        return pipe
+
+    @staticmethod
+    def _pos(code="HK.00700", cost_price=300.0, market_val=30000.0, pl_ratio=12.5):
+        from data_provider.futu_fetcher import FutuPosition
+        return FutuPosition(
+            code=code, stock_name="TEST", qty=100.0, can_sell_qty=100.0,
+            cost_price=cost_price, market_val=market_val, pl_ratio=pl_ratio,
+            pl_val=0.0, today_pl_val=0.0, current_price=337.5,
+            position_side="LONG",
+        )
+
+    def test_returns_none_when_no_snapshot(self) -> None:
+        pipe = self._pipe([])
+        self.assertIsNone(pipe._build_futu_chip_fallback("hk00700"))
+
+    def test_emits_numeric_avg_cost(self) -> None:
+        """avg_cost 来自 cost_price，是 float 数值键（非展示字符串）."""
+        pipe = self._pipe([self._pos(cost_price=300.0)])
+        out = pipe._build_futu_chip_fallback("hk00700")
+        self.assertIsNotNone(out)
+        self.assertEqual(out["avg_cost"], 300.0)
+        self.assertIsInstance(out["avg_cost"], float)
+
+    def test_profit_ratio_and_concentration_are_none(self) -> None:
+        """持仓数据算不出市场级 profit_ratio/concentration_90 → 诚实留 None，不伪造."""
+        pipe = self._pipe([self._pos()])
+        out = pipe._build_futu_chip_fallback("hk00700")
+        self.assertIsNone(out["profit_ratio"])
+        self.assertIsNone(out["concentration_90"])
+
+    def test_carries_source_marker(self) -> None:
+        """source 标记标明这是持仓 fallback，便于下游/监测区分."""
+        pipe = self._pipe([self._pos()])
+        out = pipe._build_futu_chip_fallback("hk00700")
+        self.assertEqual(out["source"], "futu_position_fallback")
+
+    def test_preserves_display_keys(self) -> None:
+        """既有展示键保留（字段追加不删改）."""
+        pipe = self._pipe([self._pos(cost_price=300.0, pl_ratio=12.5)])
+        out = pipe._build_futu_chip_fallback("hk00700")
+        for key in ("profit_ratio_display", "avg_cost_display",
+                    "concentration_display", "chip_health"):
+            self.assertIn(key, out)
+
+    def test_fallback_does_not_trigger_chip_rule(self) -> None:
+        """诚实 None 值喂进 CHIP_PROFIT_HIGH 规则不触发（守护不假阳性）."""
+        from src.services.signal_engine import SignalContext, _rule_chip_high_profit
+        pipe = self._pipe([self._pos()])
+        out = pipe._build_futu_chip_fallback("hk00700")
+        ctx = SignalContext(code="hk00700", market="hk", chip_data=out)
+        self.assertFalse(_rule_chip_high_profit({}, ctx))

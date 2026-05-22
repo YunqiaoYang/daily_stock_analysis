@@ -773,6 +773,14 @@ class StockAnalysisPipeline:
 
         avg_cost_display = f"{cost_price:.2f}" if cost_price > 0 else 'N/A'
         return {
+            # P1② — 诚实数值键：avg_cost 可从个人成本价直接得出；
+            # profit_ratio(市场获利盘比例) / concentration_90(筹码集中度) 需全市场
+            # 持仓人成本分布，个人持仓快照算不出 → 置 None 不伪造，CHIP_PROFIT_HIGH
+            # 规则因此不会被假数据误触发（降级不阻断且不假阳性）。
+            'source': 'futu_position_fallback',
+            'avg_cost': cost_price if cost_price > 0 else None,
+            'profit_ratio': None,
+            'concentration_90': None,
             'profit_ratio_display': f"持仓盈亏 {pl_ratio:+.2f}%",
             'avg_cost_display': avg_cost_display,
             'concentration_display': concentration_display,

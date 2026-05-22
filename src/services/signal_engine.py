@@ -26,6 +26,13 @@ from src.services.broker_queue_service import (
 
 logger = logging.getLogger(__name__)
 
+# P1② — CHIP_PROFIT_HIGH 阈值（0-1 口径，非 0-100 百制）。
+# profit_ratio / concentration_90 均为 0-1 小数（data_provider/realtime_types.py:195,201）。
+# concentration_90 **越小越集中**（realtime_types.py:247-255：<0.15 即较集中），
+# 故「筹码集中」= concentration_90 小于阈值；阈值对齐 get_chip_status 的「较集中」档。
+CHIP_HIGH_PROFIT_THRESHOLD = 0.80      # 获利盘 > 80%
+CHIP_CONCENTRATION_THRESHOLD = 0.15    # 90%(或70%)集中度 < 0.15 视为筹码集中
+
 
 # ── dataclasses ──────────────────────────────────────────────────────────────
 
@@ -290,7 +297,7 @@ class SignalEngine:
             # ── chip ──────────────────────────────────────────────
             SignalRule("CHIP_PROFIT_HIGH", "chip",
                        _rule_chip_high_profit, 0.4,
-                       "获利比例 > 80% 且集中度 > 70%"),
+                       "获利比例 > 80% 且筹码集中(90%集中度 < 0.15)"),
             # ── volume (P0 broker queue Phase 3) ──────────────────
             SignalRule("BROKER_INSTITUTIONAL_BUY", "volume",
                        _rule_broker_institutional_buy, 0.3,
@@ -684,13 +691,28 @@ def _rule_sentiment_risk_off(ta: dict, ctx: SignalContext) -> bool:
 
 
 def _rule_chip_high_profit(ta: dict, ctx: SignalContext) -> bool:
+    """获利盘高 + 筹码集中 → 看多信号（chip 类）.
+
+    口径(P1②修复)：``profit_ratio`` / ``concentration_90`` 均为 **0-1 小数**
+    (``data_provider/realtime_types.py:195,201``)；旧实现误用 0-100 百制阈值
+    (``profit > 80 and conc > 70``)，在所有路径永不触发。
+
+    语义(P1②修复)：``concentration_90`` **越小越集中**(``realtime_types.py:247-255``
+    get_chip_status：``<0.15`` 即较集中)。看多条件是「筹码集中」=
+    ``concentration_90 < 阈值``，旧实现方向相反。
+
+    降级不阻断：``_to_float(None)→0``，缺失的 concentration 不得被当成「极致集中」
+    误触发，故要求 ``0 < conc < 阈值``（必须是真实小值，非缺失的 0）。
+    """
     cd = ctx.chip_data or {}
     profit = _to_float(_get_nested(cd, "profit_ratio"))
     conc = _to_float(_get_nested(cd, "concentration_90"))
-    # 若 concentration_90 不存在，尝试 concentration_70
-    if conc == 0:
+    # 若 concentration_90 不存在(0)，尝试 concentration_70 兜底
+    if conc <= 0:
         conc = _to_float(_get_nested(cd, "concentration_70"))
-    return profit > 80 and conc > 70
+    # 集中度越小越集中；要求真实小值(>0)，避免缺失数据(0)误判为极致集中
+    is_concentrated = 0 < conc < CHIP_CONCENTRATION_THRESHOLD
+    return profit > CHIP_HIGH_PROFIT_THRESHOLD and is_concentrated
 
 
 # ── P2 — 基本面 / 消息面规则 ────────────────────────────────────────────────

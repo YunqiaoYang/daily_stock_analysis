@@ -302,6 +302,56 @@ class SignalEngineTestCase(TestCase):
         self.assertEqual(signal.signal_source, "algorithm")
 
 
+class ChipProfitHighRuleTestCase(TestCase):
+    """P1② — CHIP_PROFIT_HIGH 口径(0-1) + 集中度语义(越小越集中)修复.
+
+    数据契约：``profit_ratio`` / ``concentration_90`` 均为 0-1 小数
+    (``realtime_types.py:195,201``)；``concentration_90`` **越小越集中**
+    (``:247-255`` get_chip_status：<0.15 即较集中)。旧实现 ``profit > 80 and
+    conc > 70`` 在所有 0-1 数据上永不触发，且方向反了——这些测试编码正确语义。
+    """
+
+    def setUp(self):
+        self.engine = SignalEngine()
+
+    def _fires(self, chip: dict, market: str = "cn") -> bool:
+        """True iff CHIP_PROFIT_HIGH appears in triggered_rules for the given chip."""
+        signal = self.engine.generate_signal(
+            "600519", _ctx(market=market, chip=chip))
+        names = {r["name"] for r in (signal.triggered_rules or [])}
+        return "CHIP_PROFIT_HIGH" in names
+
+    def test_high_profit_and_concentrated_fires(self):
+        """获利盘高(0.85>0.80) 且筹码集中(concentration_90=0.10<0.15) → 触发."""
+        self.assertTrue(self._fires({"profit_ratio": 0.85, "concentration_90": 0.10}))
+
+    def test_high_profit_but_dispersed_does_not_fire(self):
+        """获利盘高但筹码分散(concentration_90=0.30) → 不触发(语义：>0.15 不集中)."""
+        self.assertFalse(self._fires({"profit_ratio": 0.85, "concentration_90": 0.30}))
+
+    def test_concentrated_but_low_profit_does_not_fire(self):
+        """筹码集中但获利盘不足(0.50<0.80) → 不触发."""
+        self.assertFalse(self._fires({"profit_ratio": 0.50, "concentration_90": 0.10}))
+
+    def test_missing_concentration_zero_does_not_misfire(self):
+        """concentration_90 缺失(0/None) 不得被当成「极致集中」误触发.
+
+        旧 _to_float(None)→0，若阈值写成 conc < 0.15 而不防 0，会把缺失数据
+        误判为高度集中。本测试守护这个降级偏置(降级不阻断且不假阳性)。
+        """
+        self.assertFalse(self._fires({"profit_ratio": 0.85, "concentration_90": 0.0}))
+        self.assertFalse(self._fires({"profit_ratio": 0.85}))
+
+    def test_concentration_70_fallback_when_90_missing(self):
+        """concentration_90 缺失但 concentration_70 集中 → 用 70 兜底触发."""
+        self.assertTrue(self._fires(
+            {"profit_ratio": 0.85, "concentration_70": 0.12}))
+
+    def test_empty_chip_does_not_fire(self):
+        """无筹码数据 → 安全不触发(降级不阻断)."""
+        self.assertFalse(self._fires({}))
+
+
 class ReconcileStopLossTestCase(TestCase):
     """P0-2 — single-source 止损合并 + 冲突 fail loud."""
 
