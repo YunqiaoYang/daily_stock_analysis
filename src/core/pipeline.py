@@ -630,6 +630,73 @@ class StockAnalysisPipeline:
         except Exception as e:
             logger.warning("%s(%s) PositionSizer 调用失败: %s", stock_name, code, e)
 
+    def _compute_decision_core_for_agent(
+        self,
+        code: str,
+        stock_name: str,
+        trend_result: Any,
+        history_df: Optional[pd.DataFrame],
+        patterns: List[Any],
+        chan_result: Any,
+        realtime_quote: Any,
+        chip_data: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Run the SignalEngine decision core for the Agent path (coexistence Step B).
+
+        The Agent branch forks before normal mode's Step 4.6/6 fetches, so this
+        gathers exactly what the decision core needs into an **isolated** context
+        (does NOT touch the normal-mode enhanced_context) and runs the same
+        ``_compute_algorithm_signal`` + ``_compute_position_sizing`` extracted in
+        Step A. Everything is fail-soft: each fetch degrades to None and the
+        decision core itself degrades to an empty result, never blocking the
+        Agent analysis.
+
+        Returns a dict with keys: ``algorithm_signal`` (Optional[dict]),
+        ``position_sizing`` (Optional[dict]), ``atr_levels`` (Optional[dict]),
+        ``broker_queue`` / ``capital_flow`` (Optional[dict], for LLM explanation),
+        ``market_sentiment`` / ``sector_sentiment`` (raw, for prompt parity).
+        """
+        ec: Dict[str, Any] = {}
+
+        # Market sentiment (mirror normal-mode Step 4.6).
+        market_sentiment = None
+        if self.market_sentiment_service is not None and self.market_sentiment_service.enabled:
+            try:
+                market_sentiment = self.market_sentiment_service.get_sentiment(detect_market(code))
+            except Exception as e:
+                logger.warning("%s(%s) Agent 市场情绪获取失败: %s", stock_name, code, e)
+        if market_sentiment is not None:
+            ec['market_sentiment'] = market_sentiment
+
+        # Sector sentiment (mirror normal-mode Step 6; raw dict keyed by sector).
+        if self.sector_sentiment_service is not None and self.sector_sentiment_service.enabled:
+            try:
+                sector_sentiment = self.sector_sentiment_service.get_sector_sentiment(detect_market(code))
+                if sector_sentiment:
+                    ec['sector_sentiment'] = sector_sentiment
+            except Exception as e:
+                logger.warning("%s(%s) Agent 板块情绪获取失败: %s", stock_name, code, e)
+
+        # Decision core (Step A extracted methods — identical computation as
+        # normal mode). chip_data here is the agent's already-resolved fallback.
+        self._compute_algorithm_signal(
+            code, stock_name, trend_result, history_df, patterns,
+            chan_result, market_sentiment, chip_data, ec,
+        )
+        current_price = float(getattr(realtime_quote, "price", 0) or 0)
+        self._compute_position_sizing(code, stock_name, history_df, current_price, ec)
+
+        return {
+            "algorithm_signal": ec.get("algorithm_signal"),
+            "position_sizing": ec.get("position_sizing"),
+            "atr_levels": ec.get("atr_levels"),
+            "broker_queue": ec.get("broker_queue"),
+            "capital_flow": ec.get("capital_flow"),
+            "market_sentiment": ec.get("market_sentiment"),
+            "sector_sentiment": ec.get("sector_sentiment"),
+            "data_source_availability": ec.get("data_source_availability"),
+        }
+
     def _fetch_capital_flow_dict(
         self,
         code: str,
@@ -1483,17 +1550,25 @@ class StockAnalysisPipeline:
             if use_agent:
                 logger.info(f"{stock_name}({code}) 启用 Agent 模式进行分析")
                 self._emit_progress(58, f"{stock_name}：正在切换 Agent 分析链路")
+                # 共存方案 Step B：分叉前跑一遍 SignalEngine 决策核（算法信号 + 凯利仓位），
+                # 让 Agent 路径也享受 P0/P1 规则。计算用隔离 context，不影响普通模式。
+                agent_chip = chip_data or us_chip_fallback or self._build_futu_chip_fallback(code)
+                decision_core = self._compute_decision_core_for_agent(
+                    code, stock_name, trend_result, history_df, patterns,
+                    chan_result, realtime_quote, agent_chip,
+                )
                 return self._analyze_with_agent(
                     code,
                     report_type,
                     query_id,
                     stock_name,
                     realtime_quote,
-                    chip_data or us_chip_fallback,
+                    agent_chip,
                     fundamental_context,
                     trend_result,
                     chan_result,
                     stock_profile,
+                    decision_core=decision_core,
                 )
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
@@ -2194,9 +2269,17 @@ class StockAnalysisPipeline:
         trend_result: Optional[TrendAnalysisResult] = None,
         chan_result: Optional[ChanTheoryResult] = None,
         stock_profile: Optional[StockProfile] = None,
+        decision_core: Optional[Dict[str, Any]] = None,
     ) -> Optional[AnalysisResult]:
         """
         使用 Agent 模式分析单只股票。
+
+        共存方案 Step B：``decision_core``（由 ``_compute_decision_core_for_agent``
+        在分叉前算好）携带 SignalEngine 的 ``algorithm_signal`` + 凯利仓位。它被
+        (L1) 注入 Agent 上下文供 LLM/DecisionAgent 知情推理，并在 result 装配后
+        (L2) 经 ``align_result_with_algorithm`` 强制对齐算法方向——但 RiskAgent 的
+        veto 通过 ``override_gate`` 优先（算法 long + veto 时不强拉 buy，记为有证据
+        的 override）。``decision_core`` 缺失时退化为旧行为（纯 Agent 自主）。
         """
         try:
             from src.agent.factory import build_agent_executor
@@ -2233,6 +2316,19 @@ class StockAnalysisPipeline:
                 initial_context["chan_theory_result"] = chan_result.to_dict()
             if stock_profile:
                 initial_context["stock_profile"] = stock_profile.to_dict()
+
+            # 共存 Step B (L1) — 把分叉前算好的算法信号 / 凯利仓位 / 资金面情绪注入
+            # Agent 上下文，供 executor user message 和 DecisionAgent 知情推理
+            # （解释性约束；强制对齐在下方 L2）。fail-soft：缺失则不注入。
+            dc = decision_core or {}
+            if dc.get("algorithm_signal"):
+                initial_context["algorithm_signal"] = dc["algorithm_signal"]
+            if dc.get("position_sizing"):
+                initial_context["position_sizing"] = dc["position_sizing"]
+            if dc.get("broker_queue"):
+                initial_context["broker_queue"] = dc["broker_queue"]
+            if dc.get("capital_flow"):
+                initial_context["capital_flow"] = dc["capital_flow"]
 
             # Agent path: inject social sentiment as news_context so both
             # executor (_build_user_message) and orchestrator (ctx.set_data)
@@ -2274,6 +2370,30 @@ class StockAnalysisPipeline:
                 if realtime_quote:
                     result.current_price = getattr(realtime_quote, 'price', None)
                     result.change_pct = getattr(realtime_quote, 'change_pct', None)
+
+            # 共存 Step B (L2) — 把分叉前算好的算法信号写进 result，并经
+            # align_result_with_algorithm 对齐。Agent 路径用 risk_veto_active=True：
+            # 多 Agent 管线（含 RiskAgent）本身就是风险已考量的决策权威，故算法 long
+            # **不**强制覆盖 Agent 的看跌/持有结论，冲突记为有证据的 llm_override
+            # （R1-B：veto 优先）。decision_core 缺失则跳过（退化为旧 Agent 行为）。
+            algo_signal = (decision_core or {}).get("algorithm_signal")
+            if result and algo_signal:
+                try:
+                    from src.analyzer import align_result_with_algorithm
+                    result.algorithm_signal = algo_signal
+                    result = align_result_with_algorithm(
+                        result,
+                        algo_signal,
+                        position_sizing=(decision_core or {}).get("position_sizing"),
+                        risk_veto_active=True,
+                    )
+                    logger.info(
+                        "[%s] Agent 决策核对齐: algo_dir=%s (veto 优先, 不强拉 buy)",
+                        code, algo_signal.get("direction"),
+                    )
+                except Exception as e:
+                    logger.warning("[%s] Agent 决策核对齐失败（fail-soft）: %s", code, e)
+
             # Agent weak integrity: placeholder fill only, no LLM retry
             if result and getattr(self.config, "report_integrity_enabled", False):
                 from src.analyzer import check_content_integrity, apply_placeholder_fill

@@ -108,6 +108,52 @@ class TestComputePositionSizing:
         assert "position_sizing" not in ec
 
 
+class TestComputeDecisionCoreForAgent:
+    """共存 Step B — _compute_decision_core_for_agent 在隔离 context 跑决策核."""
+
+    @pytest.mark.unit
+    def test_returns_algorithm_signal_in_payload(self):
+        pipe = _shell()
+        pipe.market_sentiment_service = None
+        pipe.sector_sentiment_service = None
+        pipe.position_sizer = None
+        engine = MagicMock()
+        engine.generate_signal.return_value = SimpleNamespace(
+            direction="long", confidence=0.6, entry_price=100.0,
+            stop_loss=95.0, take_profit=110.0, breakout_price=None,
+            signal_source="algorithm", triggered_rules=[{"name": "X", "category": "trend"}],
+        )
+        pipe.signal_engine = engine
+        pipe._fetch_broker_queue_dict = lambda code, enhanced_context=None: None
+        pipe._fetch_capital_flow_dict = lambda code, enhanced_context=None: None
+        pipe._build_sector_sentiment_dict = lambda code, enhanced_context=None: None
+
+        trend = SimpleNamespace(to_dict=lambda: {}, resistance_levels=[])
+        rq = SimpleNamespace(price=100.0)
+        out = pipe._compute_decision_core_for_agent(
+            "AAPL", "Apple", trend, None, [], None, rq, {"profit_ratio": 0.5})
+
+        assert out["algorithm_signal"] is not None
+        assert out["algorithm_signal"]["direction"] == "long"
+        # payload shape stable (keys present even when None)
+        for k in ("position_sizing", "atr_levels", "broker_queue",
+                  "capital_flow", "market_sentiment", "sector_sentiment"):
+            assert k in out
+
+    @pytest.mark.unit
+    def test_isolated_context_no_signal_engine(self):
+        """无 signal_engine → algorithm_signal None，但 payload 形状稳定，不抛."""
+        pipe = _shell()
+        pipe.market_sentiment_service = None
+        pipe.sector_sentiment_service = None
+        pipe.position_sizer = None
+        pipe.signal_engine = None
+        trend = SimpleNamespace(to_dict=lambda: {}, resistance_levels=[])
+        out = pipe._compute_decision_core_for_agent(
+            "AAPL", "Apple", trend, None, [], None, SimpleNamespace(price=0), None)
+        assert out["algorithm_signal"] is None
+
+
 if __name__ == "__main__":
     import sys
     sys.exit(pytest.main([__file__, "-v"]))

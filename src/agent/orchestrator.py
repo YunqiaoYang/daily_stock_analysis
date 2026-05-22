@@ -1223,9 +1223,12 @@ Do not request more data or call tools.
             ctx.meta["strategies_requested"] = requested_skills or []
             ctx.meta["report_language"] = normalize_report_language(context.get("report_language", "zh"))
 
-            # Pre-populate data fields that the caller already has
+            # Pre-populate data fields that the caller already has.
+            # 共存 Step B (L1)：algorithm_signal / position_sizing / capital_flow
+            # 让 DecisionAgent / RiskAgent 能读到分叉前算好的算法信号作权威参考。
             for data_key in ("realtime_quote", "daily_history", "chip_distribution",
-                             "trend_result", "news_context"):
+                             "trend_result", "news_context",
+                             "algorithm_signal", "position_sizing", "capital_flow"):
                 if context.get(data_key):
                     ctx.set_data(data_key, context[data_key])
 

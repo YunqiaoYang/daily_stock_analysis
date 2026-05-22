@@ -1139,6 +1139,7 @@ def align_result_with_algorithm(
     algorithm_signal: Optional[Dict[str, Any]],
     position_sizing: Optional[Dict[str, Any]] = None,
     override_gate: Optional[Any] = None,
+    risk_veto_active: bool = False,
 ) -> "AnalysisResult":
     """Enforce algorithm signal authority over LLM output (T-021 Gate 0).
 
@@ -1148,6 +1149,13 @@ def align_result_with_algorithm(
     - Sniper points (entry, stop_loss, take_profit) prefer algorithm values
     - Position strategy suggested_position enforced from PositionSizer/Kelly
     - Conflicts are resolved to algorithm or recorded as llm_override
+
+    ``risk_veto_active`` (coexistence Step B / R1-B): when the Agent's RiskAgent
+    has vetoed a buy, an algorithm ``long`` direction must NOT be force-aligned
+    back to buy — the veto is a legitimate evidenced disagreement and takes
+    precedence. In that case the bearish/hold stance is kept and the conflict is
+    recorded as an ``llm_override`` (so the algorithm/veto disagreement is
+    auditable) rather than steam-rolled. Defaults False (normal mode unaffected).
 
     Returns a new AnalysisResult with alignment applied (immutable pattern).
     """
@@ -1195,19 +1203,34 @@ def align_result_with_algorithm(
             "hold",
         )
         if is_bearish or result.decision_type in ("sell",):
-            rl = result.report_language
-            override_entries.append(
-                f"LLM advised '{result.operation_advice}'/{result.decision_type} "
-                f"but algorithm direction is long; forced to buy-aligned"
-            )
-            result = _replace_attrs(result, dict(
-                operation_advice="买入" if rl == "zh" else "Buy",
-                decision_type="buy",
-            ))
+            if risk_veto_active:
+                # Coexistence R1-B: RiskAgent veto takes precedence over an
+                # algorithm long. Do NOT force buy; keep the bearish/hold stance
+                # and record the algorithm-vs-veto conflict as an evidenced
+                # override so it is auditable (algorithm authority yields to a
+                # higher-priority risk signal, not to an unevidenced LLM whim).
+                override_entries.append(
+                    f"algorithm direction is long but RiskAgent vetoed buy "
+                    f"(kept '{result.operation_advice}'/{result.decision_type}); "
+                    f"veto takes precedence"
+                )
+            else:
+                rl = result.report_language
+                override_entries.append(
+                    f"LLM advised '{result.operation_advice}'/{result.decision_type} "
+                    f"but algorithm direction is long; forced to buy-aligned"
+                )
+                result = _replace_attrs(result, dict(
+                    operation_advice="买入" if rl == "zh" else "Buy",
+                    decision_type="buy",
+                ))
 
-        # Align sniper_points from dashboard if present
+        # Align sniper_points from dashboard if present.
+        # Coexistence R1-B: when RiskAgent vetoed the buy, we are NOT entering,
+        # so do NOT stamp the algorithm's buy entry/stop/tp into sniper_points
+        # (that would contradict the kept hold/sell stance). Skip the block.
         dash = result.dashboard
-        if isinstance(dash, dict):
+        if isinstance(dash, dict) and not risk_veto_active:
             bp = dash.get("battle_plan")
             if isinstance(bp, dict):
                 sp = bp.get("sniper_points")

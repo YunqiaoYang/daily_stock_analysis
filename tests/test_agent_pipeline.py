@@ -745,12 +745,17 @@ class TestPipelineRouting(unittest.TestCase):
 
             pipeline._analyze_with_agent.assert_called_once()
             call_args = pipeline._analyze_with_agent.call_args
-            # Positional args: code, report_type, query_id, stock_name, realtime_quote, chip_data, fundamental_context, trend_result
+            # Positional args: code, report_type, query_id, stock_name,
+            # realtime_quote, chip_data, fundamental_context, trend_result,
+            # chan_result, stock_profile (10).
             self.assertEqual(call_args[0][0], "600519")
             self.assertEqual(call_args[0][1], ReportType.SIMPLE)
             self.assertEqual(call_args[0][2], "q1")
-            # trend_result (8th arg) should be present (may be a TrendAnalysisResult or None)
-            self.assertEqual(len(call_args[0]), 8)
+            self.assertEqual(len(call_args[0]), 10)
+            # Coexistence Step B: decision_core is passed as a keyword arg so the
+            # Agent path can run the SignalEngine decision core (algorithm_signal
+            # + Kelly sizing) computed before the fork.
+            self.assertIn("decision_core", call_args[1])
 
     def test_legacy_mode_does_not_call_agent(self):
         """When agent_mode=False, analyze_stock should NOT call _analyze_with_agent."""

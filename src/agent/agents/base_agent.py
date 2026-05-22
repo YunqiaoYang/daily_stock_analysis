@@ -207,11 +207,17 @@ class BaseAgent(ABC):
                 "analysis_bundle",
                 "intel_opinion",
                 "realtime_quote",
+                # 共存 Step B (L1)：让 RiskAgent 知道算法方向，再决定是否 veto
+                "algorithm_signal",
             ],
             "decision": [
                 "analysis_bundle",
                 "intraday_result",
                 "skill_consensus",
+                # 共存 Step B (L1)：DecisionAgent 综合时把算法信号作权威参考
+                "algorithm_signal",
+                "position_sizing",
+                "capital_flow",
             ],
         }
         return mapping.get(self.agent_name, [])

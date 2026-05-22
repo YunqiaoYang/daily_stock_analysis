@@ -1026,6 +1026,25 @@ class AgentExecutor:
                 parts.append(f"\n[系统已获取的筹码分布]\n{json.dumps(context['chip_distribution'], ensure_ascii=False)}")
             if context.get("news_context"):
                 parts.append(f"\n[系统已获取的新闻与舆情情报]\n{context['news_context']}")
+            # 共存 Step B (L1) — 注入分叉前算好的 SignalEngine 算法信号（含 P0/P1
+            # 触发规则）+ 凯利仓位，作为权威参考。LLM 应解释它、可提出有证据的异议，
+            # 不应无证据地推翻其方向。
+            if context.get("algorithm_signal"):
+                parts.append(
+                    "\n[系统已计算的算法信号（权威参考，请解释并以此为决策基准；"
+                    "如有不同意见须给出明确证据）]\n"
+                    f"{json.dumps(context['algorithm_signal'], ensure_ascii=False, default=str)}"
+                )
+            if context.get("position_sizing"):
+                parts.append(
+                    f"\n[系统已计算的凯利仓位建议]\n"
+                    f"{json.dumps(context['position_sizing'], ensure_ascii=False, default=str)}"
+                )
+            if context.get("capital_flow"):
+                parts.append(
+                    f"\n[系统已获取的资金流]\n"
+                    f"{json.dumps(context['capital_flow'], ensure_ascii=False, default=str)}"
+                )
 
         parts.append("\n请使用可用工具获取缺失的数据（如历史K线、新闻等），然后以决策仪表盘 JSON 格式输出分析结果。")
         return "\n".join(parts)
